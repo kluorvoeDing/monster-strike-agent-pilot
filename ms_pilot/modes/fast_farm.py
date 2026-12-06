@@ -1,3 +1,4 @@
+import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
 from ..core.client import iPhoneClient
@@ -7,6 +8,11 @@ from ..core.physics import (
     extract_playfield_balls,
     vector_to_slingshot_drag,
 )
+
+
+def is_stamina_dialog(items: List[Dict[str, Any]]) -> bool:
+    """Return True if any stamina depletion / recovery dialog is visible."""
+    return has_text_any(items, ["體力不足", "回復體力", "體力回復", "要回復體力嗎", "消耗體力罐"])
 
 
 def handle_stamina_recovery(
@@ -19,38 +25,87 @@ def handle_stamina_recovery(
     STRICT ZERO-ORB POLICY: Never taps Orbs (寶珠). Only uses Stamina Cans (體力罐).
     """
     if not allow_stamina_cans:
-        print("  [Stamina] Stamina cans disabled by flag. Stopping gracefully.")
+        print("  [Stamina] Stamina cans disabled by flag (allow_stamina_cans=False). Stopping gracefully.")
         return False
 
-    it_can = next((it for it in items if "體力罐" in it["text"]), None)
-    if it_can:
-        print(f"  [Stamina] Tapping Stamina Can at ({it_can['x']:.3f}, {it_can['y']:.3f})...")
-        client.tap(it_can["x"], it_can["y"])
-        time.sleep(1.2)
-        confirm_items = client.get_ocr_items()
+    # Check owned stamina cans if visible on screen (e.g. "體力罐持有數：1051個")
+    count_item = next((it for it in items if "持有數" in it["text"] and "體力罐" in it["text"]), None)
+    if count_item:
+        m = re.search(r"(\d+)", count_item["text"])
+        if m and int(m.group(1)) == 0:
+            print("  [Stamina Protected] Stamina Can count is 0! Aborting to prevent Orb consumption.")
+            return False
+
+    # Locate the actual '體力罐' action button.
+    # CRITICAL: Exclude descriptive text paragraphs ("消耗體力罐1個...", "體力罐持有數...", etc.)
+    can_btn = next(
+        (
+            it for it in items
+            if "體力罐" in it["text"]
+            and not any(bad in it["text"] for bad in ["消耗", "持有數", "個", "最大值", "觀看廣告", "會員", "回復體力的"])
+            and 0.55 <= it["y"] <= 0.85
+        ),
+        None,
+    )
+
+    if can_btn:
+        tap_x, tap_y = can_btn["x"], can_btn["y"]
+        print(f"  [Stamina] Located Stamina Can button '{can_btn['text']}' at ({tap_x:.3f}, {tap_y:.3f}). Tapping...")
+    elif has_text_any(items, ["體力回復", "要回復體力嗎"]) and any("體力罐" in it["text"] for it in items):
+        # Fallback to calibrated central coordinates for the 3-button stamina recovery popup
+        tap_x, tap_y = 0.513, 0.684
+        print(f"  [Stamina] Using calibrated Stamina Can coordinates ({tap_x:.3f}, {tap_y:.3f}). Tapping...")
+    else:
+        print("  [Stamina Protected] No Stamina Can button found on screen. Stopping to protect Orbs.")
+        return False
+
+    client.tap(tap_x, tap_y)
+    time.sleep(1.2)
+
+    # Handle subsequent confirmation prompt or completion "OK" popup
+    for attempt in range(4):
+        post_items = client.get_ocr_items()
+
+        # Check for completion popup ("體力已回復。" -> "OK")
+        it_ok = next(
+            (
+                it for it in post_items
+                if it["text"].strip() == "OK"
+                and 0.45 <= it["y"] <= 0.80
+            ),
+            None,
+        )
+        if it_ok:
+            print(f"  [Stamina] Dismissing '體力已回復' OK popup at ({it_ok['x']:.3f}, {it_ok['y']:.3f})...")
+            client.tap(it_ok["x"], it_ok["y"])
+            time.sleep(1.0)
+            return True
+
+        # Check for intermediate confirmation button (e.g. "是", "確定", "使用", "回復")
+        # STRICT ZERO-ORB CHECK: strictly avoid "寶珠", "取消", "否", "已回復"
         it_confirm = next(
             (
-                it for it in confirm_items
-                if any(k in it["text"] for k in ["是", "回復", "使用", "確定", "OK"])
-                and 0.45 <= it["y"] <= 0.78
-                and not any(bad in it["text"] for bad in ["寶珠", "取消", "否"])
+                it for it in post_items
+                if it["text"].strip() in ["是", "確定", "使用", "回復"]
+                and 0.45 <= it["y"] <= 0.80
+                and not any(bad in it["text"] for bad in ["寶珠", "取消", "否", "已回復"])
             ),
             None,
         )
         if it_confirm:
-            print(f"  [Stamina] Confirming Stamina Can recovery ('{it_confirm['text']}')...")
+            print(f"  [Stamina] Confirming recovery ('{it_confirm['text']}') at ({it_confirm['x']:.3f}, {it_confirm['y']:.3f})...")
             client.tap(it_confirm["x"], it_confirm["y"])
-            time.sleep(1.5)
-            # Dismiss subsequent '已回復' OK popup if present
-            post_items = client.get_ocr_items()
-            it_post_ok = next((it for it in post_items if it["text"] == "OK"), None)
-            if it_post_ok:
-                client.tap(it_post_ok["x"], it_post_ok["y"])
-                time.sleep(1.0)
+            time.sleep(1.2)
+            continue
+
+        # If stamina dialog is no longer visible, recovery has succeeded
+        if not is_stamina_dialog(post_items):
+            print("  [Stamina] Stamina dialog cleared. Successfully recovered stamina.")
             return True
 
-    print("  [Stamina Depleted] No stamina cans available. Stopping to protect Orbs.")
-    return False
+        time.sleep(0.5)
+
+    return True
 
 
 def navigate_to_farm_battle(
@@ -86,7 +141,7 @@ def navigate_to_farm_battle(
             return True, detected_luck
 
         # 2. Check Stamina Recovery Dialog
-        if has_text_any(items, ["體力不足", "回復體力"]):
+        if is_stamina_dialog(items):
             if handle_stamina_recovery(client, items, allow_stamina_cans):
                 continue
             return False, detected_luck

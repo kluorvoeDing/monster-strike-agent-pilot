@@ -1,0 +1,351 @@
+<title>每日分頁第四版</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600&display=swap">
+<style>
+  /* 版面：上排三張任務卡（訓練→羈絆→簽到，順序與膠囊燈號一致）／裝置列／全部小帳（常駐資訊＋三燈）。彈窗：任務帳號狀態、單一帳號資訊。 */
+  :root {
+    --base: #0C1016; --card: rgba(255,255,255,.055); --solid: #1A2029; --line: rgba(255,255,255,.13); --soft: rgba(255,255,255,.07); --hi: rgba(255,255,255,.10);
+    --text: #E4E8EE; --muted: #8D97A6; --faint: #566070; --ink: #F4F6F9; --accent: #F4B63A; --on-accent: #1A1404;
+    --red: #F0736D; --red-bg: #3A1F22; --g1: rgba(244,182,58,.22); --g2: rgba(90,162,255,.26); --g3: rgba(64,200,170,.16); --shadow: rgba(0,0,0,.35);
+    --l-train: #5AA2FF; --l-bond: #4FCB86; --l-sign: #F4B63A; --l-off: rgba(255,255,255,.16); --l-na: #566070;
+    --sans: -apple-system, 'PingFang TC', 'Noto Sans TC', 'Helvetica Neue', sans-serif;
+    --mono: 'Chakra Petch', ui-monospace, 'SF Mono', Menlo, monospace;
+    --gap: 12px;
+    color-scheme: dark;
+  }
+  @media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) {
+    --base: #E4E9F0; --card: rgba(255,255,255,.6); --solid: #FFFFFF; --line: rgba(20,30,45,.12); --soft: rgba(20,30,45,.06); --hi: rgba(255,255,255,.9);
+    --text: #232A33; --muted: #5E6875; --faint: #A3ACB8; --ink: #0E1318; --accent: #9A6700; --on-accent: #FFFFFF;
+    --red: #A4302E; --red-bg: #FDEBEC; --g1: rgba(244,182,58,.40); --g2: rgba(90,162,255,.36); --g3: rgba(64,200,170,.26); --shadow: rgba(20,30,45,.12);
+    --l-train: #2F6FED; --l-bond: #2F9E55; --l-sign: #D99A0B; --l-off: rgba(20,30,45,.16); --l-na: #A3ACB8; color-scheme: light; } }
+  :root[data-theme="light"] {
+    --base: #E4E9F0; --card: rgba(255,255,255,.6); --solid: #FFFFFF; --line: rgba(20,30,45,.12); --soft: rgba(20,30,45,.06); --hi: rgba(255,255,255,.9);
+    --text: #232A33; --muted: #5E6875; --faint: #A3ACB8; --ink: #0E1318; --accent: #9A6700; --on-accent: #FFFFFF;
+    --red: #A4302E; --red-bg: #FDEBEC; --g1: rgba(244,182,58,.40); --g2: rgba(90,162,255,.36); --g3: rgba(64,200,170,.26); --shadow: rgba(20,30,45,.12);
+    --l-train: #2F6FED; --l-bond: #2F9E55; --l-sign: #D99A0B; --l-off: rgba(20,30,45,.16); --l-na: #A3ACB8; color-scheme: light; }
+
+  * { box-sizing: border-box; }
+  body { margin: 0; color: var(--text); font: 14px/1.5 var(--sans); -webkit-font-smoothing: antialiased; min-height: 100%;
+    background: radial-gradient(55% 45% at 12% 0%, var(--g1), transparent 70%), radial-gradient(50% 50% at 92% 18%, var(--g2), transparent 70%),
+      radial-gradient(60% 50% at 50% 100%, var(--g3), transparent 70%), var(--base); background-attachment: fixed; }
+  button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+  .wrap { max-width: 1360px; margin: 0 auto; padding-block: 0 28px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); display: grid; gap: var(--gap); }
+  .note { font-size: 12px; color: var(--muted); padding: 10px 0 0; }
+  .note b { color: var(--accent); font-weight: 600; }
+
+  nav { display: flex; align-items: center; gap: 22px; border-bottom: 1px solid var(--line); height: 46px; }
+  nav .t { height: 100%; padding: 0 2px; border-bottom: 2px solid transparent; color: var(--muted); font-weight: 600; }
+  nav .t.on { color: var(--ink); border-color: var(--accent); }
+  nav .sp { flex: 1; }
+
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; min-width: 0;
+    -webkit-backdrop-filter: blur(18px) saturate(1.4); backdrop-filter: blur(18px) saturate(1.4); box-shadow: inset 0 1px 0 var(--hi), 0 6px 20px var(--shadow); }
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 30px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); font-size: 13px; font-weight: 500; white-space: nowrap; }
+  .btn:hover { background: var(--soft); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 650; }
+  .btn.danger { background: var(--red-bg); border-color: var(--red); color: var(--red); }
+  .btn:disabled { opacity: .4; cursor: default; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px; border-radius: 99px; font: 600 12px var(--sans); background: var(--soft); color: var(--muted); white-space: nowrap; }
+  .pill.run { color: var(--l-bond); }
+  .pill.run::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; animation: pulse 1.4s infinite; }
+  @keyframes pulse { 50% { opacity: .3; } }
+  @media (prefers-reduced-motion: reduce) { .pill.run::before, .acc.cur .lt.on-now { animation: none; } }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .seg button { padding: 0 11px; height: 28px; font-size: 12.5px; color: var(--muted); }
+  .seg button + button { border-left: 1px solid var(--line); }
+  .seg button.on { background: var(--soft); color: var(--accent); font-weight: 650; }
+  .n { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+  /* 任務卡 */
+  .tasks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--gap); }
+  .task { display: grid; grid-template-rows: auto auto 1fr auto; gap: 10px; }
+  .task .hd { display: flex; align-items: center; gap: 8px; }
+  .task .hd b { font-size: 15px; color: var(--ink); }
+  .task .hd .pill { margin-left: auto; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line); font-size: 12.5px; color: var(--muted); }
+  .chip.on { color: var(--ink); border-color: var(--accent); background: var(--soft); }
+  .chip.busy { opacity: .45; cursor: not-allowed; }
+  .chip small { font-size: 11px; color: var(--faint); }
+  .opt { font-size: 12.5px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
+  .opt label { display: inline-flex; gap: 5px; align-items: center; }
+  .prog { display: grid; gap: 6px; align-content: end; }
+  .prog .row { display: flex; align-items: baseline; gap: 10px; font-size: 12.5px; color: var(--muted); }
+  .prog .row .big { font: 600 20px var(--mono); color: var(--ink); }
+  .prog .row .fail { color: var(--red); }
+  .bar { height: 4px; border-radius: 99px; background: var(--soft); overflow: hidden; }
+  .bar i { display: block; height: 100%; border-radius: 99px; }
+  .foot { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
+
+  /* 裝置列 */
+  .devs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--gap); }
+  .dev { display: grid; grid-template-columns: 44px 1fr; gap: 10px; align-items: center; padding: 10px 12px; }
+  .dev .scr { width: 44px; aspect-ratio: 9 / 16; border-radius: 6px; background: linear-gradient(160deg, #26364d, #0e141c); border: 1px solid var(--line); }
+  .dev b { font-size: 13px; color: var(--ink); display: block; }
+  .dev span { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+
+  /* 全部小帳 */
+  .board .hd { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 12px; }
+  .board .hd b { font-size: 15px; color: var(--ink); }
+  .legend { display: flex; gap: 14px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
+  .legend span { display: inline-flex; align-items: center; gap: 5px; }
+  .board .hd .seg { margin-left: auto; }
+  .accs { display: grid; grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); gap: 5px; }
+  .acc { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "nm lts" "meta meta"; gap: 1px 8px; align-items: center;
+    padding: 6px 10px; border-radius: 9px; border: 1px solid var(--line); background: var(--card); text-align: left; min-width: 0; }
+  .acc:hover { border-color: var(--muted); }
+  .acc:focus-visible, .btn:focus-visible, .seg button:focus-visible, .chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .acc .nm { grid-area: nm; font-weight: 600; font-size: 13px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .acc .meta { grid-area: meta; display: flex; gap: 10px; font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+  .acc .meta .orb::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 4px; vertical-align: 1px; background: radial-gradient(circle at 35% 30%, #fff 0 15%, #c66bff 40%, #6a2bd8); }
+  .acc .meta .dd { color: var(--l-bond); font-weight: 600; }
+  .acc .meta .dd.neg { color: var(--red); }
+  .acc .meta .old { color: var(--faint); }
+  .acc.cur { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  .lts { grid-area: lts; display: flex; gap: 5px; align-items: center; }
+  .lt { width: 9px; height: 9px; border-radius: 50%; background: var(--l-off); }
+  .lt.na { width: 9px; height: 2px; border-radius: 1px; background: var(--l-na); }
+  .lt.train { background: var(--l-train); box-shadow: 0 0 6px var(--l-train); }
+  .lt.bond { background: var(--l-bond); box-shadow: 0 0 6px var(--l-bond); }
+  .lt.sign { background: var(--l-sign); box-shadow: 0 0 6px var(--l-sign); }
+  .acc.cur .lt.on-now { animation: pulse 1.2s infinite; background: var(--muted); }
+
+  /* 彈窗 */
+  dialog { border: 1px solid var(--line); border-radius: 14px; background: var(--solid); color: var(--text); padding: 0; width: min(760px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); box-shadow: 0 20px 60px var(--shadow); }
+  dialog::backdrop { background: rgba(5, 8, 12, .55); }
+  dialog .dh { display: flex; align-items: center; gap: 10px; padding: 14px 18px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--solid); z-index: 1; }
+  dialog .dh b { font-size: 16px; color: var(--ink); }
+  dialog .dh .x { margin-left: auto; width: 30px; height: 30px; border-radius: 8px; font-size: 18px; color: var(--muted); }
+  dialog .dh .x:hover { background: var(--soft); }
+  dialog .db { padding: 14px 18px 18px; display: grid; gap: 14px; }
+  .tb-head { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; font-size: 12.5px; color: var(--muted); }
+  .tb-head .seg { margin-left: auto; }
+  .tacc { display: grid; grid-template-columns: 9px minmax(0, 1fr) auto; gap: 7px; align-items: center; padding: 5px 9px; border-radius: 8px; border: 1px solid var(--line); font-size: 12px; }
+  .tacc .nm { font-weight: 600; color: var(--ink); font-size: 13px; }
+  .tacc .res { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .tacc.failed { background: var(--red-bg); border-color: transparent; }
+  .tacc.failed .res { color: var(--red); }
+  .tacc.na { opacity: .5; }
+
+  .who { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+  .kv { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; min-width: 0; }
+  .kv small { display: block; font-size: 11px; color: var(--muted); }
+  .kv span { font: 600 16px var(--mono); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
+  .kv span.txt { font: 600 14px var(--sans); }
+  .kv em { font-style: normal; font-size: 11px; color: var(--l-bond); margin-left: 4px; }
+  .sec h4 { margin: 0 0 8px; font-size: 13px; color: var(--ink); display: flex; align-items: center; gap: 8px; }
+  .sec h4 small { font-weight: 400; color: var(--muted); font-size: 11.5px; }
+  .sec h4 .btn { margin-left: auto; height: 26px; font-size: 12px; }
+  .team { display: grid; grid-template-columns: auto repeat(4, 64px) 1fr; gap: 8px; align-items: center; }
+  .team .lbl { font-size: 12px; color: var(--muted); width: 3.5em; }
+  .face { width: 64px; height: 64px; border-radius: 12px; border: 1px solid var(--line); display: grid; place-items: end start; padding: 4px 6px; font: 600 11px var(--sans); color: #fff; text-shadow: 0 1px 2px #000; }
+  .face.empty { background: repeating-linear-gradient(45deg, var(--soft) 0 6px, transparent 6px 12px); color: var(--muted); text-shadow: none; place-items: center; font-weight: 500; }
+  .tasks3 { display: grid; gap: 6px; }
+  .tasks3 .r { display: grid; grid-template-columns: 9px 5.5em 1fr auto; gap: 10px; align-items: center; font-size: 13px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 9px; }
+  .tasks3 .r b { color: var(--ink); font-weight: 600; }
+  .tasks3 .r span { color: var(--muted); font-size: 12.5px; }
+  .tasks3 .r small { color: var(--faint); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+
+  @media (max-width: 1000px) { .tasks { grid-template-columns: 1fr; } .devs { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 560px) { .who { grid-template-columns: repeat(2, minmax(0, 1fr)); } .team { grid-template-columns: repeat(4, 1fr); } .team .lbl { grid-column: 1 / -1; } .team .face { width: 100%; height: auto; aspect-ratio: 1; } .board .hd .seg { margin-left: 0; } .tb-head .seg { margin-left: 0; } }
+</style>
+
+<div class="wrap">
+  <p class="note"><b>示意圖</b>：數字都是假資料，按鈕只會開關彈窗。點「帳號狀態」看各任務的帳號紀錄；點下方任一個帳號看帳號資訊。</p>
+  <nav><button class="t">戰鬥</button><button class="t on">每日</button><span class="sp"></span><button class="btn" id="themeBtn" type="button">明暗</button></nav>
+
+  <section class="tasks" aria-label="每日任務">
+    <div class="card task">
+      <div class="hd"><span class="dot" style="background:var(--l-train)"></span><b>訓練冒險</b><span class="pill run">iPhone 8 · B14</span></div>
+      <div class="chips"><button class="chip">iPad</button><button class="chip on">iPhone 8</button><button class="chip busy" title="簽到領獎正在用">iPhone 7 <small>簽到中</small></button><button class="chip">主手機</button></div>
+      <div class="opt"><label><input type="checkbox"> 只打 1 關</label><span>B 系列神殿資格在「帳號狀態」裡</span></div>
+      <div class="prog"><div class="row"><span class="big">14<span style="font-size:13px;color:var(--muted)"> / 48</span></span><span>B 系列今天打過</span><span class="fail">失敗 1</span></div><div class="bar"><i style="width:29%;background:var(--l-train)"></i></div></div>
+      <div class="foot"><button class="btn" data-open="train">帳號狀態</button><button class="btn primary" disabled>開始</button><button class="btn danger">停止</button></div>
+    </div>
+    <div class="card task">
+      <div class="hd"><span class="dot" style="background:var(--l-bond)"></span><b>刷羈絆</b><span class="pill">待機</span></div>
+      <div class="chips"><button class="chip on">iPad 房主</button><button class="chip on">主手機</button><button class="chip busy" title="訓練冒險正在用">iPhone 8 <small>訓練中</small></button><button class="chip busy" title="簽到領獎正在用">iPhone 7 <small>簽到中</small></button></div>
+      <div class="opt"><span class="seg"><button>半自動</button><button class="on">全自動</button></span><label>這輪 <select id="bdLimit"><option>全部</option><option>1 個</option><option>5 個</option></select></label></div>
+      <div class="prog"><div class="row"><span class="big">22<span style="font-size:13px;color:var(--muted)"> / 33</span></span><span>今天完成</span></div><div class="bar"><i style="width:67%;background:var(--l-bond)"></i></div></div>
+      <div class="foot"><button class="btn" data-open="bond">帳號狀態</button><button class="btn primary" disabled title="小帳裝置都在忙">開始</button><button class="btn danger" disabled>停止</button></div>
+    </div>
+    <div class="card task">
+      <div class="hd"><span class="dot" style="background:var(--l-sign)"></span><b>簽到領獎</b><span class="pill run">iPhone 7 · A09</span></div>
+      <div class="chips"><button class="chip busy" title="訓練冒險正在用">iPhone 8 <small>訓練中</small></button><button class="chip on">iPhone 7</button></div>
+      <div class="opt"><label><input type="checkbox" checked> 抽★6</label><label><input type="checkbox" checked> 領獎</label></div>
+      <div class="prog"><div class="row"><span class="big">40<span style="font-size:13px;color:var(--muted)"> / 79</span></span><span>今天簽到</span></div><div class="bar"><i style="width:51%;background:var(--l-sign)"></i></div></div>
+      <div class="foot"><button class="btn" data-open="sign">帳號狀態</button><button class="btn primary" disabled>開始</button><button class="btn danger">停止</button></div>
+    </div>
+  </section>
+
+  <section class="devs" aria-label="裝置">
+    <div class="card dev"><i class="scr"></i><div><b>iPad</b><span>閒置</span></div></div>
+    <div class="card dev"><i class="scr"></i><div><b>主手機</b><span>閒置</span></div></div>
+    <div class="card dev"><i class="scr"></i><div><b>iPhone 8</b><span><i class="dot" style="background:var(--l-train);width:7px;height:7px"></i>訓練冒險 · B14 第 3 關</span></div></div>
+    <div class="card dev"><i class="scr"></i><div><b>iPhone 7</b><span><i class="dot" style="background:var(--l-sign);width:7px;height:7px"></i>簽到領獎 · A09 禮物箱</span></div></div>
+  </section>
+
+  <section class="card board" aria-label="全部小帳">
+    <div class="hd">
+      <b>小帳 <span class="n" id="accN"></span></b>
+      <div class="legend">
+        <span><i class="lt train"></i>訓練冒險</span><span><i class="lt bond"></i>刷羈絆</span><span><i class="lt sign"></i>簽到</span>
+        <span><i class="lt"></i>待做</span><span><i class="lt na"></i>不用做</span>
+      </div>
+      <span class="seg" id="grpSeg"><button data-g="all" class="on">全部</button><button data-g="A">A 系列</button><button data-g="B">B 系列</button><button data-g="todo">還有待做</button></span>
+    </div>
+    <div class="accs" id="accs"></div>
+  </section>
+</div>
+
+<dialog id="taskDlg" aria-labelledby="taskTitle">
+  <div class="dh"><span class="dot" id="taskDot"></span><b id="taskTitle"></b><button class="x" data-close aria-label="關閉">×</button></div>
+  <div class="db">
+    <div class="tb-head"><span id="taskSum"></span><span class="seg" id="taskSeg"></span></div>
+    <div class="accs" id="taskAccs"></div>
+  </div>
+</dialog>
+
+<dialog id="accDlg" aria-labelledby="accTitle">
+  <div class="dh"><b id="accTitle"></b><small class="n" id="accSub" style="color:var(--muted)"></small><button class="x" data-close aria-label="關閉">×</button></div>
+  <div class="db">
+    <div class="who" id="accWho"></div>
+    <div class="sec">
+      <h4>隊伍 <small id="teamWhen"></small></h4>
+      <div class="team" id="accTeam"></div>
+    </div>
+    <div class="sec">
+      <h4>頭像角色 <small id="faceWhen"></small><button class="btn" type="button">下次經過時補拍</button></h4>
+      <div class="team" id="accFace"></div>
+    </div>
+    <div class="sec"><h4>今天</h4><div class="tasks3" id="accToday"></div></div>
+  </div>
+</dialog>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  try { const t = localStorage.getItem('v4theme'); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
+  $('themeBtn').onclick = () => {
+    const cur = document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+    const nx = cur === 'light' ? 'dark' : 'light';
+    document.documentElement.dataset.theme = nx;
+    try { localStorage.setItem('v4theme', nx); } catch (e) {}
+  };
+
+  // 假資料：A01–A31（羈絆主力）、B01–B48
+  let s = 7; const rnd = () => (s = (s * 9301 + 49297) % 233280) / 233280;
+  const accs = [];
+  const pad = n => String(n).padStart(2, '0');
+  for (let i = 1; i <= 31; i++) accs.push({ id: 'A' + pad(i), g: 'A' });
+  for (let i = 1; i <= 48; i++) accs.push({ id: 'B' + pad(i), g: 'B' });
+  const nicks = ['新好友', '山妖', '小亨', '路西法迷', '時之間', '彈珠人', '羈絆君'];
+  accs.forEach((a, i) => {
+    a.lv = a.g === 'A' ? 60 + Math.floor(rnd() * 90) : 12 + Math.floor(rnd() * 30);
+    a.orb = Math.floor(rnd() * (a.g === 'A' ? 260 : 80));
+    a.dd = rnd() < .25 ? Math.ceil(rnd() * 8) : 0;
+    a.old = rnd() < .12;
+    a.nick = nicks[i % nicks.length] + (i + 3);
+    a.uid = String(300000000 + Math.floor(rnd() * 99999999));
+    a.hero = a.g === 'A' || rnd() < .2;
+    // 訓練：A 系列不用做；B 系列 done/todo/failed
+    a.train = a.g === 'A' ? 'na' : (i - 31 < 14 ? (rnd() < .08 ? 'failed' : 'done') : 'todo');
+    a.bond = a.hero ? (i < 22 ? 'done' : 'todo') : 'na';
+    a.sign = i % 2 === 0 || i < 30 ? 'done' : 'todo';
+    if (a.sign === 'done' && i > 40 && rnd() < .2) a.sign = 'failed';
+  });
+  accs.find(a => a.id === 'B14').cur = 'train';
+  accs.find(a => a.id === 'A09').cur = 'sign';
+  accs.find(a => a.id === 'A09').sign = 'todo';
+  $('accN').textContent = accs.length;
+
+  const ORDER = [['train', '訓練冒險'], ['bond', '刷羈絆'], ['sign', '簽到領獎']];
+  const light = (a, k) => {
+    const st = a[k];
+    if (st === 'na') return '<i class="lt na" title="' + label(k) + '：不用做"></i>';
+    if (st === 'done') return '<i class="lt ' + k + '" title="' + label(k) + '：今天完成"></i>';
+    return '<i class="lt' + (a.cur === k ? ' on-now' : '') + '" title="' + label(k) + '：' + (a.cur === k ? '正在跑' : st === 'failed' ? '失敗，待重試' : '待做') + '"></i>';
+  };
+  const label = k => ORDER.find(o => o[0] === k)[1];
+  const todo = a => ORDER.some(([k]) => a[k] === 'todo' || a[k] === 'failed');
+
+  let grp = 'all';
+  function paint() {
+    const keep = a => grp === 'all' || (grp === 'todo' ? todo(a) : a.g === grp);
+    $('accs').innerHTML = accs.filter(keep).map(a =>
+      `<button class="acc${a.cur ? ' cur' : ''}" data-acc="${a.id}">
+        <span class="nm">${a.id}</span>
+        <span class="lts">${ORDER.map(([k]) => light(a, k)).join('')}</span>
+        <span class="meta"><span class="n">Lv ${a.lv}</span><span class="orb n">${a.orb}${a.dd ? ` <span class="dd">+${a.dd}</span>` : ''}${a.old ? ' <span class="old">11/04</span>' : ''}</span></span>
+      </button>`).join('');
+  }
+  $('grpSeg').onclick = e => { const b = e.target.closest('button'); if (!b) return; grp = b.dataset.g; [...$('grpSeg').children].forEach(x => x.classList.toggle('on', x === b)); paint(); };
+  paint();
+
+  // 任務彈窗
+  const TASK = {
+    train: { color: 'var(--l-train)', filters: [['all', '全部'], ['todo', '未打'], ['done', '完成'], ['failed', '失敗'], ['hero', '神殿資格']],
+      res: a => a.train === 'na' ? '不用做' : a.train === 'done' ? `${3 + (a.lv % 5)} 關 · 21:${pad(a.lv % 60)}` : a.train === 'failed' ? '體力不足' : a.cur === 'train' ? '第 3 關' : '—' },
+    bond: { color: 'var(--l-bond)', filters: [['all', '全部'], ['todo', '未刷'], ['done', '完成'], ['failed', '失敗']],
+      res: a => a.bond === 'na' ? '尚無神殿資格' : a.bond === 'done' ? `20:${pad(a.lv % 60)}` : '—' },
+    sign: { color: 'var(--l-sign)', filters: [['all', '全部'], ['todo', '未簽'], ['done', '完成'], ['failed', '失敗'], ['vote', '投票未抽']],
+      res: a => a.sign === 'done' ? `徽章 ${a.orb % 40}` : a.sign === 'failed' ? '市場沒開' : a.cur === 'sign' ? '禮物箱' : '—' },
+  };
+  let tk = 'train', tf = 'all';
+  function paintTask() {
+    const T = TASK[tk];
+    const keep = a => tf === 'all' || (tf === 'hero' ? a.g === 'B' : tf === 'vote' ? a.lv % 3 === 0 : a[tk] === tf);
+    const rows = accs.filter(keep).sort((x, y) => (x[tk] === 'na') - (y[tk] === 'na'));   // 不用做的排最後
+    const c = st => accs.filter(a => a[tk] === st).length;
+    $('taskSum').textContent = `完成 ${c('done')} · 待做 ${c('todo')} · 失敗 ${c('failed')} · 不用做 ${c('na')}`;
+    $('taskSeg').innerHTML = T.filters.map(([k, t]) => `<button data-f="${k}" class="${k === tf ? 'on' : ''}">${t}</button>`).join('');
+    $('taskAccs').innerHTML = rows.map(a => {
+      const st = a[tk];
+      const dot = st === 'na' ? '<i class="lt na"></i>' : st === 'done' ? `<i class="lt ${tk}"></i>` : `<i class="lt"${st === 'failed' ? ' style="background:var(--red)"' : ''}></i>`;
+      const res = tf === 'hero' ? (a.hero ? '<span style="color:var(--l-bond)">已開放</span>' : `突破 ${a.lv % 20}/20`) : T.res(a);
+      return `<div class="tacc ${st}">${dot}<span class="nm">${a.id}</span><span class="res">${res}</span></div>`;
+    }).join('') || '<p style="color:var(--muted);font-size:13px">沒有符合的帳號</p>';
+  }
+  $('taskSeg').onclick = e => { const b = e.target.closest('button'); if (!b) return; tf = b.dataset.f; paintTask(); };
+  document.querySelectorAll('[data-open]').forEach(b => b.onclick = () => {
+    tk = b.dataset.open; tf = 'all';
+    $('taskTitle').textContent = label(tk) + ' · 帳號狀態';
+    $('taskDot').style.background = TASK[tk].color;
+    paintTask(); $('taskDlg').showModal();
+  });
+
+  // 帳號彈窗
+  const EL = [['火', '#C9483B'], ['水', '#2F72C9'], ['木', '#3D9B4F'], ['光', '#C9A23B'], ['闇', '#6B3FA8']];
+  const face = (seed, name) => { const [e, c] = EL[seed % 5]; return `<div class="face" style="background:linear-gradient(150deg, ${c}, #111 140%)">${e} ${name}</div>`; };
+  const CHARS = ['路西法', '超絕', '獸神化', '激獸神', '限定', '恆常', '友情枠', '神化'];
+  $('accs').onclick = e => {
+    const b = e.target.closest('[data-acc]'); if (!b) return;
+    const a = accs.find(x => x.id === b.dataset.acc);
+    $('accTitle').textContent = a.id;
+    $('accSub').textContent = `${a.nick} · ID ${a.uid}`;
+    $('accWho').innerHTML = `
+      <div class="kv"><small>等級</small><span>${a.lv}</span></div>
+      <div class="kv"><small>寶珠</small><span>${a.orb}${a.dd ? `<em>+${a.dd}</em>` : ''}</span></div>
+      <div class="kv"><small>群組</small><span class="txt">${a.g === 'A' ? '1 羈絆主力' : 'B 系列'}</span></div>
+      <div class="kv"><small>寶珠最後讀到</small><span class="txt">${a.old ? '11/04 帳號盤點' : '11/23 刷羈絆'}</span></div>`;
+    const n = a.lv;
+    $('teamWhen').textContent = a.g === 'A' ? '11/23 20:41 刷羈絆「選擇隊伍」畫面' : '11/23 21:05 訓練冒險「選擇隊伍」畫面';
+    $('accTeam').innerHTML = '<span class="lbl">出擊</span>' + [0, 1, 2].map(i => face(n + i, CHARS[(n + i) % CHARS.length])).join('') + face(n + 7, '幫手') + '<span></span>';
+    const hasFace = n % 3 !== 0;
+    $('faceWhen').textContent = hasFace ? '11/22 簽到領獎「好友」畫面' : '還沒拍到';
+    $('accFace').innerHTML = '<span class="lbl">頭像</span>' + (hasFace ? face(n + 3, CHARS[(n + 3) % CHARS.length]) : '<div class="face empty">—</div>');
+    const desc = {
+      train: a.train === 'na' ? '不用做（訓練冒險已打完）' : a.train === 'done' ? '打了 4 關' : a.train === 'failed' ? '失敗：體力不足' : a.cur === 'train' ? '正在跑（iPhone 8）' : '待做',
+      bond: a.bond === 'na' ? '不用做（還不能進英雄神殿）' : a.bond === 'done' ? '完成' : '待做',
+      sign: a.sign === 'done' ? '完成，徽章 +3' : a.sign === 'failed' ? '失敗：市場沒開' : a.cur === 'sign' ? '正在跑（iPhone 7）' : '待做',
+    };
+    $('accToday').innerHTML = ORDER.map(([k, t]) => `<div class="r">${light(a, k)}<b>${t}</b><span>${desc[k]}</span><small>${a[k] === 'done' ? '20:' + pad((n * 7) % 60) : ''}</small></div>`).join('');
+    $('accDlg').showModal();
+  };
+
+  document.querySelectorAll('dialog').forEach(d => {
+    d.addEventListener('click', e => { if (e.target === d || e.target.closest('[data-close]')) d.close(); });
+  });
+})();
+</script>

@@ -1,0 +1,42 @@
+{
+  "id": "zen",
+  "quest_name": "熱愛大海的第Ⅹ人造臣機 · 超絕",
+  "script": "farm_zen.py",
+  "quest_keywords": [
+    "熱愛大海",
+    "熱愛",
+    "人造臣機",
+    "澤恩",
+    "ツェーン"
+  ],
+  "difficulty": "超絕",
+  "tab": "追憶書庫",
+  "allow_helper_cans": false,
+  "allow_helper_refresh": false,
+  "priority_target_slot": 2,
+  "slot_duration_ms": {
+    "1": 440,
+    "2": 440,
+    "3": 440,
+    "4": 440
+  },
+  "team_slots": {
+    "1": {
+      "name": "1 號位",
+      "role": "運枠（貫通/反板/反魔法陣）"
+    },
+    "2": {
+      "name": "2 號位",
+      "role": "艾爾（破邪真獸神化）"
+    },
+    "3": {
+      "name": "3 號位",
+      "role": "艾爾（破邪真獸神化）"
+    },
+    "4": {
+      "name": "4 號位",
+      "role": "幫手（艾爾/阿娜絲塔西亞）"
+    }
+  },
+  "notes": "追憶書庫火屬超絕。貫通/反板/反魔法陣。踩弱點效果UP面板直貫內部弱點。通關後自動攔截並挑戰米莉雅德 EX 追加關卡。"
+}

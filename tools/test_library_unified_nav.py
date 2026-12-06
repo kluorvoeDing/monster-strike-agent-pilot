@@ -1,0 +1,531 @@
+"""
+追憶書庫掃蕩（統一引擎，library_screens.py）的離線重播測試。
+畫面：tools/fixtures/library/*.vision.json＝2026-10-26 主手機真實截圖用 Mac Vision 重新辨識（tools/reocr_fixtures.py），
+篩選按鈕的顏色直接從同名 png 取。沒有手動重建的畫面；「改過文字」的案例會在名稱裡註明。
+"""
+import copy
+import json
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)
+from PIL import Image  # noqa: E402
+import event_screens as E  # noqa: E402
+import library_screens as L  # noqa: E402
+from bond_devices import PROFILES  # noqa: E402
+
+FX = os.path.join(HERE, "fixtures", "library")
+fails = 0
+
+
+def check(name, ok, extra=""):
+    global fails
+    print(("ok  " if ok else "FAIL"), name, "" if ok else extra)
+    fails += 0 if ok else 1
+
+
+def fx(n):
+    with open(os.path.join(FX, n + ".vision.json"), encoding="utf-8") as f:
+        return json.load(f)
+
+
+def rgb_of(n):
+    im = Image.open(os.path.join(FX, n + ".png")).convert("RGB")
+    W, H = im.size
+    return lambda x, y: im.getpixel((int(x * W), int(y * H)))
+
+
+def TGT(**kw):
+    d = dict(id="lib_sweep", name="追憶書庫 掃蕩 · 極", difficulty="極", source="library_sweep", list_kw=(), title_kw="",
+             filter_traps=["無陷阱"], allow_traps=[], check_traps=True)
+    d.update(kw)
+    return d
+
+
+def M(n="", tgt=None, **kw):
+    m = {"acc": {"target": tgt or TGT(), "rgb": rgb_of(n) if n else None, "lib_layout": PROFILES["main16pm"]["library"], "dev": "main16pm"}}
+    m.update(kw)
+    return m
+
+
+def act(n, mem, items=None):
+    """同一張畫面最多看 4 次（等畫面停穩的 wait 不算結果）。"""
+    it = items if items is not None else fx(n)
+    sc = L.classify(it)
+    a = L.step(sc, it, mem)
+    for _ in range(8):
+        if a["kind"] != "wait":
+            break
+        a = L.step(sc, it, mem)
+    return sc, a
+
+
+def at(a, x, y, tol=0.012):
+    return a["kind"] == "tap" and abs(a["x"] - x) <= tol and abs(a["y"] - y) <= tol
+
+
+# ---------- 分類 ----------
+for n, want in (("02_library_list", "lib_list"), ("03_filter_panel", "lib_filter"), ("04_difficulty_dropdown", "lib_filter"),
+                ("05_reward_dropdown", "lib_filter"), ("06_filter_set", "lib_filter"), ("07_list_filtered", "lib_list"),
+                ("08_stage_banner", "lib_banner"), ("09_stage_detail", "lib_detail"), ("33_detail_traps", "lib_detail"),
+                ("34_trap_legend", "lib_legend"), ("45_banner_ex_note", "lib_banner"), ("46_extra_chance", "extra_chance"),
+                ("01_adventure_menu", "quest_grid"), ("00_start", "home"), ("13_special_reward", "result")):
+    check(f"分類 {n} -> {want}", L.classify(fx(n)) == want, L.classify(fx(n)))
+check("書庫設定檔讀得到", (E.load_stage("lib_sweep") or {}).get("source") == "library_sweep"
+      and isinstance(E.load_stage("lib_sweep").get("filter_traps"), list))
+check("書庫掃蕩只開放有位置設定的主手機、iPhone 7、iPhone 8（沿用 iPhone 7）", L.DEVICES == ("main16pm", "iphone7", "iphone8")
+      and __import__("web_console").LIB_DEVICES == L.DEVICES and all(PROFILES[d].get("library") for d in L.DEVICES))
+check("沒有書庫位置的裝置（iPad）-> 不操作", L.step("lib_list", fx("07_list_filtered"),
+      {"acc": {"target": TGT(), "rgb": None, "lib_layout": PROFILES["ipad"].get("library"), "dev": "ipad"}})["kind"] == "stop")
+
+# ---------- 正常流程（對照 fixtures/library/README.md 當時實際點的位置）----------
+sc, a = act("00_start", M())
+check("主選單 -> 冒險", at(a, 0.50, 0.786), a)
+sc, a = act("01_adventure_menu", M())
+check("冒險分類 -> 追憶書庫圖示（標籤 y − 0.036）", at(a, 0.377, 0.462), a)
+sc, a = act("02_library_list", M("02_library_list"))
+check("列表：這一場還沒確認篩選 -> 先打開篩選", at(a, 0.73, 0.202), a)
+sc, a = act("03_filter_panel", M("03_filter_panel"))
+check("篩選面板（都沒選）-> 選無陷阱", at(a, 0.181, 0.570), a)
+sc, a = act("04_difficulty_dropdown", M("04_difficulty_dropdown"))
+check("難度選單 -> 極（不是究極／超究極）", at(a, 0.475, 0.557), a)
+sc, a = act("05_reward_dropdown", M("05_reward_dropdown"))
+check("獎勵選單 -> 獎勵未領取", at(a, 0.784, 0.597), a)
+m = M("06_filter_set")
+sc, a = act("06_filter_set", m)
+check("三項都對 -> 決定，記下這一場已確認篩選", at(a, 0.743, 0.764) and m.get("filter_done") is True, a)
+sc, a = act("07_list_filtered", M("07_list_filtered", filter_done=True))
+check("篩選後列表 -> 第一個關卡", at(a, 0.15, 0.505), a)
+m = M("08_stage_banner", filter_done=True)
+sc, a = act("08_stage_banner", m)
+check("橫幅（未領取獎勵、還沒讀陷阱）-> 極的詳情", at(a, 0.841, 0.452) and not m.get("lib_ok"), a)
+sc, a = act("09_stage_detail", m)
+check("關卡詳情「無關卡情報」-> 記成沒有陷阱、按 OK", at(a, 0.5, 0.837) and m["acc"]["lib"]["traps"].get(m["cur"]) == [], a)
+sc, a = act("08_stage_banner", m)
+check("回到橫幅（陷阱已讀、沒有不能應付的）-> 點極那一列，才允許出擊",
+      at(a, 0.35, 0.441) and m.get("lib_ok") is True and m.get("stage") == m["cur"], a)
+
+# ---------- 陷阱檢查與跳過 ----------
+m = M("32_banner", filter_done=True)
+sc, a = act("32_banner", m)
+name = m["cur"]
+check("橫幅 32 -> 讀到關卡名稱、先看詳情", name == "綠林的喧噪動物" and at(a, 0.841, 0.452), f"{name} {a}")
+sc, a = act("33_detail_traps", m)
+check("關卡詳情（有陷阱圖示）-> 點「?」讀名稱", at(a, 0.86, 0.292), a)
+sc, a = act("34_trap_legend", m)
+check("陷阱詳情 -> 讀到三個名稱＋可能沒列完、按 OK", at(a, 0.5, 0.830)
+      and m["acc"]["lib"]["traps"][name][:3] == ["傷害壁", "板塊", "貫通限制"] and len(m["acc"]["lib"]["traps"][name]) == 4, m["acc"].get("lib"))
+sc, a = act("35_after_legend", m)
+check("陷阱讀完回到關卡詳情 -> OK（不再點「?」）", at(a, 0.5, 0.838), a)
+sc, a = act("32_banner", m)
+check("有隊伍不能應付的陷阱 -> 跳過（關橫幅），不出擊", at(a, 0.08, 0.22) and name in m["acc"]["lib"]["skipped"] and not m.get("lib_ok"), a)
+m2 = M("07_list_filtered", filter_done=True)
+m2["acc"]["lib"] = m["acc"]["lib"]          # 跳過紀錄整輪保留（下一場用同一份）
+sc, a = act("07_list_filtered", m2)
+check("下一場：已跳過 1 關 -> 點第 2 個關卡", at(a, 0.33, 0.505), a)
+m3 = M("32_banner", filter_done=True)
+m3["acc"]["lib"] = m["acc"]["lib"]
+sc, a = act("32_banner", m3)
+check("又打開已跳過的關卡 -> 關橫幅", at(a, 0.08, 0.22) and not m3.get("lib_ok"), a)
+m = M("32_banner", tgt=TGT(check_traps=False), filter_done=True)
+sc, a = act("32_banner", m)
+check("關掉陷阱檢查 -> 直接點極", at(a, 0.35, 0.441) and m.get("lib_ok"), a)
+m = M("32_banner", tgt=TGT(allow_traps=["傷害壁", "板塊", "貫通限制"]), filter_done=True)
+m["acc"]["lib"] = {"traps": {"綠林的喧噪動物": ["傷害壁", "板塊"]}, "skipped": []}
+sc, a = act("32_banner", m)
+check("陷阱都在隊伍能應付的清單 -> 點極", at(a, 0.35, 0.441) and m.get("lib_ok"), a)
+
+# ---------- 篩選按鈕是開關：先看顏色 ----------
+sc, a = act("26_dmgwall", M("26_dmgwall"))
+check("傷害壁已選（橘色）、要的是無陷阱 -> 取消傷害壁", a["kind"] == "tap" and "取消「傷害壁」" in a["why"], a)
+sc, a = act("26_dmgwall", M("26_dmgwall", tgt=TGT(filter_traps=["傷害壁"])))
+check("要的就是傷害壁 -> 不再點它（不會取消）", at(a, 0.743, 0.764), a)
+sc, a = act("03_filter_panel", M(""))
+check("取不到顏色 -> 停，不亂點", a["kind"] == "stop", a)
+it = copy.deepcopy(fx("06_filter_set"))
+for i in it:
+    if abs(i["x"] - 0.15) < 0.05 and abs(i["y"] - 0.636) < 0.01:
+        i["text"] = "★6"
+sc, a = act("06_filter_set", M("06_filter_set"), it)
+check("稀有度欄不是「全部」（改過文字）-> 停", a["kind"] == "stop" and "稀有度" in a["why"], a)
+
+# ---------- 安全 ----------
+m = M("10_after_detail_ok")
+sc, a = act("10_after_detail_ok", m)
+check("橫幅開著但這一場沒確認過篩選 -> 關橫幅，不出擊", at(a, 0.08, 0.22) and not m.get("lib_ok"), a)
+it = [i for i in fx("08_stage_banner") if "未領取" not in i["text"]]
+sc, a = act("08_stage_banner", M("08_stage_banner", filter_done=True), it)
+check("橫幅沒有「未領取獎勵」（拿掉那行字）-> 停", a["kind"] == "stop", a)
+m = M("45_banner_ex_note", filter_done=True)
+sc, a = act("45_banner_ex_note", m)
+check("橫幅有「0接關進入EX追加關卡」-> 不是危險畫面，名稱取下面那行", sc == "lib_banner" and m["cur"] == "南星崩落", f"{sc} {m.get('cur')}")
+sc, a = act("46_extra_chance", M())
+check("EXTRA CHANCE -> 放棄", a["kind"] == "tap" and "放棄" in a["why"], a)
+ev = os.path.join(HERE, "fixtures", "event_main")
+for n in ("06_helper", "07_team"):
+    it = json.load(open(os.path.join(ev, n + ".json"), encoding="utf-8"))
+    sc, a = act(n, M(), it)
+    check(f"{n}：沒在橫幅確認過未領取獎勵 -> 不選幫手、不出擊", sc in ("helper", "team") and a["kind"] == "stop", f"{sc} {a}")
+    sc, a = act(n, M(lib_ok=True), it)
+    check(f"{n}：橫幅確認過 -> 照常前進", a["kind"] == "tap", f"{sc} {a}")
+it = json.load(open(os.path.join(ev, "07_team.json"), encoding="utf-8"))      # 主手機真實隊伍頁，隊伍名稱「隊伍8」
+m = M(tgt=TGT(team="隊伍3"), lib_ok=True)
+acts = [L.step(L.classify(it), it, m) for _ in range(3)]
+check("書庫：指定隊伍和畫面不一樣 -> 停，不出擊", acts[-1]["kind"] == "stop" and not m.get("sortie"), acts)
+sc, a = act("07_team", M(tgt=TGT(team="隊伍8"), lib_ok=True), it)
+check("書庫：指定隊伍和畫面一樣 -> 出擊", a["kind"] == "tap" and "出擊" in a["why"], a)
+
+# 2026-12-05 iPhone 8 自動換隊（tools/fixtures/library_jb8/team_wrong：A28 書庫隊伍頁，現在「隊伍2」，要「隊伍3」）
+def team_items(name):
+    it = json.load(open(os.path.join(HERE, "fixtures", "library_jb8", "team_wrong.vision.json"), encoding="utf-8"))
+    for i in it:
+        if norm_t(i["text"]) == "隊伍2":
+            i["text"] = name
+    return it
+
+
+def norm_t(t):
+    return E.norm(t)
+
+
+def _m8(team):
+    m = M(tgt=TGT(team=team), lib_ok=True)
+    m["acc"]["lib_layout"] = PROFILES["iphone8"]["library"]
+    return m
+
+
+w2, w3, w5 = team_items("隊伍2"), team_items("隊伍3"), team_items("隊伍5")
+check("iPhone 8 隊伍頁讀得到「隊伍2」", E.team_name(w2) == "隊伍2" and L.classify(w2) == "team", E.team_name(w2))
+m = _m8("隊伍3")
+a1 = L.step("team", w2, m)
+a2 = L.step("team", w2, m)
+check("iPhone 8 換隊：第一張不符先再看一張", a1["kind"] == "wait", a1)
+check("iPhone 8 換隊：確認不符 -> 在角色列往左滑（下一隊，合計HP+0.116）",
+      a2["kind"] == "swipe" and a2["from"][0] > a2["to"][0] and abs(a2["from"][1] - 0.512) < 0.01 and a2["from"][1] == a2["to"][1], a2)
+a3 = L.step("team", w3, m)
+check("iPhone 8 換隊：第一張讀到隊伍3 先再看一張（動畫中途不出擊）", a3["kind"] == "wait" and not m.get("sortie"), a3)
+a3 = L.step("team", w3, m)
+check("iPhone 8 換隊：連續兩張隊伍3 -> 出擊", a3["kind"] == "tap" and "出擊" in a3["why"] and m.get("sortie"), a3)
+m = _m8("隊伍3")
+acts = [L.step("team", w2, m) for _ in range(4)]
+check("iPhone 8 換隊：滑了還是隊伍2 -> 停，不出擊", acts[-1]["kind"] == "stop" and "換不到" in acts[-1]["why"] and not m.get("sortie"), acts)
+m = _m8("隊伍3")
+a = [L.step("team", w5, m) for _ in range(2)][-1]
+check("iPhone 8 換隊：隊伍5 要隊伍3 -> 往右滑（上一隊）", a["kind"] == "swipe" and a["from"][0] < a["to"][0], a)
+m = _m8("隊伍3")
+odd = team_items("上次出擊時的隊伍")
+acts = [L.step("team", odd, m) for _ in range(3)]
+check("iPhone 8 換隊：名稱不是隊伍N -> 不滑、停", acts[-1]["kind"] == "stop" and all(x["kind"] not in ("tap", "swipe") for x in acts), acts)
+m = M(tgt=TGT(team="隊伍3"), lib_ok=True)     # 主手機沒量過箭頭：照舊停
+acts = [L.step("team", w2, m) for _ in range(3)]
+check("主手機（沒量過換隊）隊伍不符 -> 停，不滑", acts[-1]["kind"] == "stop" and all(x["kind"] not in ("tap", "swipe") for x in acts), acts)
+m = _m8("隊伍3")
+taps = 0
+for _ in range(30):                              # 一直讀到隊伍1：往右按，號碼不變就停，不會按超過上限
+    x = L.step("team", team_items("隊伍1"), m)
+    taps += x["kind"] == "swipe"
+    if x["kind"] == "stop":
+        break
+check("iPhone 8 換隊：號碼不變最多滑 1 次就停", x["kind"] == "stop" and taps == 1, (taps, x))
+# 方向反了：隊伍2 滑完變隊伍1 -> 改方向往回滑，經過隊伍2 到隊伍3 才出擊
+m = _m8("隊伍3")
+seq = []
+for nm in ("隊伍2", "隊伍2", "隊伍1", "隊伍1", "隊伍2", "隊伍2", "隊伍3", "隊伍3"):
+    seq.append(L.step("team", team_items(nm), m))
+sw = [x for x in seq if x["kind"] == "swipe"]
+check("iPhone 8 換隊：方向反了會改方向（第 2、3 次往右滑）",
+      len(sw) == 3 and sw[0]["from"][0] > sw[0]["to"][0] and all(x["from"][0] < x["to"][0] for x in sw[1:]), seq)
+check("iPhone 8 換隊：改方向後換到隊伍3 -> 出擊", seq[-1]["kind"] == "tap" and "出擊" in seq[-1]["why"], seq[-1])
+m = _m8("隊伍3")
+seq = [L.step("team", team_items(nm), m) for nm in ("隊伍2", "隊伍2", "隊伍1", "隊伍1", "隊伍12", "隊伍12")]
+check("iPhone 8 換隊：改過方向還越走越遠 -> 停", seq[-1]["kind"] == "stop" and "越來越遠" in seq[-1]["why"], seq)
+
+# 2026-12-05 iPhone 8：無陷阱篩選下，關卡情報是一行字（弱點傷害 30 倍）→ 當成沒有陷阱、OK 關掉；沒篩無陷阱就照舊停
+d8 = json.load(open(os.path.join(HERE, "fixtures", "library_jb8", "detail_info_no_trap.vision.json"), encoding="utf-8"))
+check("iPhone 8 關卡詳情（只有文字）認得出", L.classify(d8) == "lib_detail", L.classify(d8))
+check("iPhone 8 關卡詳情：讀到關卡情報文字", L.info_text(d8) == "井上源三郎弱點傷害30倍", L.info_text(d8))
+m = _m8("")
+m["acc"]["dev"] = "iphone8"
+m.update(cur="成功之源、努力與一時間暇", filter_done=True)
+a = L.step("lib_detail", d8, m)
+check("iPhone 8 無陷阱篩選 + 只有文字 -> OK 關掉、記成沒有陷阱",
+      a["kind"] == "tap" and "OK" in a["why"] and L._lib(m)["traps"].get("成功之源、努力與一時間暇") == [], a)
+m = _m8("")
+m["acc"]["dev"] = "iphone8"
+m.update(cur="成功之源、努力與一時間暇")
+a = L.step("lib_detail", d8, m)
+check("iPhone 8 沒確認過篩選 + 只有文字 -> 照舊停", a["kind"] == "stop", a)
+m = _m8("")
+m["acc"]["dev"] = "iphone8"
+m["acc"]["target"]["filter_traps"] = ["無陷阱", "傷害壁"]
+m.update(cur="成功之源、努力與一時間暇", filter_done=True)
+a = L.step("lib_detail", d8, m)
+check("iPhone 8 篩選不只無陷阱 + 只有文字 -> 照舊停", a["kind"] == "stop", a)
+check("主手機有陷阱的關卡詳情：關卡情報沒有字", L.info_text(fx("33_detail_traps")) == "", L.info_text(fx("33_detail_traps")))
+it = copy.deepcopy(fx("07_list_filtered"))
+for i in it:
+    if "pt" in i["text"]:
+        i["text"] = "5/360pt"
+sc, a = act("07_list_filtered", M("07_list_filtered", filter_done=True), it)
+check("點數剩 5（改過文字）-> 掃蕩結束，不點", a["kind"] == "no_new", a)
+it = [i for i in fx("07_list_filtered") if not (i["text"].strip() == "極" and i["x"] < 0.15)]
+sc, a = act("07_list_filtered", M("07_list_filtered", filter_done=True), it)
+check("篩選後沒有「極」的標頭（拿掉那個字）-> 掃蕩結束", a["kind"] == "no_new", a)
+sc, a = act("07_list_filtered", M("07_list_filtered", tgt=TGT(difficulty="究極"), filter_done=True))
+check("沒錄過的難度 -> 不操作手機", a["kind"] == "stop", a)
+sc, a = act("03_filter_panel", M("03_filter_panel", tgt=TGT(filter_traps=["無陷阱", "傷害壁"])))
+check("無陷阱和其他陷阱同時選 -> 不操作手機", a["kind"] == "stop", a)
+sc, a = act("07_list_filtered", M("07_list_filtered", filter_done=True, cleared=True))
+check("過關後回到書庫列表 -> 這一場結束", a["kind"] == "done", a)
+sc, a = act("07_list_filtered", M("07_list_filtered", filter_done=True, defeated=True))
+check("打輸撤退後回到書庫列表 -> 記打輸", a["kind"] == "lost", a)
+
+# 連續三張真實的靜止列表（30／31／39，文字每張都不一樣）：要能判成停穩並點下去，不能一直等
+m = M("30_list_dmg_block", filter_done=True)
+seq = [L.step(L.classify(fx(n)), fx(n), m) for n in ("30_list_dmg_block", "31_banner", "39_back", "30_list_dmg_block")]
+check("連續畫面文字會跳 -> 第二張就算停穩、點第一個關卡", seq[0]["kind"] == "wait" and at(seq[1], 0.15, 0.505), [x["kind"] for x in seq])
+it = fx("08_stage_banner")
+it = [i for i in it if not (i["text"].startswith("詳情") and i["y"] > 0.5)]
+sc, a = act("08_stage_banner", M("08_stage_banner", filter_done=True), it)
+check("橫幅的「詳情」少讀（拿掉兩個）被當成列表 -> 不點圖示位置", a["kind"] in ("wait", "stop"), f"{sc} {a}")
+m = M("32_banner", filter_done=True)
+m["acc"]["lib"] = {"traps": {"綠林的喧噪動勿": []}, "skipped": []}
+sc, a = act("32_banner", m)
+check("關卡名稱和記過的只差一個字 -> 當同一關，不重讀陷阱", m["cur"] == "綠林的喧噪動勿" and at(a, 0.35, 0.441), f"{m.get('cur')} {a}")
+sc, a = act("07_list_filtered", M("07_list_filtered", filter_done=True))
+check("伺服器擋沒有書庫位置的裝置（iPad）", __import__("web_console").battle_plan({"stage": "event:lib_sweep", "device": "ipad", "runs": 1})[0] is None)
+
+# 只有 1 個陷阱的陷阱詳情（2026-11-29 21:50 主手機真實畫面，OK 在 y 0.67；原本沒認出來、誤判「都領完了」）
+m = M("50_legend_one_trap", filter_done=True, cur="欺瞞的閃光與老魔導師")
+sc, a = act("50_legend_one_trap", m)
+check("1 個陷阱的陷阱詳情 -> 讀到傷害壁、按 OK", sc == "lib_legend" and at(a, 0.5, 0.671) and m["acc"]["lib"]["traps"]["欺瞞的閃光與老魔導師"] == ["傷害壁"], f"{sc} {a} {m['acc'].get('lib')}")
+it = [i for i in fx("07_list_filtered") if not (i["text"].strip() == "極" and i["x"] < 0.15) and "搜尋" not in i["text"] and i["text"].strip() != "關閉"]
+sc, a = act("07_list_filtered", M("07_list_filtered", filter_done=True), it)
+check("沒有標頭也沒有搜尋列（拿掉字）-> 不下「都領完了」的結論", a["kind"] in ("wait", "stop"), a)
+# 手機在別的 App（2026-11-29 21:49 主手機真實畫面：路由器設定）：主手機、iPad 不點
+it = json.load(open(os.path.join(ev, "13_other_app.json"), encoding="utf-8"))
+m = M(); m["acc"]["no_open_tap"] = True
+kinds = {L.step(L.classify(it), it, m)["kind"] for _ in range(6)}
+check("別的 App 的畫面（主手機）-> 只等不點", kinds == {"wait"}, kinds)
+
+# 所有書庫畫面：不管狀態如何，都不會出手（shoot），也不會點到底部的商店／轉蛋分頁
+for f in sorted(os.listdir(FX)):
+    if not f.endswith(".vision.json"):
+        continue
+    n = f[:-12]
+    it = fx(n)
+    for kw in ({}, {"filter_done": True}, {"filter_done": True, "lib_ok": True}):
+        sc, a = act(n, M(n, **kw), it)
+        bad = a["kind"] == "shoot" or (a["kind"] == "tap" and a["y"] > 0.88 and not (a["x"] < 0.2 and a["y"] > 0.93)
+                                       and "結算" not in a["why"])
+        if bad:
+            check(f"{n} {kw} 不該有這個動作", False, f"{sc} {a}")
+check("全部書庫畫面重播：沒有出手、沒有點底部其他分頁", True)
+
+# ---------- iPhone 7（2026-12-02 A28 真實畫面 tools/fixtures/library_jb7/，jb_capture 存的遊戲座標文字＋png）----------
+J7 = os.path.join(HERE, "fixtures", "library_jb7")
+
+
+def j7(n):
+    with open(os.path.join(J7, n + ".json"), encoding="utf-8") as f:
+        return json.load(f)
+
+
+def rgb7(n):
+    im = Image.open(os.path.join(J7, n + ".png")).convert("RGB")
+    W, H = im.size
+
+    def f(x, y):       # 和 Device.mean_rgb(x, y, 0.006, 0.004) 一樣取小方塊平均
+        px = [im.getpixel((int((x + dx) * W), int((y + dy) * H))) for dx in (-0.006, 0, 0.006) for dy in (-0.004, 0, 0.004)]
+        return tuple(sum(c[k] for c in px) / len(px) for k in range(3))
+    return f
+
+
+def M7(n="", **kw):
+    m = {"acc": {"target": TGT(), "rgb": rgb7(n) if n else None, "lib_layout": PROFILES["iphone7"]["library"], "dev": "iphone7"}}
+    m.update(kw)
+    return m
+
+
+def act7(n, mem):
+    it = j7(n)
+    sc = L.classify(it)
+    a = L.step(sc, it, mem)
+    for _ in range(8):
+        if a["kind"] != "wait":
+            break
+        a = L.step(sc, it, mem)
+    return sc, a
+
+
+LY7 = PROFILES["iphone7"]["library"]
+for n, want in (("07_library", "lib_info"), ("08_list", "lib_list"), ("09_filter", "lib_filter"), ("11_diff_menu", "lib_filter"),
+                ("13_reward_menu", "lib_filter"), ("15_filtered", "lib_list"), ("16_banner", "lib_banner"), ("17_detail", "lib_detail"),
+                ("06_adventure_menu", "quest_grid"), ("19_after_row", "play_type")):
+    check(f"iPhone 7 分類 {n} -> {want}", L.classify(j7(n)) == want, L.classify(j7(n)))
+sc, a = act7("07_library", M7())
+check("iPhone 7 進書庫的「追憶書庫情報」-> 點關閉", at(a, 0.500, 0.796), str(a))
+sc, a = act7("08_list", M7())
+check("iPhone 7 列表（180pt）還沒確認篩選 -> 打開篩選（屬性）", at(a, *LY7["filter_icon"]), str(a))
+sc, a = act7("09_filter", M7("09_filter"))
+check("iPhone 7 篩選面板（全都沒選）-> 選「無陷阱」", at(a, *LY7["no_trap"]) and "選「無陷阱」" in a["why"], str(a))
+sc, a = act7("10_notrap_on", M7("10_notrap_on"))
+check("iPhone 7 無陷阱已是橘色 -> 不再點它，打開難度選單", at(a, *LY7["diff_dd"]), str(a))
+sc, a = act7("11_diff_menu", M7("11_diff_menu"))
+check("iPhone 7 難度選單 -> 點「極」", at(a, 0.468, 0.568), str(a))
+sc, a = act7("12_diff_set", M7("12_diff_set"))
+check("iPhone 7 難度是極 -> 打開獎勵選單", at(a, *LY7["reward_dd"]), str(a))
+sc, a = act7("13_reward_menu", M7("13_reward_menu"))
+check("iPhone 7 獎勵選單 -> 點「獎勵未領取」", at(a, 0.785, 0.616), str(a))
+m = M7("14_reward_set")
+sc, a = act7("14_reward_set", m)
+check("iPhone 7 全部設好 -> 按「決定」（照字的位置）", at(a, 0.744, 0.821) and m.get("filter_done"), str(a))
+# 用主手機的表看 iPhone 7 的面板：版面對不上 -> 停，不點
+mm = M7("10_notrap_on")
+mm["acc"]["lib_layout"] = PROFILES["main16pm"]["library"]
+sc, a = act7("10_notrap_on", mm)
+check("iPhone 7 的面板配主手機的位置表 -> 版面不一樣，停", a["kind"] == "stop" and "版面" in a["why"], str(a))
+m = M7(filter_done=True)
+sc, a = act7("15_filtered", m)
+check("iPhone 7 篩選後列表（35 關）-> 點第 1 個圖示", at(a, LY7["grid_x"][0], 0.496 + LY7["first_dy"]) and m["acc"]["lib"]["left"] == 35, str(a))
+m = M7(filter_done=True)
+m["acc"]["lib"] = {"traps": {}, "skipped": ["a", "b", "c", "d", "e", "f"]}
+sc, a = act7("15_filtered", m)
+check("iPhone 7 已跳過 6 關 -> 點第 2 列第 2 個（不會因為只數到 1 個「最高」就結束）",
+      at(a, LY7["grid_x"][1], 0.496 + LY7["first_dy"] + LY7["row_dy"]), str(a))
+m = M7(filter_done=True)
+sc, a = act7("16_banner", m)
+check("iPhone 7 橫幅（NEW、還沒讀過陷阱）-> 點極的詳情", at(a, 0.841, 0.496 + LY7["detail_dy"]) and m["cur"] == "您喜歡這樣的熱鬧嗎？", str(a))
+sc, a = act7("17_detail", m)
+check("iPhone 7 詳情「無關卡情報」-> 記成沒有陷阱、按 OK", at(a, 0.500, 0.868) and m["acc"]["lib"]["traps"].get("您喜歡這樣的熱鬧嗎？") == [], str(a))
+sc, a = act7("16_banner", m)
+check("iPhone 7 橫幅（沒有陷阱）-> 點「極」那一列", at(a, 0.35, 0.496) and m.get("lib_ok"), str(a))
+it = [i for i in j7("16_banner") if i["text"].strip().upper() != "NEW"]
+m = M7(filter_done=True)
+a = L.step(L.classify(it), it, m)
+check("iPhone 7 橫幅拿掉「NEW」（改過文字）-> 停，不出擊", a["kind"] == "stop" and "NEW" in a["why"], str(a))
+m = M7()
+sc, a = act7("16_banner", m)
+check("iPhone 7 這一場還沒確認篩選的橫幅 -> 按 iPhone 7 的返回箭頭關掉，不出擊", at(a, 0.087, 0.184) and not m.get("lib_ok"), str(a))
+it = [i for i in j7("17_detail") if "無關卡情報" not in i["text"]]
+m = M7(filter_done=True, cur="某關")
+a = L.step(L.classify(it), it, m)
+check("iPhone 7 詳情有陷阱（拿掉「無關卡情報」）-> 沒量過「?」，停", a["kind"] == "stop", str(a))
+# 15:23 實機：點了詳情後下一張還是橫幅（視窗打開中）-> 等，不能再點（當時又點一次，點到怪物頭像）
+m = M7(filter_done=True)
+a1 = act7("16_banner", m)[1]
+a2 = L.step("lib_banner", j7("16_banner"), m)       # 只看一張（act7 會把 wait 一直重試到停）
+a3 = act7("17_detail", m)[1]
+a4 = act7("16_banner", m)[1]
+check("iPhone 7 點了詳情、下一張還是橫幅 -> 等，不再點", at(a1, 0.841, 0.511) and a2["kind"] == "wait", f"{a1} {a2}")
+check("iPhone 7 等詳情頁時不改目前的關卡名稱", m.get("cur") == "您喜歡這樣的熱鬧嗎？" and "您喜歡這樣的熱鬧嗎？" in m["acc"]["lib"]["traps"], str(m.get("cur")))
+check("iPhone 7 詳情頁出現後 -> 按 OK、回橫幅點極", at(a3, 0.500, 0.868) and at(a4, 0.35, 0.496), f"{a3} {a4}")
+m = M7(filter_done=True)
+act7("16_banner", m)
+acts = [L.step("lib_banner", j7("16_banner"), m) for _ in range(6)]
+check("iPhone 7 點了詳情一直沒打開 -> 等 5 張後停", all(x["kind"] == "wait" for x in acts[:5]) and acts[5]["kind"] == "stop", str(acts[-1]))
+it = j7("22_detail_monster_popup")
+check("iPhone 7 「可以攻略此關卡的怪物」說明框（真實畫面）-> 不出擊（停或關掉）",
+      L.step(L.classify(it), it, M7(filter_done=True, cur="某關"))["kind"] in ("stop", "tap", "wait")
+      and L.step(L.classify(it), it, M7(filter_done=True, cur="某關")).get("y", 0) < 0.88, L.classify(it))
+# 15:46 實機：稀有度欄讀成「全部*」-> 當成全部，照常往下；改成「★5」（改過文字）-> 停
+m = M7("23_filter_star")
+a1 = act7("23_filter_star", m)[1]
+check("iPhone 7 稀有度讀成「全部*」（真實畫面）-> 不停", a1["kind"] == "tap", str(a1))
+it = [dict(i, text="★5") if abs(i["y"] - LY7["rarity"][1]) < 0.012 and abs(i["x"] - LY7["rarity"][0]) < 0.1 else i for i in j7("09_filter")]
+a2 = L.step(L.classify(it), it, M7("09_filter"))
+check("iPhone 7 稀有度是「★5」（改過文字）-> 停", a2["kind"] == "stop" and "稀有度" in a2["why"], str(a2))
+# 15:11 實機停下的畫面：「極」被閃光蓋住讀不到 -> 先等，不馬上停；等太多張才停；下一張讀到就照常點
+m = M7(filter_done=True)
+it = j7("21_banner_sparkle")
+acts = [L.step(L.classify(it), it, m) for _ in range(5)]
+check("iPhone 7 「極」被閃光蓋住（真實畫面）-> 先等幾張", all(x["kind"] == "wait" for x in acts), str(acts[-1]))
+check("iPhone 7 「極」一直讀不到 -> 第 6 張停", L.step(L.classify(it), it, m)["kind"] == "stop")
+m = M7(filter_done=True)
+a1 = L.step(L.classify(it), it, m)
+a2 = act7("16_banner", m)[1]
+check("iPhone 7 閃光過後讀到「極」-> 照常往下（讀陷阱）", a1["kind"] == "wait" and at(a2, 0.841, 0.496 + LY7["detail_dy"]), str(a2))
+# 23:54 實機停下的畫面：連線錯誤按 OK 回到橫幅，OCR 把「NEW」讀成「NEW.」-> 還是認得是沒打過的關（往下讀陷阱），不停
+a = act7("24_banner_new_dot", M7(filter_done=True))[1]
+check("iPhone 7 「NEW.」（OCR 多一個點）-> 照常往下", a["kind"] == "tap" and at(a, 0.841, 0.496 + LY7["detail_dy"]), str(a))
+it = [dict(i, text="NEW") if i["text"] == "NEW." else i for i in j7("24_banner_new_dot")]
+it = [i for i in it if not (i["text"] == "NEW" and i["y"] > 0.44)]
+check("iPhone 7 這一列上面真的沒有 NEW -> 還是停", L.step(L.classify(it), it, M7(filter_done=True))["kind"] == "stop")
+# 23:54 實機：點「單人」後的暗掉過場被認成 menu_other，整場累計到 8 張就點了主選單分頁（審查第三十輪）
+import time as _t  # noqa: E402
+import training_screens as T  # noqa: E402
+it = j7("25_loading_menu_other")
+check("iPhone 7 點單人後的暗掉過場 -> 認成其他選單頁", L.classify(it) == "menu_other", L.classify(it))
+m = M7(filter_done=True, lib_ok=True, menu_other_n=7)
+T.note_forward("選擇遊玩類型：單人", m)
+check("剛按單人 8 秒內，就算前面累計 7 張也只等，不回主選單", L.step("menu_other", it, m)["kind"] == "wait")
+m = M7(menu_other_n=7, fwd_t=_t.time() - 9)
+check("過了 8 秒、連續第 8 張才回主選單", L.step("menu_other", it, m)["kind"] == "tap")
+T.note_forward("書庫列表：點第 1 個關卡", m := M7())
+check("不是前進按鈕不記時間", "fwd_t" not in m)
+m = M7(filter_done=True, lib_ok=True)
+L.step("home", j7("00_now") if os.path.exists(os.path.join(J7, "00_now.json")) else [], m)
+check("退回主選單 -> 篩選和橫幅確認都要重來", "filter_done" not in m and "lib_ok" not in m, m)
+for n in sorted(f[:-5] for f in os.listdir(J7) if f.endswith(".json")):
+    for kw in ({}, {"filter_done": True}, {"filter_done": True, "lib_ok": True}):
+        it = j7(n)
+        sc = L.classify(it)
+        a = L.step(sc, it, M7(n, **kw))
+        if a["kind"] == "shoot" or (a["kind"] == "tap" and a["y"] > 0.88 and not (a["x"] < 0.2 and a["y"] > 0.93)):
+            check(f"iPhone 7 {n} {kw} 不該有這個動作", False, f"{sc} {a}")
+check("iPhone 7 全部書庫畫面重播：沒有出手、沒有點底部其他分頁", True)
+
+# 2026-12-05 22:49 A28 書庫點數用完：「書庫點數不足」視窗蓋住列表（有任選鈴按鈕），以前讀不到點數 6 次才停
+_np = json.load(open(os.path.join(HERE, "fixtures", "library_jb8", "no_points_popup.vision.json"), encoding="utf-8"))
+check("書庫點數不足視窗：認成 lib_no_points", L.classify(_np) == "lib_no_points", L.classify(_np))
+_r = L.step("lib_no_points", _np, _m8(""))
+check("書庫點數不足：正常結束（no_new），什麼都不點", _r.get("kind") == "no_new", _r)
+
+# 2026-12-06 重打模式（nav.reward = "any"，使用者同意 A28 重打已過關收反射資料）：獎勵篩「全部」、不要求未領取、每關一輪只打一次
+def M7r(n="", **kw):
+    m = M7(n, **kw)
+    m["acc"]["target"] = TGT(reward_any=True)
+    return m
+
+
+sc, a = act7("13_reward_menu", M7r("13_reward_menu"))
+check("重打模式：獎勵選單 -> 點「全部」（不是獎勵未領取）", at(a, 0.784, 0.569) and "全部" in a["why"], str(a))
+sc, a = act7("14_reward_set", M7r("14_reward_set"))
+check("重打模式：獎勵欄是「獎勵未領取」-> 打開獎勵選單改回全部", at(a, *LY7["reward_dd"]), str(a))
+m = M7r("12_diff_set")
+sc, a = act7("12_diff_set", m)
+check("重打模式：難度極、獎勵全部 -> 按「決定」", at(a, 0.744, 0.821) and m.get("filter_done") and "獎勵全部" in a["why"], str(a))
+sc, a = act7("12_diff_set", M7("12_diff_set"))
+check("一般模式：獎勵欄是「全部」-> 還是要打開獎勵選單（不會直接決定）", at(a, *LY7["reward_dd"]), str(a))
+it = [i for i in j7("16_banner") if i["text"].strip().upper() != "NEW"]
+m = M7r(filter_done=True)
+m["acc"]["lib"] = {"traps": {"您喜歡這樣的熱鬧嗎？": []}, "skipped": []}
+a = L.step(L.classify(it), it, m)
+check("重打模式：橫幅沒有 NEW／未領取（改過文字）-> 照樣點「極」那一列", at(a, 0.35, 0.496) and m.get("lib_ok") and "重打" in a["why"], str(a))
+a = L.step(L.classify(it), it, m)
+check("重打模式：點了「極」後下一張還是橫幅 -> 不會當成已跳過而關掉", "已跳過" not in a["why"] and not at(a, 0.087, 0.184), str(a))
+m = M(tgt=TGT(team="隊伍8", reward_any=True), lib_ok=True, stage="某關")
+it = json.load(open(os.path.join(ev, "07_team.json"), encoding="utf-8"))
+a1 = L.step(L.classify(it), it, m)
+a2 = L.step(L.classify(it), it, m)
+lib = m["acc"]["lib"]
+check("重打模式：出擊時把這一關記進跳過清單一次（下一場點下一個圖示）",
+      "出擊" in a1["why"] and lib["skipped"] == ["某關"] and lib["replayed"] == ["某關"], f"{a1} {lib}")
+m = M(tgt=TGT(team="隊伍8"), lib_ok=True, stage="某關")
+L.step(L.classify(it), it, m)
+check("一般模式：出擊不記跳過清單", not (m["acc"].get("lib") or {}).get("skipped"), m["acc"].get("lib"))
+m = M7r(filter_done=True)
+m["acc"]["lib"] = {"traps": {}, "skipped": ["a"], "replayed": ["a"]}
+sc, a = act7("15_filtered", m)
+check("重打模式：打過 1 關 -> 列表點第 2 個圖示", at(a, LY7["grid_x"][1], 0.496 + LY7["first_dy"]), str(a))
+
+m = M7r(filter_done=True)
+m["acc"]["lib"] = {"traps": {"您喜歡這樣的熱鬧嗎？": []}, "skipped": ["您喜歡這樣的熱鬧嗎？2"], "replayed": ["您喜歡這樣的熱鬧嗎？2"]}
+it = [i for i in j7("16_banner") if i["text"].strip().upper() != "NEW"]
+a = L.step(L.classify(it), it, m)
+check("重打模式：打過的關名稱只差一個字 -> 不當成同一關（照樣點「極」）", at(a, 0.35, 0.496) and m["cur"] == "您喜歡這樣的熱鬧嗎？", str(a))
+
+print("\nALL TESTS PASSED" if not fails else f"\n{fails} FAILED")
+sys.exit(1 if fails else 0)

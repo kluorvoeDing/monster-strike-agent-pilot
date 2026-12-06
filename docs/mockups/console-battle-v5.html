@@ -1,0 +1,441 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>戰鬥頁第五版</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600&display=swap">
+<style>
+  /* 戰鬥頁第五版草圖（2026-11-29）：情境分頁（周回／高難／半自動／書庫掃蕩）＋共用執行列＋各情境打法卡＋進階（標明存在這一關或全部關卡）。假資料。 */
+  :root {
+    --base: #0C1016; --card: rgba(255,255,255,.055); --solid: #1A2029; --line: rgba(255,255,255,.13); --soft: rgba(255,255,255,.07); --hi: rgba(255,255,255,.10);
+    --text: #E4E8EE; --muted: #8D97A6; --faint: #566070; --ink: #F4F6F9; --accent: #F4B63A; --on-accent: #1A1404;
+    --red: #F0736D; --red-bg: #3A1F22; --ok: #4FCB86; --g1: rgba(244,182,58,.22); --g2: rgba(90,162,255,.26); --g3: rgba(64,200,170,.16); --shadow: rgba(0,0,0,.35);
+    --l-event: #B38CFF; --l-train: #5AA2FF; --l-bond: #4FCB86; --l-sign: #F4B63A; --route1: #F4B63A; --route2: #5AA2FF; --route3: #B38CFF;
+    --sans: -apple-system, 'PingFang TC', 'Noto Sans TC', 'Helvetica Neue', sans-serif;
+    --mono: 'Chakra Petch', ui-monospace, 'SF Mono', Menlo, monospace;
+    --gap: 12px; color-scheme: dark;
+  }
+  @media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) {
+    --base: #E4E9F0; --card: rgba(255,255,255,.6); --solid: #FFFFFF; --line: rgba(20,30,45,.12); --soft: rgba(20,30,45,.06); --hi: rgba(255,255,255,.9);
+    --text: #232A33; --muted: #5E6875; --faint: #A3ACB8; --ink: #0E1318; --accent: #9A6700; --on-accent: #FFFFFF;
+    --red: #A4302E; --red-bg: #FDEBEC; --ok: #2F9E55; --g1: rgba(244,182,58,.40); --g2: rgba(90,162,255,.36); --g3: rgba(64,200,170,.26); --shadow: rgba(20,30,45,.12);
+    --l-event: #7A4FD6; --l-train: #2F6FED; --l-bond: #2F9E55; --l-sign: #D99A0B; --route1: #B07A00; --route2: #2F6FED; --route3: #7A4FD6; color-scheme: light; } }
+  :root[data-theme="light"] {
+    --base: #E4E9F0; --card: rgba(255,255,255,.6); --solid: #FFFFFF; --line: rgba(20,30,45,.12); --soft: rgba(20,30,45,.06); --hi: rgba(255,255,255,.9);
+    --text: #232A33; --muted: #5E6875; --faint: #A3ACB8; --ink: #0E1318; --accent: #9A6700; --on-accent: #FFFFFF;
+    --red: #A4302E; --red-bg: #FDEBEC; --ok: #2F9E55; --g1: rgba(244,182,58,.40); --g2: rgba(90,162,255,.36); --g3: rgba(64,200,170,.26); --shadow: rgba(20,30,45,.12);
+    --l-event: #7A4FD6; --l-train: #2F6FED; --l-bond: #2F9E55; --l-sign: #D99A0B; --route1: #B07A00; --route2: #2F6FED; --route3: #7A4FD6; color-scheme: light; }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body { color: var(--text); font: 14px/1.5 var(--sans); -webkit-font-smoothing: antialiased; min-height: 100vh;
+    background: radial-gradient(55% 45% at 12% 0%, var(--g1), transparent 70%), radial-gradient(50% 50% at 92% 18%, var(--g2), transparent 70%),
+      radial-gradient(60% 50% at 50% 100%, var(--g3), transparent 70%), var(--base); background-attachment: fixed; }
+  button, select, input { font: inherit; color: inherit; }
+  button { background: none; border: 0; cursor: pointer; }
+  .wrap { max-width: 1360px; margin: 0 auto; padding: 0 16px 64px; display: grid; gap: var(--gap); }
+  .n { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  .muted { color: var(--muted); }
+
+  nav { display: flex; align-items: center; gap: 22px; border-bottom: 1px solid var(--line); height: 46px; }
+  nav .t { height: 100%; padding: 0 2px; border-bottom: 2px solid transparent; color: var(--muted); font-weight: 600; }
+  nav .t.on { color: var(--ink); border-color: var(--accent); }
+  nav .sp { flex: 1; }
+
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; min-width: 0;
+    -webkit-backdrop-filter: blur(18px) saturate(1.4); backdrop-filter: blur(18px) saturate(1.4); box-shadow: inset 0 1px 0 var(--hi), 0 6px 20px var(--shadow); }
+  .card > h3 { margin: 0 0 12px; font-size: 13px; font-weight: 600; color: var(--muted); display: flex; align-items: center; gap: 8px; min-height: 28px; }
+  .card > h3 b { color: var(--ink); font-size: 15px; }
+  .card > h3 .r { margin-left: auto; display: flex; gap: 6px; align-items: center; }
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 30px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); font-size: 13px; font-weight: 500; white-space: nowrap; }
+  .btn:hover { background: var(--soft); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 650; }
+  .btn.danger { background: var(--red-bg); border-color: var(--red); color: var(--red); }
+  .btn.sm { height: 26px; padding: 0 10px; font-size: 12px; }
+  .btn:disabled { opacity: .4; cursor: default; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px; border-radius: 99px; font: 600 12px var(--sans); background: var(--soft); color: var(--muted); white-space: nowrap; }
+  .pill.run { color: var(--ok); }
+  .pill.run::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; animation: pulse 1.4s infinite; }
+  .pill.warn { color: var(--accent); }
+  @keyframes pulse { 50% { opacity: .3; } }
+  @media (prefers-reduced-motion: reduce) { .pill.run::before { animation: none; } }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; flex: none; }
+  .seg button { padding: 0 12px; height: 28px; font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+  .seg button + button { border-left: 1px solid var(--line); }
+  .seg button.on { background: var(--soft); color: var(--accent); font-weight: 650; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line); font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+  .chip.on { color: var(--ink); border-color: var(--accent); background: var(--soft); }
+  .chip.off { opacity: .45; }
+  .chip small { font-size: 11px; color: var(--faint); }
+  .chip .usb { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
+  .chip .usb.on { background: var(--ok); box-shadow: 0 0 5px var(--ok); }
+  .sel { height: 30px; padding: 0 28px 0 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--solid); font-size: 13px; color: var(--text);
+    appearance: none; background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+    background-position: calc(100% - 14px) 13px, calc(100% - 9px) 13px; background-size: 5px 5px; background-repeat: no-repeat; min-width: 0; }
+  .lbl { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .tog { width: 34px; height: 20px; border-radius: 99px; background: var(--soft); border: 1px solid var(--line); position: relative; flex: none; }
+  .tog::after { content: ''; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--muted); transition: left .15s; }
+  .tog.on { background: var(--accent); border-color: var(--accent); }
+  .tog.on::after { left: 16px; background: var(--on-accent); }
+  .scope { font-size: 10.5px; padding: 0 6px; border-radius: 5px; border: 1px solid var(--line); color: var(--muted); line-height: 17px; white-space: nowrap; }
+  .scope.stage { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
+
+  /* 情境列 */
+  .scen { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding-top: 4px; }
+  .scen .seg button { height: 32px; padding: 0 16px; font-size: 13.5px; }
+  .scen .why { font-size: 12.5px; color: var(--muted); min-width: 0; }
+
+  /* 主版面：左手機、右內容 */
+  .main { display: grid; grid-template-columns: 270px minmax(0, 1fr); gap: var(--gap); align-items: start; }
+  .right { display: grid; gap: var(--gap); min-width: 0; }
+
+  /* 手機畫面 */
+  .phone { display: grid; gap: 10px; }
+  .phone .bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .screen { position: relative; aspect-ratio: 9 / 19.5; border-radius: 18px; overflow: hidden; border: 1px solid var(--line);
+    background: radial-gradient(70% 40% at 50% 35%, #3b5476, transparent 70%), linear-gradient(170deg, #2a3647, #10161f 70%); }
+  .screen .tag { position: absolute; left: 10px; top: 10px; font-size: 11px; color: #cfd6e0; background: rgba(0,0,0,.45); padding: 2px 8px; border-radius: 6px; }
+  .screen .deck { position: absolute; left: 6%; right: 6%; bottom: 7%; height: 9%; display: grid; grid-template-columns: repeat(4, 1fr); gap: 4%; }
+  .screen .deck i { border-radius: 6px; background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.15); }
+  .screen .deck i.cur { background: rgba(244,182,58,.45); border-color: #F4B63A; transform: translateY(-14%); }
+  .screen svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .phone .cap { font-size: 12px; color: var(--muted); text-align: center; }
+
+  /* 執行列 */
+  .runbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px 16px; align-items: center; }
+  .runbar .fields { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px 12px; align-items: center; }
+  .runbar .fields .line { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; min-width: 0; }
+  .runbar .acts { display: grid; grid-template-columns: auto auto; gap: 8px; align-items: center; justify-items: end; }
+  .runbar .acts .pill { grid-column: 1 / -1; }
+  .stepper { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 8px; height: 30px; overflow: hidden; }
+  .stepper button { width: 28px; height: 100%; color: var(--muted); }
+  .stepper span { min-width: 32px; text-align: center; font: 600 13px var(--mono); }
+  .acc-only { display: contents; }
+  .acc-only.hide > * { visibility: hidden; }
+
+  /* 兩欄：進度＋打法 */
+  .duo { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: var(--gap); align-items: stretch; }
+  .prog { display: grid; grid-template-rows: auto auto 1fr auto; gap: 12px; }
+  .ring { display: flex; align-items: center; gap: 16px; }
+  .ring svg { width: 84px; height: 84px; flex: none; }
+  .ring .big { font: 600 30px/1 var(--mono); color: var(--ink); }
+  .ring .sub { font-size: 12.5px; color: var(--muted); margin-top: 6px; }
+  .kv { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .kv div { padding: 8px 10px; border-radius: 9px; background: var(--soft); }
+  .kv small { display: block; font-size: 11px; color: var(--muted); }
+  .kv b { font: 600 17px var(--mono); color: var(--ink); }
+  .track { display: flex; gap: 4px; flex-wrap: wrap; align-content: start; }
+  .track i { width: 14px; height: 14px; border-radius: 4px; background: var(--soft); border: 1px solid var(--line); }
+  .track i.ok { background: var(--ok); border-color: var(--ok); }
+  .track i.now { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+  .last { font-size: 12px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 10px; }
+  .last b { color: var(--text); font-weight: 600; }
+
+  .tac { display: grid; gap: 14px; align-content: start; }
+  .row { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 10px; align-items: center; }
+  .row > .lbl { align-self: start; padding-top: 6px; }
+  .team { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+  .mon { display: grid; justify-items: center; gap: 4px; padding: 8px 4px; border-radius: 10px; border: 1px solid var(--line); font-size: 12px; color: var(--muted); }
+  .mon i { width: 40px; height: 40px; border-radius: 50%; background: linear-gradient(140deg, #6b7fa3, #2b3445); border: 2px solid var(--line); }
+  .mon.tgt { border-color: var(--accent); color: var(--ink); }
+  .mon.tgt i { border-color: var(--accent); }
+  .mon small { font-size: 10.5px; color: var(--faint); }
+  .slider { display: flex; align-items: center; gap: 10px; }
+  .slider input { flex: 1; accent-color: var(--accent); min-width: 0; }
+  .slider b { font: 600 13px var(--mono); min-width: 56px; text-align: right; color: var(--ink); }
+  .hint { font-size: 12px; color: var(--muted); margin: 0; }
+
+  /* 高難：攻略檔 */
+  .guide { display: grid; gap: 8px; }
+  .gl { display: grid; grid-template-columns: 9px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; font-size: 13px; }
+  .gl .d { width: 9px; height: 9px; border-radius: 50%; background: var(--ok); }
+  .gl .d.bad { background: var(--red); }
+  .gl .d.warn { background: var(--accent); }
+  .gl span { color: var(--muted); font-size: 12.5px; }
+  .phase { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 10px; padding: 8px 10px; border-radius: 9px; background: var(--soft); font-size: 12.5px; }
+  .phase b { color: var(--ink); font-weight: 600; }
+
+  /* 半自動：路線 */
+  .routes { display: grid; gap: 8px; }
+  .route { display: grid; grid-template-columns: 22px 64px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 9px 10px; border-radius: 9px; border: 1px solid var(--line); font-size: 12.5px; text-align: left; }
+  .route.on { border-color: var(--accent); background: var(--soft); }
+  .route .k { width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; font: 600 12px var(--mono); color: var(--on-accent); }
+  .route .ang { font: 600 15px var(--mono); color: var(--ink); }
+  .route span { color: var(--muted); }
+  .nudge { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .nudge .deg { font: 600 22px var(--mono); color: var(--ink); min-width: 84px; text-align: center; }
+  .acts3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+
+  /* 書庫掃蕩 */
+  .stat3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .skips { display: grid; gap: 6px; max-height: 120px; overflow: auto; }
+  .skips div { display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px; padding: 6px 10px; border-radius: 8px; background: var(--soft); }
+  .skips span { color: var(--muted); }
+
+  /* 進階 */
+  details.adv > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+  details.adv > summary::-webkit-details-marker { display: none; }
+  details.adv > summary b { color: var(--ink); font-size: 15px; }
+  details.adv > summary::after { content: '展開'; margin-left: auto; font-size: 12px; color: var(--muted); }
+  details.adv[open] > summary::after { content: '收合'; }
+  .advgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px 12px; margin-top: 12px; }
+  .opt { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; font-size: 13px; }
+
+  footer { position: fixed; left: 0; right: 0; bottom: 0; height: 38px; display: flex; align-items: center; gap: 12px; padding: 0 16px; border-top: 1px solid var(--line);
+    background: color-mix(in srgb, var(--base) 82%, transparent); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); font-size: 12px; color: var(--muted); }
+  footer code { font: 12px var(--mono); color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+
+  .memo { font-size: 12px; color: var(--muted); padding: 10px 12px; border: 1px dashed var(--line); border-radius: 10px; }
+  .memo b { color: var(--accent); font-weight: 600; }
+  .memo ol { margin: 6px 0 0; padding-left: 18px; }
+
+  [data-only] { display: none; }
+  body[data-scen="farm"] [data-only~="farm"], body[data-scen="hard"] [data-only~="hard"],
+  body[data-scen="semi"] [data-only~="semi"], body[data-scen="sweep"] [data-only~="sweep"] { display: revert; }
+  body[data-scen="farm"] .tac[data-only~="farm"], body[data-scen="hard"] .tac[data-only~="hard"],
+  body[data-scen="semi"] .tac[data-only~="semi"], body[data-scen="sweep"] .tac[data-only~="sweep"] { display: grid; }
+
+  @media (max-width: 1100px) { .duo { grid-template-columns: minmax(0, 1fr); } }
+  @media (max-width: 860px) {
+    .main { grid-template-columns: minmax(0, 1fr); }
+    .phone { grid-template-columns: minmax(0, 1fr); }
+    .screen { width: 220px; justify-self: center; }
+    .runbar { grid-template-columns: minmax(0, 1fr); }
+    .runbar .acts { justify-items: stretch; grid-template-columns: 1fr 1fr; }
+  }
+  @media (max-width: 560px) {
+    .runbar .fields { grid-template-columns: minmax(0, 1fr); }
+    .runbar .fields > .lbl { margin-bottom: -6px; }
+    .row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+    .row > .lbl { padding-top: 0; }
+    .kv, .stat3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .scen .seg { width: 100%; } .scen .seg button { flex: 1; padding: 0 6px; }
+  }
+</style>
+</head>
+<body data-scen="farm">
+<div class="wrap">
+  <nav>
+    <button class="t on">戰鬥</button><button class="t">每日</button>
+    <span class="sp"></span>
+    <button class="btn sm" id="themeBtn" onclick="toggleTheme()">亮色</button>
+  </nav>
+
+  <div class="memo"><b>草圖・假資料</b>　要你決定的地方：
+    <ol>
+      <li>四個情境分頁的名稱與分法：書庫指定關併在「周回」，用關卡選單的「追憶書庫」分組選。</li>
+      <li>裝置可以選四台；選 iPhone 8／7 才出現「帳號」（換到小帳打，打完存回）。主手機、iPad 打目前登入的帳號。</li>
+      <li>「進階」裡每個開關都標 <span class="scope stage">這一關</span> 或 <span class="scope">全部</span>，切關卡時只換「這一關」的。</li>
+    </ol>
+  </div>
+
+  <div class="scen">
+    <div class="seg" id="scenSeg" role="tablist" aria-label="情境">
+      <button data-s="farm" class="on">周回</button><button data-s="hard">高難</button><button data-s="semi">半自動</button><button data-s="sweep">書庫掃蕩</button>
+    </div>
+    <span class="why" id="scenWhy"></span>
+  </div>
+
+  <div class="main">
+    <!-- 手機畫面（各情境共用） -->
+    <div class="card phone">
+      <div class="bar"><div class="seg"><button class="on">即時</button><button>決策</button></div><span class="pill run">iPhone 8</span></div>
+      <div class="screen">
+        <span class="tag">決策畫面・第 12 回合</span>
+        <svg viewBox="0 0 90 195" aria-hidden="true">
+          <g data-only="semi">
+            <polyline points="45,120 18,72 40,30" fill="none" stroke="var(--route1)" stroke-width="1.4" stroke-dasharray="3 2"/>
+            <polyline points="45,120 72,80 56,40" fill="none" stroke="var(--route2)" stroke-width="1.1" stroke-dasharray="3 2" opacity=".75"/>
+            <polyline points="45,120 50,60" fill="none" stroke="var(--route3)" stroke-width="1.1" stroke-dasharray="3 2" opacity=".75"/>
+          </g>
+          <g data-only="farm sweep">
+            <line x1="45" y1="120" x2="68" y2="92" stroke="#F4B63A" stroke-width="1.3"/>
+          </g>
+          <g data-only="hard">
+            <circle cx="22" cy="58" r="7" fill="none" stroke="#F0736D" stroke-width="1.2" stroke-dasharray="2 2"/>
+            <polyline points="45,120 70,64 30,36" fill="none" stroke="#4FCB86" stroke-width="1.3"/>
+          </g>
+          <circle cx="45" cy="120" r="5" fill="#F4B63A"/>
+          <circle cx="68" cy="92" r="4.5" fill="#5AA2FF"/><circle cx="22" cy="104" r="4.5" fill="#5AA2FF"/><circle cx="60" cy="140" r="4.5" fill="#5AA2FF"/>
+          <rect x="34" y="24" width="22" height="14" rx="3" fill="rgba(240,115,109,.5)"/>
+        </svg>
+        <div class="deck"><i></i><i class="cur"></i><i></i><i></i></div>
+      </div>
+      <div class="cap">瞄準線／黑洞圖層照現在保留</div>
+    </div>
+
+    <div class="right">
+      <!-- 共用執行列 -->
+      <div class="card runbar">
+        <div class="fields">
+          <span class="lbl">裝置</span>
+          <div class="line">
+            <div class="chips" id="devs">
+              <button class="chip" data-d="ipad"><i class="usb on"></i>iPad <small>刷羈絆中</small></button>
+              <button class="chip" data-d="main"><i class="usb on"></i>主手機</button>
+              <button class="chip on" data-d="ip8"><i class="usb on"></i>iPhone 8</button>
+              <button class="chip off" data-d="ip7"><i class="usb"></i>iPhone 7 <small>沒接</small></button>
+            </div>
+          </div>
+          <span class="lbl" id="accLbl">帳號</span>
+          <div class="line" id="accLine">
+            <select class="sel" aria-label="帳號"><option>階級最高（A01・117）</option><option>A02 (860131838)</option><option>B05 (…)</option></select>
+            <span class="hint">換進小帳打，打完存回並同步；打輸關遊戲、不存回</span>
+          </div>
+          <span class="lbl">關卡</span>
+          <div class="line">
+            <select class="sel" id="stageSel" aria-label="關卡" style="flex:1 1 240px; max-width:340px"></select>
+            <span style="display:inline-flex;gap:10px;align-items:center"><span class="lbl">場數</span>
+            <span class="stepper"><button aria-label="減一">−</button><span>3</span><button aria-label="加一">+</button></span></span>
+          </div>
+        </div>
+        <div class="acts">
+          <span class="pill run">執行中・第 2 / 3 場</span>
+          <button class="btn">暫停</button><button class="btn danger">停止</button>
+        </div>
+      </div>
+
+      <div class="duo">
+        <!-- 進度（各情境共用，數字跟著情境換意思） -->
+        <div class="card prog">
+          <h3><b>進度</b><span class="r"><span class="pill">今天過關 <span class="n">7</span></span></span></h3>
+          <div class="ring">
+            <svg viewBox="0 0 84 84" aria-hidden="true"><circle cx="42" cy="42" r="36" fill="none" stroke="var(--soft)" stroke-width="7"/><circle cx="42" cy="42" r="36" fill="none" stroke="var(--accent)" stroke-width="7" stroke-linecap="round" stroke-dasharray="150.8 226.2" transform="rotate(-90 42 42)"/></svg>
+            <div><div class="big" id="ringBig">1 / 3</div><div class="sub" id="ringSub">羅亞的劍術訓練・究極　回合 6</div></div>
+          </div>
+          <div class="kv">
+            <div><small>平均時間</small><b>159<span class="muted" style="font-size:12px"> 秒</span></b></div>
+            <div><small>平均發射</small><b>10</b></div>
+            <div><small id="kv3l">失敗</small><b id="kv3">0</b></div>
+          </div>
+          <div class="track" aria-label="每場結果"><i class="ok"></i><i class="now"></i><i></i></div>
+          <div class="last">上次 <b>11-29 16:38</b> 結束：跑完了　完成 1</div>
+        </div>
+
+        <!-- 周回 -->
+        <div class="card tac" data-only="farm">
+          <h3><b>打法・周回</b><span class="muted">撞強力友情</span></h3>
+          <div class="row"><span class="lbl">瞄準</span>
+            <div class="seg"><button class="on">路西法優先</button><button>指定格</button><button>最近隊友</button><button>輪流角度</button></div></div>
+          <div class="row"><span class="lbl">隊伍</span>
+            <div class="team">
+              <div class="mon"><i></i>路西法<small>1st</small></div><div class="mon"><i></i>路西法<small>2nd</small></div>
+              <div class="mon tgt"><i></i>路西法<small>3rd・目標</small></div><div class="mon"><i></i>幫手<small>4th</small></div>
+            </div></div>
+          <div class="row"><span class="lbl">聚能時間</span><div class="slider"><input type="range" min="100" max="900" value="440" aria-label="聚能時間"><b>440 ms</b></div></div>
+          <div class="row"><span class="lbl">自動 SS</span><div style="display:flex;gap:10px;align-items:center"><span class="tog on"></span><span class="hint">BOSS 出現、SS 好了才放</span></div></div>
+          <p class="hint">隊伍用遊戲裡上次使用的隊伍；指定格時點頭像選目標。</p>
+        </div>
+
+        <!-- 高難 -->
+        <div class="card tac" data-only="hard">
+          <h3><b>打法・攻略檔</b><span class="r"><span class="pill warn">驗證中 2 / 5 場</span><button class="btn sm">編輯攻略</button></span></h3>
+          <div class="guide">
+            <div class="gl"><i class="d"></i>傷害壁 <span>反傷害壁 ×2（路西法、幫手）</span></div>
+            <div class="gl"><i class="d warn"></i>重力屏障 <span>只有 1 隻帶，要繞開</span></div>
+            <div class="gl"><i class="d bad"></i>黑洞 <span>沒人帶，反彈模擬避開</span></div>
+          </div>
+          <div class="guide">
+            <div class="phase"><b>第 1 關</b><span>先打左上護衛；禁止 60°～120° 直上（會掉進黑洞）</span></div>
+            <div class="phase"><b>第 2 關</b><span>先撞黃方塊集能量，再打右側高防禦怪</span></div>
+            <div class="phase"><b>BOSS</b><span>弱點在左下；SS 留到這關</span></div>
+          </div>
+          <p class="hint">攻略檔存在 stages/&lt;關卡&gt;.json；新關卡先錄畫面、寫攻略，打 5 場驗證後才標「可用」。</p>
+        </div>
+
+        <!-- 半自動 -->
+        <div class="card tac" data-only="semi">
+          <h3><b>打法・半自動</b><span class="r"><span class="pill run">等你決定・第 12 回合</span></span></h3>
+          <div class="routes">
+            <button class="route on"><i class="k" style="background:var(--route1)">1</i><span class="ang">142.0°</span><span>撞左牆→打 BOSS 弱點・吃 3 顆光子</span><span>有把握</span></button>
+            <button class="route"><i class="k" style="background:var(--route2)">2</i><span class="ang">48.5°</span><span>撞右牆→上方雜兵</span><span>普通</span></button>
+            <button class="route"><i class="k" style="background:var(--route3)">3</i><span class="ang">86.0°</span><span>直上・觸發 3rd 友情</span><span>沒把握</span></button>
+          </div>
+          <div class="nudge"><button class="btn">−0.5°</button><span class="deg">142.0°</span><button class="btn">+0.5°</button>
+            <label style="display:flex;gap:8px;align-items:center;margin-left:auto"><span class="tog"></span><span class="lbl">這發放 SS</span></label></div>
+          <div class="acts3"><button class="btn primary">出手</button><button class="btn">我手動打了</button><button class="btn danger">停止</button></div>
+          <p class="hint">合併現在的「看路線」和「代打」：任何關卡都能用，按 1～3 選路線。</p>
+        </div>
+
+        <!-- 書庫掃蕩 -->
+        <div class="card tac" data-only="sweep">
+          <h3><b>打法・書庫掃蕩</b><span class="muted">領首次通關寶珠</span></h3>
+          <div class="stat3 kv">
+            <div><small>書庫點數</small><b>128<span class="muted" style="font-size:12px"> / 400</span></b></div>
+            <div><small>待掃</small><b>23</b></div>
+            <div><small>已跳過</small><b>6</b></div>
+          </div>
+          <div class="row"><span class="lbl">難度</span>
+            <div class="chips"><button class="chip on">極</button><button class="chip on">究極</button><button class="chip">超絕</button><button class="chip">爆絕</button></div></div>
+          <div class="row"><span class="lbl">能應付的陷阱</span>
+            <div class="chips"><button class="chip on">傷害壁</button><button class="chip on">重力屏障</button><button class="chip">地雷</button><button class="chip">減速壁</button><button class="chip">黑洞</button><button class="chip">＋其他</button></div></div>
+          <div class="row"><span class="lbl">跳過的關</span>
+            <div class="skips"><div>紅蓮の…・極<span>有「魔法陣」</span></div><div>天界の…・究極<span>陷阱列滿 3 個，可能還有</span></div><div>月下の…・極<span>打輸 1 次</span></div></div></div>
+          <p class="hint">用關卡名稱記跳過，不靠格子順序；列表會往下捲。絕不點「再挑戰」。</p>
+        </div>
+      </div>
+
+      <!-- 進階（共用） -->
+      <details class="card adv">
+        <summary><b>進階</b><span>體力、寶箱、追加關、幫手</span></summary>
+        <div class="advgrid">
+          <div class="opt">體力不夠用體力罐<span class="scope">全部</span><span class="tog on"></span></div>
+          <div class="opt">寶箱 +2<span class="scope">全部</span><span class="tog on"></span></div>
+          <div class="opt">追加關（EX）要打<span class="scope stage">這一關</span><span class="tog"></span></div>
+          <div class="opt">HP −10% 加成<span class="scope stage">這一關</span><span class="tog"></span></div>
+          <div class="opt">幫手：大家的過關怪物前<span class="scope stage">這一關</span><span class="n" style="color:var(--ink)">3</span></div>
+          <div class="opt">幫手罐刷新<span class="scope">全部</span><span class="tog"></span></div>
+          <div class="opt">存決策畫面<span class="scope">全部</span><span class="tog on"></span></div>
+        </div>
+      </details>
+    </div>
+  </div>
+</div>
+<footer><span style="white-space:nowrap">日誌</span><code id="logLine">[16:38:07] [iphone8] 過關：羅亞的劍術訓練 · 究極（第 1/1 場）</code></footer>
+
+<script>
+  const STAGES = {
+    farm: [['活動冒險', ['羅亞的劍術訓練・究極', '魔王 巴迪岡迪・究極', '手長與腳長・究極']], ['追憶書庫（指定關）', ['禪（超絕）', '米莉雅德（超絕）']]],
+    hard: [['攻略檔', ['黎絕・亞吉塔多爾', '風神雷神・爆絕', '法伊特（已結束）']]],
+    semi: [['任何關卡', ['黎絕・亞吉塔多爾', '羅亞的劍術訓練・究極', '目前畫面（已在戰鬥中）']]],
+    sweep: [['追憶書庫', ['掃蕩：獎勵未領取']]]
+  };
+  const WHY = {
+    farm: '活動關、書庫指定關反覆打；瞄隊友觸發友情清場。',
+    hard: '照每關攻略檔打：陷阱對應能力、各關先打誰、禁止角度。',
+    semi: '腳本算 2～3 條路線，你挑一條或微調角度再出手。',
+    sweep: '追憶書庫逐關打一次，領首次通關寶珠；有應付不了的陷阱就跳過。'
+  };
+  const RING = { farm: ['1 / 3', '羅亞的劍術訓練・究極　回合 6', '失敗', '0'], hard: ['2 / 5', '黎絕・亞吉塔多爾　第 2 關', '打輸', '1'],
+                 semi: ['回合 12', '黎絕・亞吉塔多爾　等你決定', '你選的', '11'], sweep: ['4 / 10', '紅蓮の試練・極　回合 3', '跳過', '6'] };
+  function setScen(s) {
+    document.body.dataset.scen = s;
+    document.querySelectorAll('#scenSeg button').forEach(b => b.classList.toggle('on', b.dataset.s === s));
+    document.getElementById('scenWhy').textContent = WHY[s];
+    document.getElementById('stageSel').innerHTML = STAGES[s].map(([g, xs]) => `<optgroup label="${g}">${xs.map(x => `<option>${x}</option>`).join('')}</optgroup>`).join('');
+    const r = RING[s];
+    document.getElementById('ringBig').textContent = r[0]; document.getElementById('ringSub').textContent = r[1];
+    document.getElementById('kv3l').textContent = r[2]; document.getElementById('kv3').textContent = r[3];
+  }
+  document.querySelectorAll('#scenSeg button').forEach(b => b.addEventListener('click', () => setScen(b.dataset.s)));
+  function setDev(d) {
+    document.querySelectorAll('#devs .chip').forEach(c => c.classList.toggle('on', c.dataset.d === d));
+    const small = d === 'ip8' || d === 'ip7';
+    document.getElementById('accLine').style.visibility = small ? '' : 'hidden';
+    document.getElementById('accLbl').style.visibility = small ? '' : 'hidden';
+  }
+  document.querySelectorAll('#devs .chip:not(.off)').forEach(c => c.addEventListener('click', () => setDev(c.dataset.d)));
+  function toggleTheme() {
+    const el = document.documentElement;
+    const dark = el.dataset.theme ? el.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+    el.dataset.theme = dark ? 'light' : 'dark';
+    document.getElementById('themeBtn').textContent = dark ? '深色' : '亮色';
+  }
+  const q = new URLSearchParams(location.search);
+  setScen(q.get('s') || 'farm');
+  if (q.get('theme')) document.documentElement.dataset.theme = q.get('theme');
+</script>
+</body>
+</html>

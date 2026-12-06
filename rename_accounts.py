@@ -1,0 +1,571 @@
+"""
+小帳改暱稱：遊戲內暱稱、手機上的帳號資料夾（MSSwitch 顯示的名字）、Mac 的帳號清單與帳本一起改。
+對照表：msctl/rename_plan.csv（分類、舊暱稱、新暱稱、舊資料夾、新資料夾），可以自己改。
+
+遊戲內流程（2026-11-07 使用者在 iPhone 8 示範，tools/fixtures/rename/demo）：
+  主選單 → 底部「彈珠好手」→ 上方「彈珠好手」分頁 → 名字列右上的鉛筆 →「變更彈珠好手情報」名字左邊的鉛筆
+  →「變更暱稱」框：點輸入框 → 切到英文鍵盤 → 刪掉舊名字 → 打新名字（字母、再切 123 打數字）→ OK
+  改名不花寶珠；出現寶珠、購買等字樣就整個停。
+
+用法：
+  python3 rename_accounts.py                    接上幾台小帳就用幾台，照對照表把還沒改的改完
+  python3 rename_accounts.py --phones iphone8   只用指定的手機
+  python3 rename_accounts.py --only A01         只改這一個（新暱稱）
+  python3 rename_accounts.py --once             每台只改 1 個（實測用）
+  python3 rename_accounts.py --folders-only     只補改資料夾／帳本（遊戲內已經改好的）
+停止：建立 rename.stop 檔。進度記在 rename_ledger.json，中斷後重跑會接著做。
+"""
+import csv
+import datetime
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+import traceback
+from typing import Any, Dict, List, Optional
+
+import bond_screens as S
+from bond_devices import MSCTL_DIR, open_device
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PLAN = os.path.join(MSCTL_DIR, "rename_plan.csv")
+LEDGER = os.path.join(HERE, "rename_ledger.json")
+LOG = os.path.join(HERE, "rename.log")
+STOPFILE = os.path.join(HERE, "rename.stop")
+SMALLS = ("iphone8", "iphone7")
+ROUND_TIMEOUT_S = 240
+TW = datetime.timezone(datetime.timedelta(hours=8))
+
+STOP = threading.Event()
+_lock = threading.RLock()     # apply_folder 會在持有鎖時再呼叫 log()／mark()，要可重入
+CLAIMED: set = set()
+
+
+def log(msg: str) -> None:
+    line = f"[{datetime.datetime.now(TW):%Y-%m-%d %H:%M:%S}] {msg}"
+    print(line, flush=True)
+    with _lock, open(LOG, "a", encoding="utf-8") as f:
+        f.write(line + "\n")
+
+
+def jload(path: str, default: Any) -> Any:
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def jsave(path: str, data: Any) -> None:
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+
+
+def load_plan() -> List[Dict[str, str]]:
+    with open(PLAN, encoding="utf-8-sig") as f:
+        return [r for r in csv.DictReader(f) if r.get("新暱稱") and r.get("舊資料夾")]
+
+
+# ---------- 鍵盤（iPhone 7／8 的 375×667，2026-11-07 截圖量的位置，螢幕比例） ----------
+KEY_ROWS = {0.721: "qwertyuiop", 0.801: "asdfghjkl", 0.881: "zxcvbnm"}
+KEY_X = {0.721: [0.048, 0.148, 0.252, 0.351, 0.450, 0.548, 0.649, 0.748, 0.850, 0.949],
+         0.801: [0.099, 0.200, 0.299, 0.400, 0.501, 0.600, 0.697, 0.800, 0.900],
+         0.881: [0.199, 0.299, 0.399, 0.499, 0.601, 0.703, 0.800]}
+DIGIT_X = [0.047, 0.151, 0.249, 0.349, 0.448, 0.549, 0.651, 0.749, 0.851, 0.950]   # 1～9、0（數字頁第一列）
+SHIFT = (0.063, 0.881)
+BACKSPACE_EN = (0.936, 0.881)        # 英文／數字鍵盤
+BACKSPACE_ZY = (0.953, 0.903)        # 注音鍵盤
+GLOBE = (0.187, 0.965)               # 切換輸入法
+MODE_KEY = (0.063, 0.963)            # 「123」或「ABC」
+DONE_KEY = (0.877, 0.963)            # 「done／完成」：收起鍵盤（鍵盤開著時按 OK 只會收鍵盤，2026-11-07 17:45 實測）
+PENCIL_CARD_ROW = (0.921, 0.585)     # 彈珠好手頁：名字列右上的鉛筆
+PENCIL_NAME_GAP = 0.04               # 變更情報頁：鉛筆在名字文字左緣再往左 0.04（示範：文字左緣 0.32 → 鉛筆 0.28）
+TAB_Y = 0.95                         # 底部分頁：點圖示（標籤 y − 0.036）
+
+
+def key_pos(ch: str) -> Optional[tuple]:
+    c = ch.lower()
+    for y, row in KEY_ROWS.items():
+        if c in row:
+            return KEY_X[y][row.index(c)], y
+    return None
+
+
+def digit_pos(ch: str) -> tuple:
+    return DIGIT_X[(int(ch) - 1) % 10], 0.721
+
+
+def keyboard_kind(items: List[S.Item]) -> Optional[str]:
+    """zy＝注音、letters＝英文字母頁、digits＝數字頁、None＝沒有鍵盤。"""
+    bottom = [S.norm(i["text"]) for i in items if i["y"] > 0.94]
+    if "空格" in bottom or "完成" in bottom:
+        return "zy"
+    if "space" in [b.lower() for b in bottom] or "done" in [b.lower() for b in bottom]:
+        if "ABC" in [b.upper() for b in bottom]:
+            return "digits"
+        return "letters"
+    return None
+
+
+def same_name(shown: str, want: str) -> bool:
+    """OCR 讀名字：數字位置的 O／o 當 0、l／I 當 1；字母大小寫要對。"""
+    a = S.norm(shown)
+    if len(a) != len(want):
+        return False
+    for x, y in zip(a, want):
+        if y.isdigit():
+            x = {"O": "0", "o": "0", "l": "1", "I": "1", "|": "1"}.get(x, x)
+        if x != y:
+            return False
+    return True
+
+
+def field_text(items: List[S.Item]) -> str:
+    """「變更暱稱」輸入框裡目前的字（框在 y≈0.489）。"""
+    c = [i for i in items if 0.465 <= i["y"] <= 0.515 and i["x"] < 0.8]
+    return S.norm(c[0]["text"]) if c else ""
+
+
+# ---------- 畫面判斷（純函式，tools/test_rename_nav.py 用示範截圖測） ----------
+def screen_of(items: List[S.Item]) -> str:
+    txt = "".join(S.norm(i["text"]) for i in items)
+    base = S.classify(items)
+    if base == "danger":
+        return "danger"
+    if "變更暱稱" in txt and "請輸入您的名字" in txt:
+        return "name_dialog"
+    if "變更彈珠好手情報" in txt:
+        return "player_edit"
+    if any(S.norm(i["text"]) == "彈珠好手" and 0.15 < i["y"] < 0.22 for i in items) and S.has(items, "戰績"):
+        return "player_card" if ("讚貼圖" in txt or "MONSTERSTRIKE" in txt.upper()) else "player_other"
+    if sum(1 for i in items if S.norm(i["text"]) in ("時鐘", "工具程式", "檔案", "Sileo", "尋找", "設定", "相機")) >= 2:
+        return "ios_home"
+    return base
+
+
+def tab(items: List[S.Item], name: str, x_default: float) -> S.Action:
+    it = S.find(items, name, y0=0.95)
+    return S.tap((it["x"] if it else x_default, TAB_Y), f"底部分頁：{name}")
+
+
+def rename_step(items: List[S.Item], mem: Dict[str, Any], new: str) -> S.Action:
+    sc = screen_of(items)
+    mem["screen"] = sc
+    header = S.header_name(items)
+    if header:
+        mem["header"] = header
+    renamed = bool(header and same_name(header, new))
+    if renamed:
+        mem["renamed"] = True
+    if sc == "danger":
+        return S.stop("危險畫面（寶珠／購買／接關）：不點、全部停止", fatal=True)
+
+    if sc == "home":
+        mem["seen_home"] = True
+        if mem.get("renamed"):
+            return {"kind": "done", "why": f"主選單顯示 {header}"}
+        mem["home_n"] = mem.get("home_n", 0) + 1
+        if mem.get("player_taps") and mem["home_n"] < 3:
+            return S.wait("剛點了彈珠好手，等畫面切換")
+        mem["home_n"] = 0
+        mem["player_taps"] = mem.get("player_taps", 0) + 1
+        if mem["player_taps"] > 4:
+            return S.stop("點了 4 次「彈珠好手」都沒進去")
+        return tab(items, "彈珠好手", 0.915)
+
+    if sc in ("player_card", "player_other", "player_edit", "name_dialog"):
+        mem["seen_home"] = True
+        if mem.get("renamed"):
+            return tab(items, "主選單", 0.087)          # 改好了：變更暱稱框不會自己關，直接點底部「主選單」回去（示範也是這樣）
+    if sc == "player_other":
+        b = S.find(items, "彈珠好手", y0=0.24, y1=0.29)
+        return S.tap(b or (0.168, 0.262), "彈珠好手頁：切到「彈珠好手」分頁")
+    if sc == "player_card":
+        mem["pencil1"] = mem.get("pencil1", 0) + 1
+        if mem["pencil1"] > 4:
+            return S.stop("名字列的鉛筆點了 4 次都沒進到變更情報")
+        return S.tap(PENCIL_CARD_ROW, "彈珠好手卡：名字列右上的鉛筆")
+    if sc == "player_edit":
+        mem["pencil2"] = mem.get("pencil2", 0) + 1
+        if mem["pencil2"] > 4:
+            return S.stop("名字旁的鉛筆點了 4 次都沒打開變更暱稱")
+        row = next((i for i in items if 0.29 <= i["y"] <= 0.35 and 0.3 <= i["x"] <= 0.75), None)
+        x, y = (row["x"] - row.get("w", 0.2) / 2 - PENCIL_NAME_GAP, row["y"]) if row else (0.28, 0.319)
+        return S.tap((max(0.25, min(x, 0.31)), y), "變更情報：名字旁的鉛筆")
+    if sc == "name_dialog":
+        return type_step(items, mem, new)
+
+    # ---- 登入前後的其他畫面（同任選徽章腳本） ----
+    if sc == "ios_home":
+        mem["ios_looks"] = mem.get("ios_looks", 0) + 1
+        return S.stop("遊戲一直沒有開起來") if mem["ios_looks"] >= 20 else S.wait("遊戲還沒開起來")
+    if mem.get("gacha_return") and sc not in ("gacha_promo",):
+        mem["promo_back"] = mem.get("promo_back", 0) + 1
+        return S.stop("轉蛋推廣：回不到主選單") if mem["promo_back"] > 4 else tab(items, "主選單", 0.087)
+    if sc == "title":
+        return S.tap((0.5, 0.55), "標題畫面：點一下開始")
+    if sc in ("blank", "unknown") and not mem.get("seen_home"):
+        return S.tap((0.5, 0.55), "開場動畫：點中央跳過")
+    if sc == "menu_other":
+        mem["seen_home"] = True
+        mem["stray"] = mem.get("stray", 0) + 1
+        if mem["stray"] >= 3:
+            mem["stray"] = 0
+            b = S.ok_button(items)
+            if b and mem.get("stray_ok", 0) < 3:
+                mem["stray_ok"] = mem.get("stray_ok", 0) + 1
+                return S.tap(b, "其他選單頁的說明：OK")
+            mem["stray_back"] = mem.get("stray_back", 0) + 1
+            return S.stop("一直停在其他選單頁") if mem["stray_back"] > 4 else tab(items, "主選單", 0.087)
+        return S.wait("選單過場")
+    a = S.common_step(sc, items, mem)
+    return a or S.wait(f"等畫面（{sc}）")
+
+
+def type_step(items: List[S.Item], mem: Dict[str, Any], new: str) -> S.Action:
+    """「變更暱稱」框：輸入框 → 英文鍵盤 → 清空 → 逐字打 → 核對 → OK。每一步都看畫面再決定。"""
+    kb = keyboard_kind(items)
+    text = field_text(items)
+    mem["type_n"] = mem.get("type_n", 0) + 1
+    if mem["type_n"] > 60:
+        return S.stop("打字超過 60 步還沒打好")
+    ok = S.find(items, "OK", y0=0.52, y1=0.59) or next((i for i in items if S.norm(i["text"]).upper().startswith("OK") and 0.52 < i["y"] < 0.59), None)
+    if mem.get("ok_tapped"):
+        mem["after_ok"] = mem.get("after_ok", 0) + 1
+        if mem["after_ok"] == 6 and ok and same_name(text, new) and mem.get("ok_taps", 0) < 2:
+            mem["ok_taps"] = mem.get("ok_taps", 0) + 1
+            return S.tap(ok, f"變更暱稱：名字還沒變，再按一次 OK（{new}）")
+        if mem["after_ok"] > 12:
+            return S.stop(f"按了 OK 但名字沒有變成 {new}（畫面上是 {mem.get('header')}）")
+        return S.wait("按了 OK，等連線")
+    if same_name(text, new):
+        if kb is not None:
+            mem["done_taps"] = mem.get("done_taps", 0) + 1
+            if mem["done_taps"] > 3:
+                return S.stop("鍵盤收不起來")
+            return S.tap(DONE_KEY, "名字打好了，先收起鍵盤")
+        if not ok:
+            return S.wait("名字打好了，找 OK")
+        mem["ok_tapped"] = True
+        mem["ok_taps"] = 1
+        return S.tap(ok, f"變更暱稱：OK（{new}）")
+    if kb is None:
+        mem["field_taps"] = mem.get("field_taps", 0) + 1
+        if mem["field_taps"] > 4:
+            return S.stop("點輸入框 4 次都沒出現鍵盤")
+        return S.tap((0.45, 0.489), "變更暱稱：點輸入框")
+    if kb == "zy":
+        if text:
+            return {"kind": "hold", "x": BACKSPACE_ZY[0], "y": BACKSPACE_ZY[1], "ms": 2500, "why": "注音鍵盤：按住刪除鍵清掉舊名字"}
+        mem["globe"] = mem.get("globe", 0) + 1
+        if mem["globe"] > 4:
+            return S.stop("切了 4 次輸入法都不是英文鍵盤")
+        return S.tap(GLOBE, "切換輸入法（要英文鍵盤）")
+    # 英文或數字鍵盤
+    want_prefix_ok = text and all(same_name(text[:k], new[:k]) for k in range(1, len(text) + 1)) and len(text) < len(new)
+    if text and not want_prefix_ok:
+        if text.lower() == new[:len(text)].lower() and len(text) <= len(new):
+            # 大小寫不對（例如自動大寫沒觸發）：刪最後一個字，按 Shift 再打
+            mem["case_fix"] = mem.get("case_fix", 0) + 1
+            if mem["case_fix"] > 3:
+                return S.stop("大寫字母一直打不出來")
+            # 輸入框空著時 iOS 可能已經自動大寫，按 Shift 反而變小寫：第 1 次修正按 Shift，第 2 次不按，輪流試
+            mem["need_shift"] = mem["case_fix"] % 2 == 1
+            return S.tap(BACKSPACE_EN, "刪掉大小寫不對的字")
+        mem["clears"] = mem.get("clears", 0) + 1
+        if mem["clears"] > 4:
+            return S.stop(f"輸入框一直清不乾淨（{text}）")
+        return {"kind": "hold", "x": BACKSPACE_EN[0], "y": BACKSPACE_EN[1], "ms": 2500, "why": f"按住刪除鍵清掉「{text}」"}
+    ch = new[len(text)]
+    if ch.isdigit():
+        if kb != "digits":
+            return S.tap(MODE_KEY, "切到數字鍵盤（123）")
+        x, y = digit_pos(ch)
+        return S.tap((x, y), f"打「{ch}」")
+    if kb != "letters":
+        return S.tap(MODE_KEY, "切回字母鍵盤（ABC）")
+    pos = key_pos(ch)
+    if not pos:
+        return S.stop(f"不會打這個字：{ch}（新暱稱只能用英文字母和數字）")
+    if mem.pop("need_shift", False) and ch.isupper():
+        return S.tap(SHIFT, "按 Shift（要大寫）")
+    return S.tap(pos, f"打「{ch}」")
+
+
+# ---------- 資料夾與帳本 ----------
+def q(path: str) -> str:
+    return "'" + path.replace("'", "'\\''") + "'"
+
+
+def rename_folder_on(host: str, old: str, new: str) -> None:
+    import msctl
+    base = msctl.ACCOUNTS
+    cmd = (f"cd {q(base)} && if [ -d {q(new)} ] && [ -d {q(old)} ]; then echo both; "
+           f"elif [ -d {q(new)} ]; then echo exists; "
+           f"elif [ -d {q(old)} ]; then mv {q(old)} {q(new)} && echo moved; else echo missing; fi")
+    r = subprocess.run(["ssh", host, cmd], capture_output=True, text=True, errors="replace", timeout=20)
+    out = r.stdout.strip()
+    if out == "both":
+        raise RuntimeError(f"{host} 新舊資料夾都在（{old}、{new}），不動它，請手動確認")
+    if r.returncode != 0 or out not in ("moved", "exists"):
+        raise RuntimeError(f"{host} 改資料夾失敗（{out or r.stderr.strip()}）：{old}")
+
+
+def update_mac_records(row: Dict[str, str]) -> None:
+    """accounts.json、刷羈絆／任選徽章帳本、目前帳號記錄、待同步清單，把舊資料夾換成新的。"""
+    import msctl
+    old, new, nick = row["舊資料夾"], row["新資料夾"], row["新暱稱"]
+    acc_path = os.path.join(MSCTL_DIR, "accounts.json")
+    acc = jload(acc_path, {})
+    if old in acc:
+        rec = acc.pop(old)
+        rec.update(path=new, prev_name=rec.get("name"), name=nick)
+        acc[new] = rec
+        jsave(acc_path, acc)
+    gl = os.path.join(HERE, "gacha_signin_ledger.json")
+    g = jload(gl, {})
+    for day in g.values():
+        if old in day:
+            day[new] = day.pop(old)
+            day[new]["name"] = nick
+    jsave(gl, g)
+    bl = os.path.join(HERE, "bond_ledger.json")
+    b = jload(bl, {})
+    for day in b.values():
+        for k in list(day):
+            r = day[k]
+            if r.get("path") == old:
+                r.update(path=new, name=nick)
+            if k == f"path:{old}":
+                day[f"path:{new}"] = day.pop(k)
+    jsave(bl, b)
+    for ph in msctl.PHONES.values():
+        st = os.path.join(MSCTL_DIR, ph["state"])
+        if os.path.exists(st) and open(st, encoding="utf-8").read().strip() == old:
+            with open(st, "w", encoding="utf-8") as f:
+                f.write(new)
+    pend = msctl._pending_load()
+    for x in pend:
+        if x.get("account") == old:
+            x["account"] = new
+    msctl._pending_save(pend)
+
+
+def apply_folder(row: Dict[str, str]) -> bool:
+    """兩台手機的資料夾都改；沒接上的那台記著，下次再補。Mac 的記錄改一次。"""
+    import msctl
+    led = jload(LEDGER, {})
+    rec = led.setdefault(row["新暱稱"], {})
+    # 全部手機都接上才改（只改一台的話，另一台之後同步會用新名字建出重複的帳號）
+    missing = [h for h in msctl.PHONES if h not in rec.get("folders", []) and not msctl.Phone(h).reachable()]
+    if missing:
+        log(f"{'、'.join(missing)} 沒接上（只要插 USB，不用開遊戲），資料夾和帳本先不改，之後重跑會補：{row['舊資料夾']}")
+        return False
+    for host in msctl.PHONES:
+        if host in rec.get("folders", []):
+            continue
+        rename_folder_on(host, row["舊資料夾"], row["新資料夾"])
+        rec.setdefault("folders", []).append(host)
+        log(f"[{host}] 資料夾 {row['舊資料夾']} → {row['新資料夾']}")
+    if not rec.get("mac"):
+        update_mac_records(row)
+        rec["mac"] = True
+    with _lock:
+        led[row["新暱稱"]] = rec
+        jsave(LEDGER, led)
+    msctl.push_status(log)       # MSSwitch 的進度檔換成新資料夾名稱
+    return True
+
+
+def mark(row: Dict[str, str], **kw: Any) -> None:
+    with _lock:
+        led = jload(LEDGER, {})
+        led.setdefault(row["新暱稱"], {}).update(kw)
+        jsave(LEDGER, led)
+
+
+# ---------- 執行 ----------
+def run_account(dev, row: Dict[str, str]) -> None:
+    new = row["新暱稱"]
+    mem: Dict[str, Any] = {}
+    t0 = time.time()
+    unknown = 0
+    while not STOP.is_set():
+        if time.time() - t0 > ROUND_TIMEOUT_S:
+            dev.keep("rename_timeout")
+            raise RuntimeError("超過 4 分鐘還沒改好")
+        items = dev.look()
+        act = rename_step(items, mem, new)
+        unknown = unknown + 1 if mem["screen"] == "unknown" and mem.get("seen_home") else 0
+        if unknown >= 15:
+            dev.keep("rename_unknown")
+            raise RuntimeError("連續 15 次認不出畫面")
+        k = act["kind"]
+        if k == "stop":
+            dev.keep("rename_stop")
+            if act.get("fatal"):
+                STOP.set()
+            raise RuntimeError(act["why"])
+        if k == "done":
+            return
+        if k == "tap":
+            dev.tap(act["x"], act["y"], act["why"])
+            time.sleep(0.8 if mem["screen"] == "name_dialog" else 1.2)
+        elif k == "hold":
+            dev.hold(act["x"], act["y"], act["ms"], act["why"])
+            time.sleep(0.6)
+        else:
+            time.sleep(1.0)
+    raise RuntimeError("已停止")
+
+
+def todo(only: Optional[str]) -> List[Dict[str, str]]:
+    led = jload(LEDGER, {})
+    rows = [r for r in load_plan() if not led.get(r["新暱稱"], {}).get("game")]
+    return [r for r in rows if r["新暱稱"] == only] if only else rows
+
+
+def phone_loop(dev, once: bool, only: Optional[str]) -> None:
+    import msctl
+    phone = dev.m
+    fails = 0
+    just_saved = False
+    tried: set = set()
+    while not STOP.is_set():
+        with _lock:
+            row = next((r for r in todo(only) if r["新暱稱"] not in CLAIMED and r["新暱稱"] not in tried), None)
+            if row:
+                CLAIMED.add(row["新暱稱"])
+        if not row:
+            log(f"[{dev.name}] 沒有要改的帳號了")
+            return
+        tried.add(row["新暱稱"])
+        log(f"[{dev.name}] ===== {row['舊資料夾']} → {row['新暱稱']} =====")
+        try:
+            phone.switch(row["舊資料夾"], save_current=not just_saved)
+            just_saved = False
+            time.sleep(4)
+            run_account(dev, row)
+        except Exception as e:
+            log(f"[{dev.name}] 失敗：{e}（不存回）")
+            mark(row, error=str(e))
+            phone.kill_game()
+            if os.path.exists(phone.state):
+                os.remove(phone.state)
+            fails += 1
+            if fails >= 3:
+                log(f"[{dev.name}] 連續 3 個帳號失敗，全部停止")
+                STOP.set()
+            with _lock:
+                CLAIMED.discard(row["新暱稱"])
+            if once:
+                return
+            continue
+        phone.saveback(row["舊資料夾"])
+        just_saved = True
+        fails = 0
+        mark(row, game=True, error=None, time=datetime.datetime.now(TW).strftime("%m-%d %H:%M"))
+        log(f"[{dev.name}] 遊戲內已改成 {row['新暱稱']}")
+        msctl.sync_after_saveback(phone, row["舊資料夾"], log_fn=lambda m: log(f"[{dev.name}] {m}"))
+        with _lock:
+            try:
+                apply_folder(row)
+            except Exception as e:
+                log(f"[{dev.name}] 資料夾／帳本改名失敗（遊戲內已改好，之後用 --folders-only 補）：{e}")
+            if os.path.exists(phone.state):
+                with open(phone.state, encoding="utf-8") as f:
+                    cur = f.read().strip()
+                if cur == row["舊資料夾"]:
+                    with open(phone.state, "w", encoding="utf-8") as f:
+                        f.write(row["新資料夾"])
+            CLAIMED.discard(row["新暱稱"])
+        if once:
+            return
+
+
+def reachable(name: str) -> bool:
+    import msctl
+    p = msctl.PHONES.get(name)
+    ids = subprocess.run(["idevice_id", "-l"], capture_output=True, text=True).stdout.split()
+    if not p or p["udid"] not in ids:
+        return False
+    r = subprocess.run(["ssh", "-o", "ConnectTimeout=5", "-o", "BatchMode=yes", name, "echo ok"], capture_output=True, text=True)
+    return r.stdout.strip() == "ok"
+
+
+def main() -> None:
+    if MSCTL_DIR not in sys.path:
+        sys.path.insert(0, MSCTL_DIR)
+    import msctl
+    # 改暱稱會改帳號資料夾名稱：一定要獨佔，其他每日腳本都不能同時跑
+    for pat in ("farm_bond.py", "gacha_signin.py", r"[Pp]ython[0-9.]* .*farm_training\.py", "hero_check.py", "friend_links.py"):
+        if subprocess.run(["pgrep", "-f", pat], capture_output=True).returncode == 0:
+            log(f"{pat} 正在跑（會用同一批手機換帳號），這次不啟動")
+            return
+    once = "--once" in sys.argv
+    only = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else None
+    want = sys.argv[sys.argv.index("--phones") + 1].split(",") if "--phones" in sys.argv else list(SMALLS)
+    if os.path.exists(STOPFILE):
+        os.remove(STOPFILE)
+
+    # 先補：遊戲內已改好、但資料夾或帳本還沒改的
+    led = jload(LEDGER, {})
+    for row in load_plan():
+        r = led.get(row["新暱稱"], {})
+        if r.get("game") and (not r.get("mac") or set(r.get("folders", [])) != set(msctl.PHONES)):
+            try:
+                apply_folder(row)
+            except Exception as e:
+                log(f"補改資料夾失敗：{e}")
+    if "--folders-only" in sys.argv:
+        log("===== 只補資料夾，結束 =====")
+        msctl.push_status(log)
+        return
+
+    def watch() -> None:
+        while not STOP.is_set():
+            if os.path.exists(STOPFILE):
+                log("收到停止")
+                STOP.set()
+            time.sleep(1)
+    threading.Thread(target=watch, daemon=True).start()
+
+    phones = [n for n in SMALLS if n in want and reachable(n)]
+    log(f"===== 改暱稱開始：{'、'.join(phones) or '沒有手機'}；待改 {len(todo(only))} 個 =====")
+    if not phones:
+        return
+    msctl.sync_pending(log_fn=log)
+    threads = []
+    for n in phones:
+        d = open_device(n, log)
+        t = threading.Thread(target=lambda d=d: _guard(d, once, only), name=n)
+        threads.append(t)
+        t.start()
+    for t in threads:
+        t.join()
+    led = jload(LEDGER, {})
+    done = sum(1 for r in load_plan() if led.get(r["新暱稱"], {}).get("game"))
+    log(f"===== 改暱稱結束：遊戲內已改 {done} / {len(load_plan())} =====")
+    msctl.push_status(log)
+
+
+def _guard(dev, once: bool, only: Optional[str]) -> None:
+    try:
+        phone_loop(dev, once, only)
+    except Exception:
+        log(f"[{dev.name}] 未預期的錯誤，全部停止：\n{traceback.format_exc()}")
+        STOP.set()
+    finally:
+        try:
+            dev.close()
+        except Exception:
+            pass
+
+
+if __name__ == "__main__":
+    main()

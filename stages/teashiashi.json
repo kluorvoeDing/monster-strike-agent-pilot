@@ -1,0 +1,38 @@
+{
+  "id": "teashiashi",
+  "quest_name": "手長與腳長 · 究極",
+  "script": "farm_373.py",
+  "quest_keywords": [
+    "手長與腳長",
+    "手長腳長"
+  ],
+  "difficulty": "究極",
+  "tab": "合作活動",
+  "priority_target_slot": 3,
+  "slot_duration_ms": {
+    "1": 440,
+    "2": 440,
+    "3": 440,
+    "4": 440
+  },
+  "team_slots": {
+    "1": {
+      "name": "1 號位",
+      "role": "運枠"
+    },
+    "2": {
+      "name": "2 號位",
+      "role": ""
+    },
+    "3": {
+      "name": "3 號位",
+      "role": "友情主力"
+    },
+    "4": {
+      "name": "4 號位",
+      "role": "幫手"
+    }
+  },
+  "notes": "偵察場：每發先撞 3rd 引出友情即可清場。5 場（雜魚2+Boss3），體力 45。詳見 docs/STAGE_手長與腳長.md",
+  "ended": true
+}

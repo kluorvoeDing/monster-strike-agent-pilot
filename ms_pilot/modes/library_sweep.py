@@ -8,7 +8,7 @@ from ..core.physics import (
     extract_playfield_balls,
     vector_to_slingshot_drag,
 )
-from .fast_farm import handle_stamina_recovery
+from .fast_farm import handle_stamina_recovery, is_stamina_dialog
 
 
 def navigate_to_library_stage(
@@ -29,7 +29,7 @@ def navigate_to_library_stage(
             print(f"  [Library] Battle started ('{it_battle['text']}').")
             return True
 
-        if has_text_any(items, ["體力不足", "回復體力"]):
+        if is_stamina_dialog(items):
             if handle_stamina_recovery(client, items, allow_stamina_cans):
                 continue
             return False

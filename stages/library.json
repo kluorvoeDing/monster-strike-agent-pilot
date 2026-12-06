@@ -1,0 +1,68 @@
+{
+  "id": "library",
+  "script": "farm_library.py",
+  "quest_name": "追憶書庫（掃關・舊版）",
+  "difficulty": "極",
+  "team_slots": {
+    "1": {
+      "name": "路西法",
+      "role": "友情清場",
+      "type": "反射",
+      "has_gauge": false
+    },
+    "2": {
+      "name": "路西法",
+      "role": "友情清場",
+      "type": "反射",
+      "has_gauge": false
+    },
+    "3": {
+      "name": "路西法",
+      "role": "友情清場",
+      "type": "反射",
+      "has_gauge": false
+    },
+    "4": {
+      "name": "路西法",
+      "role": "幫手",
+      "type": "反射",
+      "has_gauge": false
+    }
+  },
+  "helper_preferences": [
+    "路西法"
+  ],
+  "slot_duration_ms": {
+    "1": 440,
+    "2": 440,
+    "3": 440,
+    "4": 440
+  },
+  "gauge_hold_ms": 30,
+  "pull_length": 0.2,
+  "pull_mode": "equal_px",
+  "post_shot_wait_s": 2.2,
+  "menu_tap_delay_s": 0.5,
+  "settlement_tap_delay_s": 0.3,
+  "allow_stamina_cans": true,
+  "auto_strike_shot": true,
+  "board_capture": true,
+  "paused": false,
+  "watchdog_s": 300,
+  "notes": "舊版腳本 farm_library.py（只有主手機）。新版是「追憶書庫 掃蕩 · 極」（統一引擎，2026-11-29 主手機實測 6 關）。舊版還留著是因為它能照「挑戰追加關卡」開關打 EX，新版一律放棄。 全路西法。腳本每場自己設篩選（陷阱、稀有度、難度、初次過關獎勵都看指揮艙設定，按決定前逐項讀回驗證）；每場驗證橫幅「未領取獎勵」；出擊前讀陷阱、清單外就跳過；不點再挑戰；沒通關就停。目前只支援掃關＋極＋獎勵未領取，單關周回與其他稀有度要等記錄遊戲畫面後補。真實畫面：tools/fixtures/library/",
+  "library_filter_traps": [
+    "傷害壁"
+  ],
+  "library_allow_traps": [
+    "傷害壁"
+  ],
+  "library_check_traps": true,
+  "library_mode": "sweep",
+  "library_filter_rarity": "全部",
+  "library_filter_difficulty": "極",
+  "library_filter_reward": "獎勵未領取",
+  "priority_target_slot": 4,
+  "accept_extra_stage": true,
+  "helper_top_n": 5,
+  "allow_helper_refresh": true
+}

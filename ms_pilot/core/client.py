@@ -118,7 +118,10 @@ class iPhoneClient:
     def ensure_drivable(self) -> Dict[str, Any]:
         """Verify device readiness and automatically reconnect if idle-released."""
         st = self.status()
-        if st.get("released") or st.get("device_state") == "released":
+        hint = str(st.get("hint") or "")
+        # 閒置釋放時 released 欄位不一定有值，只在 hint 寫「released after inactivity — reconnect」（2026-11-05 iPad）
+        if st.get("released") or st.get("device_state") == "released" or (
+                not st.get("drivable") and "released" in hint and "reconnect" in hint):
             self.call_tool("phone_reconnect")
             st = self.status()
         if st.get("setup_phase") == "lock-wait":
@@ -153,8 +156,14 @@ class iPhoneClient:
                 return Image.open(io.BytesIO(raw))
         return None
 
-    def tap(self, x: float, y: float) -> Any:
-        return self.call_tool("phone_tap", {"x": round(x, 4), "y": round(y, 4)})
+    # NOTE: `observe` defaults to False. With observe=True the daemon waits for the
+    # screen to "settle" before returning, which never happens in an animated game
+    # and silently adds ~3 s to every tap / drag. We always re-read the screen with
+    # our own OCR call anyway, so the bare action is strictly faster.
+    def tap(self, x: float, y: float, observe: bool = False) -> Any:
+        return self.call_tool(
+            "phone_tap", {"x": round(x, 4), "y": round(y, 4), "observe": observe}
+        )
 
     def drag(
         self,
@@ -164,6 +173,7 @@ class iPhoneClient:
         y2: float,
         hold_ms: int = 120,
         duration_ms: int = 160,
+        observe: bool = False,
     ) -> Any:
         return self.run_steps([{
             "kind": "drag",
@@ -173,10 +183,10 @@ class iPhoneClient:
             "y2": round(y2, 4),
             "hold_ms": hold_ms,
             "duration_ms": duration_ms,
-        }])
+        }], observe=observe)
 
-    def run_steps(self, steps: List[Dict[str, Any]]) -> Any:
-        return self.call_tool("phone_run_steps", {"steps": steps})
+    def run_steps(self, steps: List[Dict[str, Any]], observe: bool = False) -> Any:
+        return self.call_tool("phone_run_steps", {"steps": steps, "observe": observe})
 
     def release_owner(self) -> Any:
         try:

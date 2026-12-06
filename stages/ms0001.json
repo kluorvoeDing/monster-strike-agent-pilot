@@ -1,0 +1,37 @@
+{
+  "id": "ms0001",
+  "quest_name": "兔與龜·究極",
+  "quest_keywords": [
+    "兔與龜"
+  ],
+  "tab": "合作活動",
+  "difficulty": "究極",
+  "script": "farm_373.py",
+  "priority_target_slot": 3,
+  "slot_duration_ms": {
+    "1": 440,
+    "2": 440,
+    "3": 440,
+    "4": 440
+  },
+  "team_slots": {
+    "1": {
+      "name": "大黑天",
+      "role": ""
+    },
+    "2": {
+      "name": "妮奧",
+      "role": ""
+    },
+    "3": {
+      "name": "妮奧",
+      "role": ""
+    },
+    "4": {
+      "name": "妮奧",
+      "role": ""
+    }
+  },
+  "notes": "",
+  "ended": true
+}

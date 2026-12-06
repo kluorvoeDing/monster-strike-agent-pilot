@@ -1,0 +1,543 @@
+"""活動冒險（farm_event.py／event_screens.py）：用真實畫面離線重播。
+
+- tools/fixtures/event/：2026-11-29 iPhone 8 小帳 A01 錄（jb_capture.py，已是遊戲座標），進到「選擇隊伍」為止，沒有出擊。
+- 戰鬥／過關／結算：活動關卡還沒有真實畫面，借用訓練冒險示範的 iPhone 8 畫面（tools/fixtures/training/demo，同一套遊戲介面）。
+- EXTRA CHANCE：借用追憶書庫的真實畫面（tools/fixtures/library/46_extra_chance.json）。
+- 接關窗：借用訓練冒險的真實畫面（tools/fixtures/training/live1119）。
+"""
+import json
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+import tempfile as _tf  # noqa: E402
+os.environ.setdefault("MS_SHOTS_DIR", _tf.mkdtemp(prefix="ms_shots_"))   # 不寫進真正的 shots.jsonl／runs.jsonl
+import event_screens as E  # noqa: E402
+import farm_event as FE  # noqa: E402
+import farm_training as F  # noqa: E402
+
+import tempfile  # noqa: E402
+FE.LEDGER = os.path.join(tempfile.mkdtemp(), "event_ledger.json")   # 不寫正式帳本
+FE.log = lambda msg: None                                            # 不寫正式 event.log
+_TMP = tempfile.mkdtemp()
+FE.STATUS = os.path.join(_TMP, "event_status.json")                  # 不寫正式狀態檔（2026-11-29：實測進行中跑了這支測試，
+FE.BOARD_DIR = os.path.join(_TMP, "boards")                          #  把正在等決定的狀態蓋掉，指揮艙看不到候選路線）
+FE.semi_decision_file = lambda dev_name: os.path.join(_TMP, f"semi_decision_{dev_name}.json")
+EV = os.path.join(ROOT, "tools", "fixtures", "event")
+DEMO = os.path.join(ROOT, "tools", "fixtures", "training", "demo", "iphone8")
+FAILS = []
+ROA, MAOU = E.STAGES["roa"], E.STAGES["maou"]
+
+
+def check(name, cond, detail=""):
+    print(("ok  " if cond else "FAIL"), name, detail)
+    if not cond:
+        FAILS.append(name)
+
+
+def ev(n):
+    return json.load(open(os.path.join(EV, f"{n}.json"), encoding="utf-8"))
+
+
+def demo(n):
+    return json.load(open(os.path.join(DEMO, f"{n}.vision.json"), encoding="utf-8"))   # iPhone 8 整個畫面＝遊戲座標
+
+
+def M(tgt, **kw):
+    return {"tried": [], "acc": {"target": tgt}, **kw}
+
+
+def act(items, mem, twice=True):
+    sc = E.classify(items)
+    a = E.step(sc, items, mem)
+    if twice and a["kind"] == "wait" and "停穩" in a["why"]:
+        a = E.step(sc, items, mem)
+    return sc, a
+
+
+def near(a, x, y, tol=0.03):
+    return a["kind"] == "tap" and abs(a["x"] - x) < tol and abs(a["y"] - y) < tol
+
+
+ALL_TAPS = []
+
+
+def rec(a):
+    if a["kind"] == "tap":
+        ALL_TAPS.append(a)
+    return a
+
+
+# ---------- 羅亞的劍術訓練：主選單 → 出擊 ----------
+m = M(ROA)
+sc, a = act(ev("01_boot"), m)
+check("登入公告 -> OK", sc == "info_popup" and near(rec(a), 0.50, 0.865), f"{sc} {a}")
+sc, a = act(ev("02"), m)
+check("主選單 -> 冒險", sc == "home" and near(rec(a), 0.50, 0.818), f"{sc} {a}")
+sc, a = act(ev("03_after_adv"), m)
+check("「絕級淘汰賽出現中」通知 -> OK（不點「設定」）", sc == "info_popup" and near(rec(a), 0.50, 0.669), f"{sc} {a}")
+it = ev("04_adv_menu")
+check("冒險分類第一眼先等", E.step(E.classify(it), it, M(ROA))["kind"] == "wait")
+sc, a = act(it, m)
+check("冒險分類 -> 活動冒險圖示（字的上方）", sc == "quest_grid" and near(rec(a), 0.20, 0.528), f"{sc} {a}")
+sc, a = act(ev("05_event_list"), m)
+check("清單看不到羅亞 -> 往下捲（起點 ≤ 0.80）", sc == "event_list" and a["kind"] == "swipe" and a["from"][1] <= 0.80
+      and a["to"][1] < a["from"][1], f"{sc} {a}")
+sc, a = act(ev("06_list_scrolled"), m)
+check("捲下來看到「羅亞的劍術訓練」-> 點橫幅", sc == "event_list" and near(rec(a), 0.40, 0.618), f"{sc} {a}")
+sc, a = act(ev("07_roa_open"), m)
+check("展開後 -> 點「究極」列（不點右邊詳情）", sc == "event_list" and near(rec(a), 0.40, 0.491) and "究極" in a["why"], f"{sc} {a}")
+sc, a = act(ev("08_roa_kyuukyoku"), m)
+check("選擇遊玩類型 -> 單人", sc == "play_type" and near(rec(a), 0.27, 0.591), f"{sc} {a}")
+sc, a = act(ev("09_helper"), M(ROA))
+check("點單人後的過場（標題還是選擇遊玩類型、沒有單人鈕）-> 等", sc == "play_type" and a["kind"] == "wait", f"{sc} {a}")
+sc, a = act(ev("10_helper"), m)
+check("選擇幫手 -> 大家的過關怪物第一位（不是自己掛的 A01）", sc == "helper" and near(rec(a), 0.45, 0.805), f"{sc} {a}")
+sc, a = act(ev("11_team"), m)
+check("選擇隊伍（標題 -羅亞的劍術訓練- 究極）-> 出擊", sc == "team" and near(rec(a), 0.50, 0.812)
+      and a["why"].startswith("選擇隊伍：出擊"), f"{sc} {a}")
+sc, a = act(ev("14_back3"), M(ROA))
+check("從選擇遊玩類型返回（清單還展開著）-> 直接點究極，不再點橫幅", sc == "event_list" and near(a, 0.40, 0.491), f"{sc} {a}")
+
+# ---------- 2026-11-29 實測：橫幅右上標語輪播（徽章5倍／運氣＋99／持有時間UP），清單一直「等停穩」 ----------
+live = json.load(open(os.path.join(EV, "live1129", "list_rotating_tag.json"), encoding="utf-8"))
+mm = M(ROA)
+a1 = E.step(E.classify(ev("05_event_list")), ev("05_event_list"), mm)
+a2 = E.step(E.classify(live), live, mm)
+check("同一個捲動位置、只有右上標語換了 -> 算停穩，往下捲找羅亞", a1["kind"] == "wait" and a2["kind"] == "swipe", f"{a1} {a2}")
+
+# ---------- 魔王 巴迪岡迪 ----------
+m = M(MAOU)
+sc, a = act(ev("05_event_list"), m)
+check("巴迪岡迪：清單上看得到 -> 點橫幅（找「巴迪岡迪」，不靠兩個字的「魔王」）", near(rec(a), 0.40, 0.799), f"{sc} {a}")
+sc, a = act(ev("16_event_list2"), M(MAOU))
+check("巴迪岡迪（清單捲過的位置）-> 點橫幅", near(rec(a), 0.40, 0.484), f"{sc} {a}")
+sc, a = act(ev("17_maou_open"), m)
+check("巴迪岡迪展開（標題被讀成「一：」）-> 點究極", sc == "event_list" and near(rec(a), 0.40, 0.491), f"{sc} {a}")
+sc, a = act(ev("18_maou_playtype"), m)
+check("巴迪岡迪：單人", sc == "play_type" and near(rec(a), 0.27, 0.591), f"{sc} {a}")
+sc, a = act(ev("19_maou_helper"), m)
+check("巴迪岡迪：幫手第一位", sc == "helper" and near(rec(a), 0.45, 0.805), f"{sc} {a}")
+sc, a = act(ev("20_maou_team"), m)
+check("巴迪岡迪：選擇隊伍（標題 -魔王-）-> 出擊", sc == "team" and near(rec(a), 0.50, 0.812), f"{sc} {a}")
+
+# ---------- 走錯關卡：不出擊 ----------
+mm = M(MAOU)
+first = [act(ev("07_roa_open"), mm, twice=False)[1] for _ in range(E.WRONG_OPEN_LOOKS)]      # 第一張等停穩，之後再多看幾張才返回
+check("展開的不是目標：先多看幾張", all(x["kind"] == "wait" for x in first), f"{first}")
+sc, a = act(ev("07_roa_open"), mm)
+check("要打巴迪岡迪但展開的是羅亞 -> 返回（不點究極）", near(a, *E.BACK_XY) and "不是目標" in a["why"], f"{sc} {a}")
+for page, n in (("helper", "10_helper"), ("team", "11_team")):
+    mm = M(MAOU)
+    acts = [E.step(E.classify(ev(n)), ev(n), mm) for _ in range(5)]
+    check(f"要打巴迪岡迪但{page}頁是羅亞 -> 先等、再停止，不點", all(x["kind"] in ("wait", "stop") for x in acts)
+          and acts[-1]["kind"] == "stop", str(acts[-1]))
+mm = M(ROA)
+acts = [E.step(E.classify(ev("20_maou_team")), ev("20_maou_team"), mm) for _ in range(5)]
+check("要打羅亞但隊伍頁是魔王 -> 不出擊", all(x["kind"] != "tap" for x in acts), str(acts[-1]))
+
+# ---------- 清單找不到目標：有限次數捲動後停止 ----------
+fake = {**ROA, "list_kw": ("不存在的關卡名",), "name": "不存在"}
+mm = M(fake)
+it = ev("06_list_scrolled")
+acts = [E.step("event_list", it, mm) for _ in range(40)]
+kinds = [x["kind"] for x in acts]
+check("找不到關卡：捲動有上限，最後停止", "stop" in kinds and kinds.count("swipe") == E.SCROLL_DOWN_MAX + E.SCROLL_UP_MAX,
+      f"swipe={kinds.count('swipe')} last={acts[-1]}")
+check("找不到關卡：只捲動、不點任何東西", "tap" not in kinds)
+
+# ---------- 關卡詳情彈窗（誤點到時）：只按 OK ----------
+for n in ("21_maou_detail", "22_maou_gimmick", "29_roa_detail", "30_roa_gimmick"):
+    sc, a = act(ev(n), M(ROA))
+    check(f"關卡／陷阱詳情（{n}）-> OK", sc == "stage_detail" and near(rec(a), 0.50, 0.868), f"{sc} {a}")
+
+# ---------- 清單上的禁點區 ----------
+LIST_TAPS = [t for t in ALL_TAPS if t["why"].startswith("活動冒險")]
+check("活動冒險清單上的點擊都不在 y > 0.86 的禮包／商店區", LIST_TAPS and all(t["y"] <= E.LIST_Y1 for t in LIST_TAPS),
+      str([t for t in LIST_TAPS if t["y"] > E.LIST_Y1]))
+check("所有導航點擊都不點右邊「詳情」（x > 0.75）", all(t["x"] <= 0.75 for t in ALL_TAPS))
+
+# ---------- 戰鬥、過關、結算（訓練冒險的 iPhone 8 真實畫面） ----------
+m = M(ROA, sortie=True)
+sc, a = act(demo("121757"), m)
+check("戰鬥畫面 -> 發射", sc == "battle" and a["kind"] == "shoot", f"{sc} {a}")
+sc, a = act(demo("121902"), m)
+check("STAGE CLEAR -> 等、記過關", sc == "clear" and a["kind"] == "wait" and m.get("cleared"), f"{sc} {a}")
+sc, a = act(demo("121912"), m)
+check("結算 -> 點", sc == "result" and a["kind"] == "tap", f"{sc} {a}")
+for n, label in (("16_event_list2", "活動冒險清單"), ("33_home", "主選單"), ("11_team", "選擇隊伍")):
+    sc, a = act(ev(n), dict(m))
+    check(f"過關後回到{label} -> 這場算完成", a["kind"] == "done", f"{sc} {a}")
+it = demo("121719")
+sc, a = act(it, dict(m))
+check("過關後停在其他選單頁 -> 點 OK 或底部主選單（不亂點）", sc == "menu_other" and a["kind"] == "tap"
+      and (a["y"] > 0.9 or "OK" in a["why"]), f"{sc} {a}")
+sc, a = act(ev("33_home"), M(ROA, battled=True))
+check("戰鬥後直接回主選單、沒看到過關 -> 停止", a["kind"] == "stop", f"{sc} {a}")
+
+# ---------- 危險畫面 ----------
+it = json.load(open(os.path.join(ROOT, "tools", "fixtures", "training", "live1119", "iphone7_continue_orbs.vision.json"), encoding="utf-8"))
+sc, a = act(it, M(ROA, battled=True))
+check("戰鬥中跳出接關窗 -> 打輸、不點", sc == "danger" and a["kind"] == "lost", f"{sc} {a}")
+sc, a = act(it, M(ROA))
+check("選單中看到接關／寶珠 -> 停止、不點", a["kind"] == "stop" and a.get("fatal"), f"{sc} {a}")
+it = json.load(open(os.path.join(ROOT, "tools", "fixtures", "library", "46_extra_chance.json"), encoding="utf-8"))
+sc, a = act(it, M(ROA, cleared=True))
+check("EXTRA CHANCE -> 放棄（不點挑戰）", sc == "extra_chance" and near(a, 0.69, 0.60) and "放棄" in a["why"], f"{sc} {a}")
+it2 = [i for i in it if i["text"] != "放棄"]
+check("EXTRA CHANCE 找不到放棄 -> 停止", E.step("extra_chance", it2, M(ROA))["kind"] == "stop")
+
+# ---------- 整場串起來：play_stage + 假裝置（真實畫面依序播放） ----------
+class FakeDev:
+    name, can_switch, cheap_look, settle = "iphone8", False, True, 0.0
+
+    def __init__(self, frames):
+        self.frames, self.i, self.taps, self.drags, self.last_png = frames, 0, [], [], ""
+
+    def look(self):
+        it = self.frames[min(self.i, len(self.frames) - 1)]
+        self.i += 1
+        return it
+
+    def keep(self, tag):
+        return ""
+
+    def tap(self, x, y, why):
+        self.taps.append((round(x, 3), round(y, 3), why))
+
+    def drag(self, a, b, ms, why):
+        self.drags.append((a, b, why))
+
+    def aspect(self):
+        return 750 / 1334
+
+
+class NoPacer:
+    def __init__(self, *a, **k):
+        pass
+
+    def looked(self, key):
+        pass
+
+    def tapped(self, why, key):
+        return 0.0
+
+
+F.R.Pacer = NoPacer
+F.EYES_DIR = os.path.join(_TMP, "eyes")         # 測試不寫進真的「打到一半」紀錄
+F.time.sleep = lambda s: None
+F.deck_slot = lambda png, name: None        # 假裝置沒有截圖：認不出輪到誰，一發都不會拉（2026-12-01 起沒有盲射）
+import shot_log  # noqa: E402
+shot_log.DIR = tempfile.mkdtemp()           # 測試不寫進真的紀錄
+frames = [ev("02"), ev("04_adv_menu"), ev("04_adv_menu"), ev("06_list_scrolled"), ev("06_list_scrolled"),
+          ev("07_roa_open"), ev("07_roa_open"), ev("08_roa_kyuukyoku"), ev("10_helper"), ev("11_team"),
+          demo("121757"), demo("121902"), demo("121912"), ev("16_event_list2")]
+dev = FakeDev(frames)
+logs = []
+r = F.play_stage(dev, {"target": ROA}, "", screens=E, timeout_s=900, stopped_fn=lambda: False, log_fn=logs.append)
+whys = [t[2] for t in dev.taps]
+check("整場重播：打完回清單 -> done", r == "done", r)
+check("整場重播：依序點 冒險→活動冒險→羅亞→究極→單人→幫手→出擊→結算",
+      [w.split("：")[0] for w in whys] == ["主選單", "冒險分類", "活動冒險", "活動冒險", "選擇遊玩類型", "選擇幫手", "選擇隊伍", "結算"],
+      str(whys))
+check("整場重播：認不出輪到誰 -> 一發都不盲射", dev.drags == [], str(dev.drags))
+check("整場重播：日誌寫到活動冒險（不是 training.log）", any("打完" in l for l in logs), str(logs))
+
+# ---------- 連續多場（--count 2）：第二場從第一場結束的主選單接著打，場數累加 ----------
+one = [ev("02"), ev("04_adv_menu"), ev("04_adv_menu"), ev("06_list_scrolled"), ev("06_list_scrolled"),
+       ev("07_roa_open"), ev("07_roa_open"), ev("08_roa_kyuukyoku"), ev("10_helper"), ev("11_team"),
+       demo("121757"), demo("121902"), demo("121912"), ev("33_home")]
+dev = FakeDev(one + one)
+res = FE.play_plan(dev, [("roa", 2)], "測試帳號", "")
+whys = [t[2].split("：")[0] for t in dev.taps]
+check("連續 2 場：回傳 (2, 2)", res == (2, 2), str(res))
+check("連續 2 場：兩輪 冒險→…→出擊→結算", whys == ["主選單", "冒險分類", "活動冒險", "活動冒險", "選擇遊玩類型",
+                                            "選擇幫手", "選擇隊伍", "結算"] * 2, str(whys))
+check("連續 2 場：帳本 clears = 2", json.load(open(FE.LEDGER, encoding="utf-8"))["測試帳號"]["roa"]["clears"] == 2)
+
+# ---------- 中斷的關卡：不管上次怎麼停的都接回（按「是」），絕不按「不重開」 ----------
+FE.mark_status("1 羈絆主力/A01", "lost", "打輸了")
+check("打輸記進帳本 -> 下次算有風險", FE.last_risky("1 羈絆主力/A01"))
+FE.mark_status("1 羈絆主力/A01", "ok")
+check("之後打完 -> 不再有風險", not FE.last_risky("1 羈絆主力/A01"))
+it = json.load(open(os.path.join(ROOT, "tools", "fixtures", "training", "live1108", "iphone8_resume_quest.vision.json"), encoding="utf-8"))
+sc, a = act(it, M(ROA, resume_risk=True))
+check("上次打輸或出錯：要重開中斷的冒險嗎 -> 也按「是」接回", sc == "resume_quest" and a["kind"] == "tap" and "（是）" in a["why"], f"{sc} {a}")
+it2 = json.load(open(os.path.join(ROOT, "tools", "fixtures", "training", "live1201", "iphone8_resume_confirm.vision.json"), encoding="utf-8"))
+for risk in (True, False):
+    sc, a = act(it2, M(ROA, resume_risk=risk))
+    check(f"放棄關卡的第二層確認（真實畫面，resume_risk={risk}）-> 停，不點", sc == "resume_quest" and a["kind"] == "stop", f"{sc} {a}")
+for st, want_ in (("lost", True), ("failed", True), ("fatal", True), ("safe_stop", False), ("ok", False)):
+    FE.mark_status("1 羈絆主力/A01", st)
+    check(f"上次狀態 {st} -> {'有風險' if want_ else '沒有風險'}", FE.last_risky("1 羈絆主力/A01") is want_)
+FE.mark_status("1 羈絆主力/A01", "ok")
+sc, a = act(it, M(ROA, resume_risk=False))
+check("上次是停止：要重開中斷的冒險嗎 -> 是（接著打）", a["kind"] == "tap" and "（是）" in a["why"], f"{sc} {a}")
+
+# ---------- 打輸（0 接關關卡）：主手機真實畫面，Mac Vision 重新辨識（tools/reocr_fixtures.py） ----------
+FX = os.path.join(ROOT, "tools", "fixtures")
+
+
+def vis(rel):
+    return json.load(open(os.path.join(FX, rel + ".vision.json"), encoding="utf-8"))
+
+
+for rel, word in (("zen/defeat_retry_dialog", "不再次挑戰"), ("fujin_raijin/defeat_retry_dialog", "不再次挑戰"),
+                  ("reizetsu/08_miracle_can_dialog", "不用奇蹟罐"), ("reizetsu/37_boss2_wipe", "不用奇蹟罐"),
+                  ("reizetsu/40_boss2_wipe2", "不用奇蹟罐"), ("reizetsu/44_boss2_wipe3", "不用奇蹟罐")):
+    it = vis(rel)
+    m = M(ROA, battled=True)
+    sc, a = act(it, m)
+    no = next(i for i in it if i["text"].strip() == "否")
+    check(f"打輸對話框 {rel} -> 只按「否」，不發射", sc == "defeat" and a["kind"] == "tap" and word in a["why"]
+          and abs(a["x"] - no["x"]) < 0.01 and abs(a["y"] - no["y"]) < 0.01 and m.get("defeated"), f"{sc} {a}")
+it = vis("zen/defeat_after_game_over")
+sc, a = act(it, M(ROA, battled=True, defeated=True))
+check("打輸撤退後回到選單 -> lost（不當成過關）", a["kind"] == "lost", f"{sc} {a}")
+it = vis("reizetsu/09_after_miracle")
+sc, a = act(it, M(ROA))
+check("一般戰鬥畫面不受影響 -> shoot", sc == "battle" and a["kind"] == "shoot", f"{sc} {a}")
+# 再挑戰畫面沒有真實畫面：手寫（短的按鈕字）；只准點底部「主選單」
+fake = [{"text": "再挑戰", "x": 0.3, "y": 0.6}, {"text": "OK", "x": 0.5, "y": 0.8}, {"text": "主選單", "x": 0.08, "y": 0.96}]
+sc, a = act(fake, M(ROA, battled=True, cleared=True))
+check("再挑戰畫面（手寫）-> 只點底部主選單", sc == "retry_offer" and a["kind"] == "tap" and a["y"] > 0.9, f"{sc} {a}")
+sc, a = act(fake[:2], M(ROA, battled=True, cleared=True))
+check("再挑戰畫面沒有主選單分頁 -> 停，不點", sc == "retry_offer" and a["kind"] == "stop", f"{sc} {a}")
+# 主手機的幫手／隊伍頁（位置和 iPhone 8 不同）也要認得是不是目標關卡
+REI = dict(name="義務的教唆 · 黎絕", list_kw=("義務的教唆",), title_kw="義務的教唆", difficulty="黎絕")
+check("主手機幫手頁：是目標關卡", E.is_target_page(vis("reizetsu/03_helper_list"), REI))
+check("主手機隊伍頁：是目標關卡", E.is_target_page(vis("reizetsu/05_deploy"), REI))
+check("主手機隊伍頁：難度不同就不是", not E.is_target_page(vis("reizetsu/05_deploy"), dict(REI, difficulty="究極")))
+sc, a = act(vis("reizetsu/05_deploy"), M(REI))
+check("主手機隊伍頁 -> 出擊（y≈0.754）", sc == "team" and a["kind"] == "tap" and "出擊" in a["why"] and abs(a["y"] - 0.754) < 0.01, f"{sc} {a}")
+
+# ---------- 瞄準（統一引擎）----------
+import math  # noqa: E402
+ASP = 552 / 1200
+import battle_eyes as BE  # noqa: E402
+import tactics as TC  # noqa: E402
+for deg in (0, 90, 45, 135):
+    ux, uy = math.cos(math.radians(deg)), -math.sin(math.radians(deg))
+    got, why = TC.choose(1, {1: (0.5, 0.5), 2: (0.5 + ux * 0.1 / ASP, 0.5 + uy * 0.1)}, "ally", ASP)
+    a, b = F.pull_points(ux, uy, ASP)
+    a1, b1 = F.pull_deg(got["deg"], ASP)
+    check(f"瞄準：目標在畫面 {deg}° 方向 -> 角度 {deg}°、拉法和直接算的一樣",
+          abs(got["deg"] - deg) < 1e-6 and abs(b1[0] - b[0]) < 1e-6 and abs(b1[1] - b[1]) < 1e-6, f"{got}")
+a2, b2 = F.pull_points(1.0, 0.0, 0.3)       # 很窄的畫面：會出界，等比例縮短、方向不變
+check("pull_points 出界時等比例縮短", abs(b2[0] - 0.06) < 1e-6 and abs(b2[1] - 0.45) < 1e-6, f"{b2}")
+# 舊位置不能用：Eyes.balls() 只給這一回合（turn_t 之後）看到的
+eyes = BE.Eyes("main16pm", (0, 0, 1, 1))
+eyes.turn_t = 60.0
+eyes.pos = {1: (0.3, 0.5, 50.0, "球號", 1), 2: (0.6, 0.5, 100.0, "球號", 1), 3: (0.3, 0.3, 100.0, "球號", 1), 4: (0.8, 0.2, 100.0, "球號", 1)}
+now_balls = eyes.balls()
+who = lambda r: r[0]["target"] if r[0] else r[1]
+check("瞄準：自己的位置是上一發之前看到的 -> 不射，寫明找不到自己", "找不到自己的球" in who(TC.choose(1, now_balls, "ally", ASP)))
+check("瞄準：指定格 4", who(TC.choose(2, now_balls, "slot", ASP, aim_slot=4)) == 4)
+check("瞄準：輪到指定格自己 -> 改瞄最近隊友（第 3 顆最近），寫明原因", who(TC.choose(4, now_balls, "slot", ASP, aim_slot=4)) == 3
+      and "自己" in TC.choose(4, now_balls, "slot", ASP, aim_slot=4)[0]["fallback"])
+check("瞄準：路西法優先", who(TC.choose(2, now_balls, "lucifer", ASP, lucifers=[4])) == 4)
+check("瞄準：路西法的位置太舊 -> 改瞄最近隊友", who(TC.choose(2, now_balls, "lucifer", ASP, lucifers=[1])) == 3)
+# 真實戰鬥畫面（主手機，Vision 重新辨識）：讀得到球號、記得截圖時間
+eyes = BE.Eyes("main16pm", F.GAME_RECTS["main16pm"])
+slot = eyes.see(os.path.join(FX, "reizetsu", "09_after_miracle.png"), vis("reizetsu/09_after_miracle"), 10.0)
+check("真實戰鬥畫面（主手機）讀得到球號、記得時間和來源", len(eyes.balls(10.0)) >= 3 and not eyes.balls(10.1)
+      and all(p[3] in ("球號", "文字") for p in eyes.pos.values()) and not eyes.err, f"{slot} {eyes.pos} {eyes.err}")
+eyes = BE.Eyes("main16pm", F.GAME_RECTS["main16pm"])
+check("讀圖失敗：不知道輪到誰（不能只靠橘色條），寫下原因", eyes.see("沒有這個檔.png", vis("reizetsu/09_after_miracle"), 10.0, 2) is None
+      and eyes.how == "" and eyes.err, f"{eyes.slot} {eyes.err}")
+check("關卡從 stages/*.json 讀", set(E.STAGES) >= {"roa", "maou"} and ROA["aim"] in E.AIM_MODES and ROA["title_kw"] == "羅亞的劍術")
+
+# 怪物箱已滿：主手機真實畫面（2026-11-29 20:40，第一場的掉落把箱子塞滿；按鈕是 擴充／合成／出售，都不能點）
+it = json.load(open(os.path.join(FX, "event_main", "10_after_boxfull.json"), encoding="utf-8"))
+sc, a = act(it, M(ROA))
+check("怪物箱已滿（真實畫面）-> 停，不點", sc == "box_full" and a["kind"] == "stop", f"{sc} {a}")
+# 體力已回復：主手機真實畫面（2026-11-29 21:01，用完體力罐後的 OK 視窗蓋在關卡清單上）
+it = json.load(open(os.path.join(FX, "event_main", "11_stamina_done.json"), encoding="utf-8"))
+sc, a = act(it, M(ROA))
+check("體力已回復（真實畫面）-> 只按 OK", sc == "info_popup" and a["kind"] == "tap" and abs(a["x"] - 0.5) < 0.05 and 0.57 < a["y"] < 0.63, f"{sc} {a}")
+# 巴迪岡迪展開的橫幅：主手機真實畫面（2026-11-29 21:29，怪物名被讀成「巴迪岡迎」，原本只認「巴迪岡迪」而一直返回重進）
+it = json.load(open(os.path.join(FX, "event_main", "12_maou_open.json"), encoding="utf-8"))
+mm = M(E.load_stage("maou")); E.step(E.classify(it), it, mm)      # 第一張：等畫面停穩
+sc, a = act(it, mm)
+check("主手機巴迪岡迪展開（真實畫面，名稱讀錯一個字）-> 點究極", sc == "event_list" and a["kind"] == "tap" and 0.42 < a["y"] < 0.45, f"{sc} {a}")
+for n in ("01_home", "02_adv_menu", "03_event_list", "04_roa_open", "05_play_type", "06_helper", "07_team"):
+    it = json.load(open(os.path.join(FX, "event_main", n + ".json"), encoding="utf-8"))
+    sc, a = act(it, M(ROA))
+    check(f"主手機導航 {n} -> {sc}", a["kind"] == "tap" and sc == {"01": "home", "02": "quest_grid", "03": "event_list", "04": "event_list",
+          "05": "play_type", "06": "helper", "07": "team"}[n[:2]], f"{sc} {a}")
+
+# ---------- 指令列 ----------
+check("--plan roa:2,maou:1", FE.parse_plan(["--plan", "roa:2,maou:1"]) == [("roa", 2), ("maou", 1)])
+check("--stage roa,maou --count 3", FE.parse_plan(["--stage", "roa,maou", "--count", "3"]) == [("roa", 3), ("maou", 3)])
+try:
+    FE.parse_plan(["--stage", "xxx"])
+    check("不認得的關卡 -> 拒絕", False)
+except SystemExit:
+    check("不認得的關卡 -> 拒絕", True)
+
+# ---------- 出擊前核對隊伍（關卡檔的 team）：主手機真實隊伍頁「隊伍8」被讀成「陈伍8」；iPhone 8 是「隊伍4」 ----------
+tm = json.load(open(os.path.join(ROOT, "tools", "fixtures", "event_main", "07_team.json"), encoding="utf-8"))
+check("隊伍頁讀得到隊伍名稱（主手機、iPhone 8）", E.team_name(tm) == "陈伍8" and E.team_name(ev("11_team")) == "隊伍4", f"{E.team_name(tm)} {E.team_name(ev('11_team'))}")
+check("名稱比對：錯一個字但數字一樣 -> 同一隊；數字不同 -> 不是", E.team_matches("陈伍8", "隊伍8") and not E.team_matches("陈伍8", "隊伍3")
+      and not E.team_matches("隊伍4", "反傳送") and E.team_matches("反傳迭隊", "反傳送隊") and not E.team_matches("", "隊伍8"))
+sc, a = act(tm, M(dict(ROA, team="隊伍8")))
+check("指定隊伍和畫面一樣 -> 出擊", sc == "team" and a["kind"] == "tap" and "出擊" in a["why"], f"{sc} {a}")
+m = M(dict(ROA, team="隊伍3"))
+acts = [E.step(E.classify(tm), tm, m) for _ in range(3)]
+check("指定隊伍和畫面不一樣 -> 多看一張後停，不出擊", [x["kind"] for x in acts] == ["wait", "stop", "stop"] and "隊伍3" in acts[1]["why"], acts)
+sc, a = act(tm, M(dict(ROA, team="")))
+check("沒有指定隊伍 -> 不檢查，照常出擊", a["kind"] == "tap" and "出擊" in a["why"], a)
+it = [i for i in tm if not (0.44 < i["y"] < 0.46)]
+m = M(dict(ROA, team="隊伍8"))
+acts = [E.step(E.classify(it), it, m) for _ in range(5)]
+check("讀不到隊伍名稱（拿掉那一行）-> 等幾張後停，不出擊", acts[0]["kind"] == "wait" and acts[-1]["kind"] == "stop" and not m.get("sortie"), acts)
+import web_console as W0  # noqa: E402
+check("伺服器：指定隊伍可以存、可以清空、太長拒絕", W0.validate_stage_aim({"team": " 隊伍8 "})[0] == {"team": "隊伍8"}
+      and W0.validate_stage_aim({"team": ""})[0] == {"team": ""} and W0.validate_stage_aim({"team": "x" * 13})[0] is None
+      and W0.validate_stage_aim({"team": 8})[0] is None)
+
+# ---------- 出擊道具（寶箱+2／HP−10%）：主手機真實隊伍頁。reizetsu/05＝都沒選、06＝選了 4200；event_main/07＝都沒選 ----------
+from PIL import Image  # noqa: E402
+
+
+def pix_of(png):
+    im = Image.open(png).convert("RGB")
+    w, h = im.size
+    return lambda x, y: im.getpixel((int(x * w), int(y * h))) if 0 <= x < 1 and 0 <= y < 1 else None
+
+
+RZ = os.path.join(ROOT, "tools", "fixtures", "reizetsu")
+d5, d6 = (json.load(open(os.path.join(RZ, n + ".vision.json"), encoding="utf-8")) for n in ("05_deploy", "06_item4200_tapped"))
+p5, p6 = pix_of(os.path.join(RZ, "05_deploy.png")), pix_of(os.path.join(RZ, "06_item4200_tapped.png"))
+t5, t6 = (next(i for i in d if i["text"].strip() == "4200") for d in (d5, d6))
+check("道具橘框：沒選 -> False、選了 4200 -> True", E.item_selected(p5, t5) is False and E.item_selected(p6, t6) is True)
+check("道具橘框：讀不到顏色 -> None（不動道具）", E.item_selected(lambda x, y: None, t6) is None)
+sy = next(i for i in d6 if "出擊" in i["text"] or "出撃" in i["text"])["y"] if any("出擊" in i["text"] or "出撃" in i["text"] for i in d6) else t6["y"] + 0.07
+a = E.items_step(d6, {"acc": {"pixel": p6}}, {"items": {"chest": False, "hp10": False}}, sy)
+check("HP−10% 已選、設定是關 -> 點一下取消", a and a["kind"] == "tap" and "關「敵人 HP−10%」" in a["why"] and abs(a["x"] - t6["x"]) < 0.01 and abs(a["y"] - (t6["y"] - 0.035)) < 0.005, a)
+check("HP−10% 已選、設定是開 -> 不點（點了會取消）", E.items_step(d6, {"acc": {"pixel": p6}}, {"items": {"chest": False, "hp10": True}}, sy) is None)
+a = E.items_step(d5, {"acc": {"pixel": p5}}, {"items": {"chest": False, "hp10": True}}, sy)
+check("HP−10% 沒選、設定是開 -> 點一下選上", a and "開「敵人 HP−10%」" in a["why"], a)
+check("沒有取色（其他裝置）-> 不動道具", E.items_step(d5, {"acc": {}}, {"items": {"chest": True, "hp10": True}}, sy) is None)
+p7 = pix_of(os.path.join(ROOT, "tools", "fixtures", "event_main", "07_team.png"))
+m = M(dict(ROA, items={"chest": True, "hp10": False}))
+m["acc"]["pixel"] = p7
+acts = [E.step("team", tm, m) for _ in range(3)]
+check("隊伍頁：寶箱+2 沒選、設定是開 -> 先點寶箱（最多 2 次），還是沒亮就照原樣出擊並寫在原因裡",
+      [x["why"].split("：")[0] for x in acts] == ["出擊道具", "出擊道具", "選擇隊伍"] and "寶箱+2 調不過來" in acts[2]["why"] and abs(acts[0]["x"] - 0.138) < 0.01, acts)
+m = M(dict(ROA, items={"chest": False, "hp10": False}))
+m["acc"]["pixel"] = p7
+a = E.step("team", tm, m)
+check("隊伍頁：道具都和設定一樣 -> 直接出擊，原因寫出看到的道具狀態", a["kind"] == "tap" and a["why"] == "選擇隊伍：出擊（道具：寶箱+2 關、敵人 HP−10% 關）", a)
+no2100 = [dict(i, text="62100") if "2100" in i["text"] else i for i in tm]
+m = M(dict(ROA, items={"chest": True, "hp10": False})); m["acc"]["pixel"] = p7
+a = E.step("team", no2100, m)
+check("寶箱價格被讀成「62100」（改過文字）-> 還是找得到、點寶箱", "寶箱" in a["why"] and abs(a["x"] - 0.138) < 0.01, a)
+gone = [i for i in tm if "2100" not in i["text"]]
+m = M(dict(ROA, items={"chest": True, "hp10": False})); m["acc"]["pixel"] = p7
+a = E.step("team", gone, m)
+check("寶箱價格沒讀到（拿掉那個字）-> 用 4200 的位置往左推，點寶箱", "寶箱" in a["why"] and abs(a["x"] - 0.138) < 0.012 and abs(a["y"] - 0.668) < 0.01, a)
+st_it = json.load(open(os.path.join(ROOT, "tools", "fixtures", "event_main", "07_team.json"), encoding="utf-8"))
+check("體力罐關掉：體力不夠 -> 停，不用體力罐", E.step("stamina", st_it, M(dict(ROA, stamina_cans=False)))["kind"] == "stop")
+check("關卡設定：寶箱+2 預設開、HP−10% 預設關、體力罐跟指揮艙", E.load_stage("roa")["items"] == {"chest": True, "hp10": False}
+      and isinstance(E.load_stage("roa")["stamina_cans"], bool))
+check("伺服器：道具設定只收 chest／hp10 的開關", W0.validate_stage_aim({"items": {"chest": False, "hp10": True}})[0] == {"items": {"chest": False, "hp10": True}}
+      and W0.validate_stage_aim({"items": {"chest": 1}})[0] is None and W0.validate_stage_aim({"items": {"orb": True}})[0] is None)
+
+# ---------- 通用半自動（play_stage 的 semi_fn）：真實戰鬥畫面 121755 的文字重複餵，輪到誰看真實截圖 121807（第 2 張） ----------
+F.deck_slot = lambda png, name: 2
+PNG2 = os.path.join(FX, "training", "demo", "iphone8", "121807.png")
+calls = []
+
+
+def semi_wait_then_fire(info):
+    if info.get("peek"):
+        return None                  # 等待中的「決定來了沒」：這個測試一律答還沒，等下一張畫面再問
+    calls.append(info)
+    return {"deg": 33.4, "label": "測試路線"} if len(calls) == 4 else None
+
+
+dev = FakeDev([ev("11_team")] + [demo("121757")] * 9 + [demo("121902"), demo("121912"), ev("33_home")])
+dev.last_png = PNG2
+r = F.play_stage(dev, {"target": ROA, "semi_base": 1000}, "", screens=E, timeout_s=900, stopped_fn=lambda: False,
+                 log_fn=lambda m: None, semi_fn=semi_wait_then_fire)
+check("半自動：等決定的時候一發都不拉，決定來了只拉一發", r == "done" and len(dev.drags) == 1 and "半自動：測試路線" in dev.drags[0][2]
+      and "33°" in dev.drags[0][2], f"{r} {dev.drags}")
+check("半自動：同一顆球等待期間回合編號不變、是整數、帶場次基數", len({c["turn"] for c in calls[:4]}) == 1 and calls[0]["turn"] == 1001
+      and type(calls[0]["turn"]) is int, [c["turn"] for c in calls])
+check("半自動：看不到自己的球就沒有候選（不再塞輪流角度），由使用者給角度", calls[0]["cands"] == [], calls[0]["cands"])
+a0, b0 = dev.drags[0][0], dev.drags[0][1]
+check("半自動：33° 往右上發射＝往左下拉", b0[0] < a0[0] and b0[1] > a0[1], f"{a0} {b0}")
+dev = FakeDev([ev("11_team")] + [demo("121757")] * 9 + [demo("121902"), demo("121912"), ev("33_home")])
+dev.last_png = PNG2
+r = F.play_stage(dev, {"target": ROA}, "", screens=E, timeout_s=900, stopped_fn=lambda: False, log_fn=lambda m: None,
+                 semi_fn=lambda info: {"skip": True})
+check("半自動：使用者自己打了（skip）-> Mac 一發都不拉", len(dev.drags) == 0, dev.drags)
+dev = FakeDev([ev("11_team")] + [demo("121757")] * 9 + [demo("121902"), demo("121912"), ev("33_home")])
+dev.last_png = PNG2
+r = F.play_stage(dev, {"target": ROA}, "", screens=E, timeout_s=900, stopped_fn=lambda: False, log_fn=lambda m: None,
+                 semi_fn=lambda info: {"deg": float("nan")})
+check("半自動：角度不是有限數字 -> 不拉", len(dev.drags) == 0, dev.drags)
+# farm_event 的決定檔協定：用真的 play_plan 跑，決定檔由測試在第 3 次被問時寫入
+FE.SEMI = True
+fn = FE.semi_decision_file("iphone8")
+json.dump({"turn": 999, "action": "fire", "deg": 10}, open(fn, "w"))        # 上一回合留下的舊決定
+asked = {"n": 0}
+real_jload = FE.jload
+
+
+def jload_spy(path, default=None):
+    if path == fn:
+        asked["n"] += 1
+        if asked["n"] == 3:
+            st = json.load(open(FE.STATUS, encoding="utf-8"))
+            json.dump({"turn": st["semi"]["turn"], "action": "fire", "deg": 120, "label": "撞第 3 顆"}, open(fn, "w"))
+    return real_jload(path, default)
+
+
+FE.jload = jload_spy
+dev = FakeDev([ev("11_team")] + [demo("121757")] * 12 + [demo("121902"), demo("121912"), ev("33_home")])
+dev.last_png = PNG2
+res = FE.play_plan(dev, [("roa", 1)], "半自動測試", "")
+FE.jload, FE.SEMI = real_jload, False
+check("決定檔協定：舊回合的決定不會被用（沒有 10° 那一發），新決定只拉一發 120°",
+      res == (1, 1) and len(dev.drags) == 1 and "120°" in dev.drags[0][2] and "撞第 3 顆" in dev.drags[0][2], f"{res} {dev.drags}")
+check("決定檔協定：用過就刪", not os.path.exists(fn))
+
+F.deck_slot = lambda png, name: None
+PNG2 = os.path.join(FX, "training", "demo", "iphone8", "121814.png")      # 真實：四張卡都在原位，不知道輪到誰
+old_turn, F.NO_TURN_S = F.NO_TURN_S, 0.001
+dev = FakeDev([ev("11_team")] + [demo("121757")] * 9 + [demo("121902"), demo("121912"), ev("33_home")])
+dev.last_png = PNG2
+F.play_stage(dev, {"target": ROA}, "", screens=E, timeout_s=900, stopped_fn=lambda: False, log_fn=lambda m: None, semi_fn=lambda info: None)
+check("半自動：認不出輪到誰也不拉、也不會自己停", len(dev.drags) == 0, dev.drags)
+F.NO_TURN_S = old_turn
+cands = F.semi_candidates({1: (0.2, 0.6), 2: (0.6, 0.6), 3: (0.2, 0.3)}, 1, 0.5, [{"x": 0.2, "y": 0.9}, {"x": 0.9, "y": 0.1, "boss": True}], {"deg": 33.4})
+check("候選路線：每一條都有目標（路線、隊友、敵人），方向對、不重複",
+      [(c["id"], c["deg"]) for c in cands][:3] == [("route", 33), ("ally2", 0), ("ally3", 90)] and ("foe1", 270) in [(c["id"], c["deg"]) for c in cands]
+      and any(c["label"] == "撞 BOSS" for c in cands) and len({c["deg"] for c in cands}) == len(cands), cands)
+check("候選路線：看不到自己的球 -> 沒有候選", F.semi_candidates({2: (0.6, 0.6)}, 1, 0.5, [{"x": .5, "y": .5}]) == [])
+import web_console as W  # noqa: E402
+ST = {"state": "AWAIT", "device": "main16pm", "semi": {"turn": 1001}}
+ok = {"device": "main16pm", "turn": 1001, "action": "fire", "deg": 75.5}
+check("伺服器：合格的決定 -> 收", W.validate_semi_decision(ok, ST) == "")
+for name, bad, st in (("回合對不上", dict(ok, turn=1000), ST), ("回合是布林", dict(ok, turn=True), ST), ("別台裝置", dict(ok, device="iphone8"), ST),
+                      ("角度 NaN", dict(ok, deg=float("nan")), ST), ("角度超出範圍", dict(ok, deg=400), ST), ("角度是字串", dict(ok, deg="75"), ST),
+                      ("不認得的操作", dict(ok, action="revive"), ST), ("不是在等決定", ok, {"state": "COMBAT", "device": "main16pm"}),
+                      ("沒有在跑", ok, None)):
+    check(f"伺服器：{name} -> 拒絕", W.validate_semi_decision(bad, st) != "")
+check("伺服器：半自動＋舊腳本關卡 -> 拒絕", W.battle_plan({"stage": "library", "device": "main16pm", "runs": 1, "semi": True})[0] is None)
+check("開始時帶 semi -> 參數有 --semi", "--semi" in (W.event_args({"device": "main16pm", "plan": {"roa": 1}, "semi": True})[0] or [])
+      and "--semi" not in (W.event_args({"device": "main16pm", "plan": {"roa": 1}})[0] or []))
+
+# 單人：出擊後、開打前出現「像結算」的畫面（怪物彈珠日提醒）不點；打完後的結算照舊
+_res = json.load(open(os.path.join(ROOT, "tools", "fixtures", "bond", "live1105", "main_result_banner.vision.json"), encoding="utf-8"))
+_m = M(ROA, sortie=True)
+check("單人：出擊後還沒開打卻像結算 -> 不點、等", all(E.step("result", _res, _m)["kind"] == "wait" for _ in range(50)))
+_m["early_result_t"] -= E.REMINDER_WAIT_S + 1
+check("單人：提醒等太久 -> 停", E.step("result", _res, _m)["kind"] == "stop")
+check("單人：打完後的結算照常點", E.step("result", _res, M(ROA, sortie=True, battled=True))["kind"] == "tap")
+
+print("\nALL TESTS PASSED" if not FAILS else f"\n{len(FAILS)} FAILED")
+sys.exit(1 if FAILS else 0)

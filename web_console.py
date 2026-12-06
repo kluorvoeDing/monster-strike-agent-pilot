@@ -1,0 +1,2286 @@
+import ast
+import io
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import parse_qs, urlencode, urlparse
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+# 資料（設定、關卡、遙測、截圖）預設跟程式放一起；測試時可用 MS_CONSOLE_DATA 指到另一個資料夾，不碰正式設定。
+DATA_DIR = os.environ.get("MS_CONSOLE_DATA") or BASE_DIR
+CONFIG_PATH = os.path.join(DATA_DIR, "config.json")
+TELEMETRY_PATH = os.path.join(DATA_DIR, "telemetry.json")
+CAPTURES_DIR = os.path.join(DATA_DIR, ".debug_captures")
+AVATARS_DIR = os.path.join(CAPTURES_DIR, "avatars")
+LATEST_IMG_PATH = os.path.join(CAPTURES_DIR, "latest_board.png")
+# 追憶書庫的腳本（farm_reizetsu）把決策畫面存在 assets/，其他腳本存在 .debug_captures/。
+ALT_BOARD_PATHS = [os.path.join(DATA_DIR, "assets", "latest_board.png")]
+TEAM_CHECK_IMG_PATH = os.path.join(CAPTURES_DIR, "current_team_check.png")
+FALLBACK_IMG_PATH = os.path.join(CAPTURES_DIR, "deploy_373.png")
+
+FARM_LOG_PATH = os.path.join(DATA_DIR, "farm.log")
+CONTROL_PATH = os.path.join(DATA_DIR, "control.json")
+CHOICE_PATH = os.path.join(DATA_DIR, "choice.json")
+STAGES_DIR = os.path.join(DATA_DIR, "stages")
+STATS_MEMORY_PATH = os.path.join(DATA_DIR, "stats_memory.json")
+CREATE_STAGE_LOCK = threading.Lock()
+ASSIST_STATE_PATH = os.path.join(DATA_DIR, "assist_state.json")
+ASSIST_DECISION_PATH = os.path.join(DATA_DIR, "assist_decision.json")
+ASSIST_DECISION_LOCK = threading.Lock()
+# iPhone 鏡像 App 提供的即時畫面（只在本機、只在指揮艙需要時才啟動）。
+FEED_URL = os.environ.get("MS_FEED_URL", "http://127.0.0.1:44330")
+
+# Keys that belong to a stage preset; everything else in config.json is global.
+STAGE_KEYS = ("quest_name", "quest_keywords", "difficulty", "priority_target_slot", "slot_duration_ms", "pull_duration_ms", "team_slots", "tab", "script", "helper_preferences",
+              "library_mode", "library_filter_rarity", "library_filter_difficulty", "library_filter_reward",
+              "library_filter_traps", "library_allow_traps", "library_check_traps")
+# 戰鬥頁第五版（2026-11-29）：這些開關跟著關卡存（切關卡時存回舊關卡、載入新關卡；新關卡沒有就保留現在的值）
+STAGE_SCOPED_TOGGLES = ("accept_extra_stage", "handle_ex", "enable_hp_minus_10", "helper_top_n", "top_n_helpers",
+                        "allow_helper_refresh")
+TUNABLE_STAGE_KEYS = ("priority_target_slot", "slot_duration_ms", "pull_duration_ms",
+                      "library_mode", "library_filter_rarity", "library_filter_difficulty", "library_filter_reward",
+                      "library_filter_traps", "library_allow_traps", "library_check_traps") + STAGE_SCOPED_TOGGLES
+STAGE_IDENTITY_KEYS = ("stage", "script", "quest_name", "quest_keywords", "difficulty", "tab", "team_slots", "helper_preferences")
+
+
+def _read_json(path: str) -> Dict[str, Any]:
+    with open(path, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _write_json(path: str, data: Dict[str, Any]) -> None:
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"      # 每個請求各用一個暫存檔：同時存同一個檔才不會互相搬走（2026-12-01 連續切換關卡出錯）
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+
+
+def assist_state() -> Dict[str, Any]:
+    try:
+        state = _read_json(ASSIST_STATE_PATH)
+    except FileNotFoundError:
+        return {"status": "IDLE"}
+    if not isinstance(state, dict):
+        raise ValueError("協助狀態必須是 JSON 物件")
+    return state
+
+
+def assist_frame_path() -> Optional[str]:
+    frame = assist_state().get("frame")
+    if not isinstance(frame, str) or not frame or os.path.isabs(frame):
+        return None
+    root = os.path.realpath(DATA_DIR)
+    path = os.path.realpath(os.path.join(root, frame))
+    # realpath 同時擋掉 ../ 與指向專案外的符號連結。
+    if os.path.commonpath([root, path]) != root or not path.lower().endswith(".png"):
+        return None
+    return path
+
+
+def validate_assist_decision(data: Any, state: dict) -> str:
+    if not isinstance(data, dict):
+        return "決定必須是 JSON 物件"
+    turn = data.get("turn")
+    if type(turn) is not int or turn != state.get("turn"):
+        return "回合已變更，請等候最新狀態後重試"
+    action = data.get("action")
+    if action not in ("fire", "skip_manual", "stop", "revive", "retreat"):
+        return "不支援的操作"
+    if action == "fire":
+        deg = data.get("deg")
+        if type(deg) not in (int, float) or abs(deg) > sys.float_info.max or not math.isfinite(deg):
+            return "出手角度必須是有限數字"
+    if action == "revive":
+        used, limit = state.get("revives"), state.get("max_revives")
+        if (state.get("status") != "ASK_REVIVE" or state.get("can_revive") is not True
+                or type(used) is not int or type(limit) is not int or not 0 <= used < limit):
+            return "目前不能吃奇蹟罐，或已達使用上限"
+    if "ss" in data and type(data["ss"]) is not bool:
+        return "大招設定必須是布林值"
+    ball = data.get("ball")
+    if ball is not None and (not isinstance(ball, list) or len(ball) != 2 or any(
+            type(v) not in (int, float) or not 0 <= v <= 1 for v in ball)):
+        return "球位置必須是兩個介於 0 到 1 的數字"
+    if any(k in data and not isinstance(data[k], str) for k in ("tag", "note")):
+        return "理由標籤與備註必須是文字"
+    return ""
+
+
+GENERIC_BANNER_WORDS = {"期間限定", "活動冒險", "合作活動", "出現中的冒險", "超究極", "激究極", "降臨中", "開放中"}
+
+
+def validate_new_stage(data: dict, existing_ids: set) -> tuple[dict | None, str]:
+    """驗證新增關卡並產生 preset，不讀寫檔案，也不修改輸入。"""
+    if not isinstance(data, dict):
+        return None, "關卡資料必須是 JSON 物件"
+    stage_id = data.get("id")
+    if not isinstance(stage_id, str) or not re.fullmatch(r"[a-z0-9_-]{2,32}", stage_id):
+        return None, "關卡代號須為 2–32 個小寫英文字母、數字、底線或連字號"
+    if stage_id in existing_ids:
+        return None, "關卡代號已存在，請使用其他代號"
+    name = data.get("quest_name")
+    if not isinstance(name, str) or not 2 <= len(name.strip()) <= 40:
+        return None, "顯示名稱去除頭尾空白後須為 2–40 字"
+    keywords = data.get("quest_keywords")
+    if not isinstance(keywords, list) or not all(isinstance(k, str) for k in keywords):
+        return None, "橫幅關鍵字必須是字串清單"
+    keywords = list(dict.fromkeys(k.strip() for k in keywords if k.strip()))
+    if not keywords or any(len(k) < 3 for k in keywords):
+        return None, "請至少填寫一個橫幅關鍵字，每個至少 3 字"
+    # 每張橫幅都有的字會讓腳本點錯關；含「獎勵」的關卡依規定不准自動刷。
+    generic = [k for k in keywords if k in GENERIC_BANNER_WORDS]
+    if generic:
+        return None, f"「{generic[0]}」每張橫幅都有，會點錯關，請改填關卡名稱"
+    if any("獎勵" in k for k in keywords):
+        return None, "獎勵關卡不能自動刷"
+    title_kw = data.get("title_kw")
+    if not isinstance(title_kw, str) or not 2 <= len(title_kw.strip()) <= 20:
+        return None, "請填幫手／隊伍頁標題列的字（2–20 字，例如「-魔王-」就填 魔王）"
+    if "獎勵" in title_kw:
+        return None, "獎勵關卡不能自動刷"
+    difficulty = data.get("difficulty")
+    if difficulty not in ("究極", "極", "超究極", "激究極", "爆絕", "轟絕", "黎絕", "上級", "中級"):
+        return None, "請選擇清單中的難度"
+    notes = data.get("notes", "")
+    if not isinstance(notes, str) or len(notes) > 200:
+        return None, "備註必須是字串，最多 200 字"
+    return {
+        "id": stage_id,
+        "quest_name": name.strip(),
+        # 2026-11-29：新增的關卡一律走統一引擎（farm_event.py，四台都能跑）；只會從「冒險 → 活動冒險」清單找
+        "engine": "unified",
+        "scenario": "farm",
+        "difficulty": difficulty,
+        "nav": {"source": "event", "list_kw": keywords, "title_kw": title_kw.strip()},
+        "aim": "ally", "aim_slot": 3, "lucifer_slots": [], "shot_ms": 440, "ss": False,
+        "notes": notes,
+    }, ""
+
+
+def validate_stage_aim(data: Any) -> Tuple[Optional[Dict[str, Any]], str]:
+    """/api/stage_aim：統一引擎關卡的打法設定（寫回 stages/<id>.json）。"""
+    if not isinstance(data, dict):
+        return None, "資料格式不對"
+    out: Dict[str, Any] = {}
+    if "aim" in data:
+        if data["aim"] not in ("ally", "slot", "lucifer", "route", "combo"):      # 和 tactics.AIMS 相同（有測試）；輪流角度已移除
+            return None, "不認得的瞄準方式"
+        out["aim"] = data["aim"]
+    if "route" in data:
+        rt = data["route"]
+        if not isinstance(rt, dict) or set(rt) != {"focus", "kinds"} or rt["focus"] not in ("enemy", "balance", "ally"):
+            return None, "打法重點要是 打敵人、平衡、撞隊友"
+        if not isinstance(rt["kinds"], list) or len(rt["kinds"]) != 4 or any(k not in ("pierce", "bounce", "") for k in rt["kinds"]):
+            return None, "球型要有 4 個，每個是 貫通、反射 或 不確定"
+        out["route"] = {"focus": rt["focus"], "kinds": rt["kinds"]}
+    if "aim_slot" in data:
+        if data["aim_slot"] not in (1, 2, 3, 4):
+            return None, "指定格要是 1～4"
+        out["aim_slot"] = data["aim_slot"]
+    if "lucifer_slots" in data:
+        ls = data["lucifer_slots"]
+        if not isinstance(ls, list) or any(x not in (1, 2, 3, 4) for x in ls):
+            return None, "路西法的格子要是 1～4"
+        out["lucifer_slots"] = sorted(set(ls))
+    if "shot_ms" in data:
+        if not isinstance(data["shot_ms"], int) or isinstance(data["shot_ms"], bool) or not 100 <= data["shot_ms"] <= 900:
+            return None, "聚能時間要在 100～900 ms"
+        out["shot_ms"] = data["shot_ms"]
+    if "ss" in data:
+        if not isinstance(data["ss"], bool):
+            return None, "自動 SS 要是開或關"
+        out["ss"] = data["ss"]
+    if "items" in data:
+        it = data["items"]
+        if not isinstance(it, dict) or set(it) - {"chest", "hp10"} or any(not isinstance(v, bool) for v in it.values()):
+            return None, "出擊道具只有 寶箱+2、HP−10%，要是開或關"
+        out["items"] = it
+    if "team" in data:
+        if not isinstance(data["team"], str) or len(data["team"].strip()) > 12 or re.search(r"[\r\n]", data["team"]):
+            return None, "指定隊伍要是 12 個字以內的名稱（留空＝不檢查）"
+        out["team"] = data["team"].strip()
+    return (out, "") if out else (None, "沒有要改的設定")
+
+
+# ---------------------------------------------------------------------------
+# 腳本能力：掃描腳本原始碼，找出它「真的會讀」哪些設定，指揮艙只顯示這些。
+# ---------------------------------------------------------------------------
+KNOB_KEYS = (
+    # 只列介面上真的有控制項的鍵（拉射、節奏等校正值留在 config.json，不放介面）
+    "enable_extra_chest", "allow_stamina_cans", "allow_helper_cans", "enable_hp_minus_10",
+    "accept_extra_stage", "handle_ex", "allow_helper_refresh", "helper_top_n", "top_n_helpers",
+    "auto_strike_shot", "board_capture", "slot_duration_ms", "pull_duration_ms",
+    "priority_target_slot", "library_mode", "library_filter_difficulty",
+    "library_filter_traps", "library_allow_traps", "library_check_traps",
+)
+ARCHIVED_SCRIPTS = {"farm_fight.py", "farm_asagiri.py"}   # 關卡已結束（AGENTS.md 第 2 節）
+_CAPS_CACHE: Dict[str, Any] = {}
+
+
+def _module_index(tree: ast.AST) -> Dict[str, Dict[str, set]]:
+    """函式名 → {常數字串, 參照到的名稱}，用來追蹤「腳本呼叫的共用函式又讀了什麼設定」。"""
+    idx: Dict[str, Dict[str, set]] = {}
+    for node in getattr(tree, "body", []):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            consts, names = set(), set()
+            for n in ast.walk(node):
+                if isinstance(n, ast.Constant) and isinstance(n.value, str):
+                    consts.add(n.value)
+                elif isinstance(n, ast.Name):
+                    names.add(n.id)
+                elif isinstance(n, ast.Attribute):
+                    names.add(n.attr)
+            idx[node.name] = {"consts": consts, "names": names}
+    return idx
+
+
+def script_caps(script: Optional[str]) -> Dict[str, Any]:
+    """{"keys": [...], "semi": bool, "stats": bool, "luck": bool}；找不到腳本就是全部 False。"""
+    empty = {"keys": [], "semi": False, "stats": False, "luck": False, "exists": False}
+    if not script:
+        return empty
+    path = os.path.join(BASE_DIR, os.path.basename(script))
+    if not os.path.isfile(path):
+        return empty
+    mtime = os.path.getmtime(path)
+    hit = _CAPS_CACHE.get(path)
+    base373 = os.path.join(BASE_DIR, "farm_373.py")
+    m373 = os.path.getmtime(base373) if os.path.isfile(base373) else 0
+    if hit and hit["mtime"] == (mtime, m373):
+        return hit["caps"]
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            text = f.read()
+        tree = ast.parse(text)
+        consts = {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+        names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)} | {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+        # 腳本從 farm_373 借來的函式（from farm_373 import x / F.x）也要算進去。
+        borrowed = set()
+        aliases = set()
+        for n in ast.walk(tree):
+            if isinstance(n, ast.ImportFrom) and n.module == "farm_373":
+                borrowed |= {a.name for a in n.names}
+            elif isinstance(n, ast.Import):
+                for a in n.names:
+                    if a.name == "farm_373":
+                        aliases.add(a.asname or a.name)
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id in aliases:
+                borrowed.add(n.attr)
+        if borrowed and os.path.basename(path) != "farm_373.py" and os.path.isfile(base373):
+            with open(base373, "r", encoding="utf-8") as f:
+                idx = _module_index(ast.parse(f.read()))
+            seen, todo = set(), list(borrowed)
+            while todo:
+                name = todo.pop()
+                if name in seen or name not in idx:
+                    continue
+                seen.add(name)
+                consts |= idx[name]["consts"]
+                names |= idx[name]["names"]
+                todo.extend(idx[name]["names"] & set(idx))
+        keys = [k for k in KNOB_KEYS if k in consts]
+        # 統計與運氣：看「這支腳本寫進遙測的 SESSION」有沒有那個欄位。借來的函式更新的是 farm_373 自己的 SESSION，
+        # 只有腳本沿用 farm_373 的 SESSION（例如追憶書庫）時才算。
+        own = None
+        for n in tree.body:
+            if isinstance(n, (ast.Assign, ast.AnnAssign)):
+                tg = n.targets[0] if isinstance(n, ast.Assign) else n.target
+                if isinstance(tg, ast.Name) and tg.id == "SESSION" and isinstance(n.value, ast.Dict):
+                    own = {k.value for k in n.value.keys if isinstance(k, ast.Constant)}
+        reads_luck = bool({"parse_current_luck", "parse_banner_luck"} & names)
+        caps = {
+            "exists": True,
+            "keys": keys,
+            "semi": "read_control" in names,
+            "stats": ("runs_done" in own) if own is not None else "runs_done" in consts,
+            "luck": ("luck" in own and reads_luck) if own is not None else reads_luck,
+        }
+    except Exception:
+        caps = dict(empty)
+    _CAPS_CACHE[path] = {"mtime": (mtime, m373), "caps": caps}
+    return caps
+
+
+def stage_script(stage_id: str, preset: Dict[str, Any]) -> Optional[str]:
+    return preset.get("script") or ("farm_fight.py" if stage_id == "fight" else None)
+
+
+def stage_group(script: Optional[str], preset: Dict[str, Any]) -> str:
+    if not script or not os.path.isfile(os.path.join(BASE_DIR, os.path.basename(script))):
+        return "nodata"        # 只有資料卡、沒有腳本：不能執行
+    if script in ARCHIVED_SCRIPTS or preset.get("status") == "archived":
+        return "archived"
+    if script == "farm_373.py":
+        return "generic"
+    if script == "farm_library.py":
+        return "library"
+    return "custom"
+
+
+# 2026-12-01 停用全自動的舊腳本：還有沒依據的出手（固定角度、左右交替、用預設或舊的球位置）。
+# 使用者規定每一發都要有依據，指揮艙不能再開這些；照攻略移到新引擎（tactics.py）、實測過才會再開放。
+UNGROUNDED = {
+    "farm_reizetsu.py": "每一發都是固定角度輪流，不看敵人",
+    "farm_zen.py": "有固定角度，球的位置可能是舊的",
+    "farm_fujin.py": "上半場固定打側牆，球的位置可能是舊的",
+    "farm_fight.py": "關卡已結束，而且有固定角度",
+    "farm_asagiri.py": "關卡已結束，而且有固定角度",
+    "farm_373.py": "找不到球時會用預設或舊的位置",
+    "farm_library.py": "找不到球時會用預設或舊的位置",
+}
+
+
+# 舊引擎可以從指揮艙開始的腳本。目前沒有：全部都有沒依據的出手。重寫、實測過才加進來（只放行清單上的，不是只擋清單上的）
+LEGACY_OK: Tuple[str, ...] = ()
+
+
+def blocked_reason(script: Optional[str]) -> str:
+    """這支腳本為什麼不能開始；可以開始就回空字串。"""
+    name = os.path.basename(script or "")
+    if not name or (name in LEGACY_OK and name not in UNGROUNDED):
+        return ""
+    return f"已停用：{UNGROUNDED.get(name, '還沒確認每一發都有依據')}。要等改用新的出手規則、實測過才會開放"
+
+
+# 戰鬥頁第五版的情境：farm 周回／hard 高難／semi 半自動／sweep 書庫掃蕩
+SCEN_BY_SCRIPT = {"farm_373.py": "farm", "farm_library.py": "sweep", "farm_zen.py": "hard", "farm_fujin.py": "hard",
+                  "farm_reizetsu.py": "hard", "farm_fight.py": "hard"}
+SRC_GROUP = {"farm_373.py": "活動冒險（主手機）", "farm_library.py": "追憶書庫", "farm_zen.py": "追憶書庫（專用腳本）",
+             "farm_fujin.py": "專用腳本", "farm_reizetsu.py": "專用腳本"}
+BATTLE_DEVICES = ("iphone8", "iphone7", "main16pm", "ipad")
+LIB_DEVICES = ("main16pm", "iphone7", "iphone8")        # 和 library_screens.DEVICES 一樣（tools/test_console_server.py 核對）
+
+
+def stage_scenario(script: Optional[str], preset: Dict[str, Any]) -> str:
+    """stage 檔有 scenario 就用它，否則照腳本推；沒有腳本的回空字串（不列在任何情境）。"""
+    if preset.get("scenario") in ("farm", "hard", "semi", "sweep"):
+        return preset["scenario"]
+    return SCEN_BY_SCRIPT.get(os.path.basename(script or ""), "hard" if script else "")
+
+
+def guide_of(preset: Dict[str, Any]) -> Dict[str, Any]:
+    """高難卡用的唯讀攻略摘要：陷阱、隊伍分工、規則；都沒有就回備註。"""
+    gim = preset.get("gimmicks") if isinstance(preset.get("gimmicks"), dict) else {}
+    tac = preset.get("tactics") if isinstance(preset.get("tactics"), dict) else {}
+    rules: List[str] = []
+    for k, v in tac.items():
+        if isinstance(v, list):
+            rules += [str(x) for x in v]
+        elif isinstance(v, str) and k != "notes":
+            rules.append(v)
+    team = [{"slot": k, "name": (v or {}).get("name", ""), "role": (v or {}).get("role", "")}
+            for k, v in sorted((preset.get("team_slots") or {}).items()) if isinstance(v, dict) and v.get("role")]
+    return {"gimmicks": [[k, str(v)] for k, v in gim.items()], "rules": rules, "team": team,
+            "notes": tac.get("notes") or preset.get("notes") or ""}
+
+
+def stage_ended(d: Dict[str, Any], now: Any = None) -> bool:
+    """關卡檔的 "ended"：true＝活動已結束；"YYYY-MM-DD HH:MM"（台灣時間）＝到這個時間結束。指揮艙不列、不准開始，檔案留著給分析用。"""
+    import datetime as _dt
+    v = d.get("ended")
+    if v is True:
+        return True
+    if not isinstance(v, str) or not v.strip():
+        return False
+    tw = _dt.timezone(_dt.timedelta(hours=8))
+    try:
+        end = _dt.datetime.strptime(v.strip(), "%Y-%m-%d %H:%M").replace(tzinfo=tw)
+    except ValueError:
+        return False
+    return (now or _dt.datetime.now(tw)) >= end
+
+
+def stage_file(sid: str) -> Dict[str, Any]:
+    path = os.path.join(STAGES_DIR, f"{os.path.basename(sid)}.json")
+    try:
+        return _read_json(path) if os.path.isfile(path) else {}
+    except Exception:
+        return {}
+
+
+def event_stage_list() -> list:
+    """活動冒險（farm_event.py，四台都能跑）的關卡，代號 event:<id>，不寫進 config.json。"""
+    out = []
+    for sid, name in event_stages():
+        lib = unified_source(sid) == "library_sweep"
+        out.append({"id": f"event:{sid}", "name": name, "notes": unified_notes(sid), "script": "farm_event.py", "group": "event", "difficulty": "",
+                    "ended": stage_ended(stage_file(sid)),
+                    "caps": {"keys": list(LIBRARY_KEYS) if lib else [], "semi": False, "stats": False, "luck": False, "exists": True},
+                    "scenario": "sweep" if lib else "farm", "engine": "event",
+                    "devices": list(LIB_DEVICES) if lib else list(BATTLE_DEVICES),      # 書庫只開放量過位置的裝置（library_screens.DEVICES）
+                    "src_group": "追憶書庫" if lib else "活動冒險", "guide": unified_guide(sid), "unified": unified_settings(sid)})
+    return out
+
+
+LIBRARY_KEYS = ("library_filter_traps", "library_allow_traps", "library_check_traps")
+
+
+def unified_notes(sid: str) -> str:
+    try:
+        import event_screens
+        return event_screens.STAGES[sid].get("notes") or ""
+    except Exception:
+        return ""
+
+
+def unified_guide(sid: str) -> Optional[Dict[str, Any]]:
+    """統一引擎關卡的攻略：陷阱與需要的能力、打法、推薦角色、來源。關卡檔裡沒寫就回 None。"""
+    path = os.path.join(STAGES_DIR, f"{os.path.basename(sid)}.json")
+    d = _read_json(path) if os.path.isfile(path) else {}
+    g = d.get("guide") if isinstance(d.get("guide"), dict) else None
+    if not g:
+        return None
+    txt = lambda k: [str(x) for x in g.get(k) or [] if isinstance(x, (str, int, float))]
+    return {"gimmicks": [[str(k), str(v)] for k, v in (g.get("gimmicks") or {}).items()], "rules": txt("rules"),
+            "units": txt("units"), "source": str(g.get("source") or ""),
+            "boss": os.path.isfile(os.path.join(BASE_DIR, "assets", "boss", os.path.basename(sid) + ".npz"))}
+
+
+def unified_source(sid: str) -> str:
+    try:
+        import event_screens
+        return event_screens.STAGES[sid]["source"]
+    except Exception:
+        return "event"
+
+
+def unified_settings(sid: str) -> Dict[str, Any]:
+    try:
+        import event_screens
+        d = event_screens.STAGES[sid]
+        return {k: d[k] for k in ("aim", "aim_slot", "lucifer_slots", "shot_ms", "ss", "team", "items", "stamina_cans", "route")}
+    except Exception:
+        return {}
+
+
+def list_stages() -> list:
+    out = []
+    if os.path.isdir(STAGES_DIR):
+        for fname in sorted(os.listdir(STAGES_DIR)):
+            if fname.endswith(".json"):
+                try:
+                    s = _read_json(os.path.join(STAGES_DIR, fname))
+                    sid = fname[:-5]
+                    if s.get("engine") == "unified":
+                        continue          # 統一引擎的關卡由 event_stage_list() 列（代號 event:<id>），不走 config.json
+                    script = stage_script(sid, s)
+                    group = stage_group(script, s)
+                    base = os.path.basename(script or "")
+                    out.append({
+                        "id": sid, "name": s.get("quest_name", sid), "notes": s.get("notes", ""),
+                        "script": script, "group": group,
+                        "difficulty": s.get("difficulty", ""), "caps": script_caps(script),
+                        "scenario": stage_scenario(script, s) if group != "nodata" else "",
+                        "engine": "legacy", "devices": ["main16pm"],
+                        "src_group": "已結束" if group == "archived" else SRC_GROUP.get(base, "其他"),
+                        "guide": guide_of(s), "blocked": blocked_reason(script), "ended": stage_ended(s),
+                    })
+                except Exception:
+                    pass
+    return event_stage_list() + out
+
+
+def clear_avatars() -> None:
+    if os.path.isdir(AVATARS_DIR):
+        for f in os.listdir(AVATARS_DIR):
+            if f.startswith("slot_") and f.endswith(".png"):
+                try:
+                    os.remove(os.path.join(AVATARS_DIR, f))
+                except OSError:
+                    pass
+    AV_STATE["key"] = None
+
+
+_switch_lock = threading.Lock()
+
+
+def switch_stage(stage_id: str) -> Dict[str, Any]:
+    """一次只切換一個關卡：兩個請求同時進來時，設定才不會混在一起。"""
+    with _switch_lock:
+        return _switch_stage(stage_id)
+
+
+def _switch_stage(stage_id: str) -> Dict[str, Any]:
+    """Save the current stage's tuned values back to its preset, then load the new preset into config.json."""
+    cfg = _read_json(CONFIG_PATH) if os.path.isfile(CONFIG_PATH) else {}
+    cur = cfg.get("stage")
+    # Save back even when reloading the same stage, or the console's changes are lost.
+    if cur and os.path.isfile(os.path.join(STAGES_DIR, f"{cur}.json")):
+        preset = _read_json(os.path.join(STAGES_DIR, f"{cur}.json"))
+        preset.update({k: cfg[k] for k in TUNABLE_STAGE_KEYS if k in cfg})
+        _write_json(os.path.join(STAGES_DIR, f"{cur}.json"), preset)
+    new = _read_json(os.path.join(STAGES_DIR, f"{stage_id}.json"))
+    for k in STAGE_KEYS:
+        cfg.pop(k, None)
+    cfg.update({k: new[k] for k in STAGE_KEYS if k in new})
+    cfg.update({k: new[k] for k in STAGE_SCOPED_TOGGLES if k in new})   # 沒有的保留現在的值（不刪）
+    # 沒有腳本的關卡（只有資料卡）不再偷偷退回 farm_373.py；開始時會被擋下。
+    cfg["script"] = stage_script(stage_id, new)
+    cfg["stage"] = stage_id
+    _write_json(CONFIG_PATH, cfg)
+    if cur != stage_id:
+        clear_avatars()     # 換關卡就換隊伍；舊頭像不能留著誤導
+    return cfg
+
+
+# A Python process whose command line ENDS with "farm_<name>.py [runs]" (shell loops that
+# merely mention the file must not count as a running farm).
+# 刷關腳本；排除 farm_bond.py（刷羈絆另外管，否則刷關的「停止」會把羈絆一起殺掉）
+FARM_PATTERN = r"[Pp]ython[0-9.]* .*farm_([^b][a-zA-Z0-9_]*|b[^o][a-zA-Z0-9_]*)\.py( [0-9]+)?$"
+FARM_PROC: Optional[subprocess.Popen] = None
+FARM_EXIT: Optional[int] = None
+
+
+def farm_exit_code() -> Optional[int]:
+    """Exit code of the last farm started from this console (None while running / never started)."""
+    global FARM_EXIT
+    if FARM_PROC is not None and FARM_PROC.poll() is not None:
+        FARM_EXIT = FARM_PROC.returncode
+    return FARM_EXIT
+
+
+def start_farm_proc(runs: int) -> Tuple[bool, str]:
+    """照 config.json 目前的關卡在主手機開刷（/api/start_farm 與 /api/battle/start 共用）。"""
+    global FARM_PROC, FARM_EXIT
+    if busy_msg(["main16pm"]):
+        return False, busy_msg(["main16pm"]) or ""
+    cfg = _read_json(CONFIG_PATH) if os.path.isfile(CONFIG_PATH) else {}
+    stage = cfg.get("stage", "373")
+    preset_path = os.path.join(STAGES_DIR, f"{os.path.basename(stage)}.json")
+    preset = _read_json(preset_path) if os.path.isfile(preset_path) else {}
+    script_file = stage_script(stage, preset) or cfg.get("script")
+    target_script = os.path.join(BASE_DIR, os.path.basename(script_file)) if script_file else ""
+    if not script_file or not os.path.isfile(target_script):
+        return False, "這個關卡還沒有腳本，不能開始"
+    if blocked_reason(script_file):
+        return False, blocked_reason(script_file)
+    FARM_EXIT = None
+    # stdout is already mirrored into farm.log by log_msg; stderr catches tracebacks the script could not log.
+    with open(FARM_LOG_PATH, "a", encoding="utf-8") as errf:
+        FARM_PROC = subprocess.Popen([sys.executable, target_script, str(runs)], cwd=BASE_DIR,
+                                     stdout=subprocess.DEVNULL, stderr=errf)
+    return True, ""
+
+
+def battle_plan(data: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], str]:
+    """/api/battle/start 的檢查與分流（不啟動）：回 ({kind: event|farm, ...}, 錯誤訊息)。同一時間只跑一個戰鬥任務。"""
+    stage, dev = str(data.get("stage") or ""), data.get("device")
+    try:
+        runs = int(data.get("runs") or 1)
+    except (TypeError, ValueError):
+        return None, "場數要是數字"
+    if farm_running() or event_running():
+        return None, "已經有戰鬥任務在跑，先停掉它"
+    if data.get("coop"):
+        args, err = coop_args(stage, runs, data)
+        return ({"kind": "coop", "args": args} if args else None), err
+    if dev not in BATTLE_DEVICES:
+        return None, "選一台裝置"
+    if stage.startswith("event:"):
+        em = next((x for x in event_stage_list() if x["id"] == stage), None)
+        if em and em.get("ended"):
+            return None, "這個活動已經結束"
+        if em and dev not in em["devices"]:
+            return None, "這關目前只能用主手機"
+        args, err = event_args({"device": dev, "plan": {stage[6:]: runs}, "account": data.get("account"), "semi": data.get("semi")})
+        return ({"kind": "event", "args": args} if args else None), err
+    if data.get("semi"):
+        return None, "半自動（Mac 出手）只支援新引擎的關卡"
+    meta = next((x for x in list_stages() if x["id"] == stage), None)
+    if not meta or meta["engine"] != "legacy":
+        return None, "找不到關卡設定"
+    if meta["group"] == "nodata":
+        return None, "這個關卡還沒有腳本，不能開始"
+    if meta.get("blocked"):
+        return None, meta["blocked"]
+    if dev not in meta["devices"]:
+        return None, "這關目前只能用主手機"
+    return {"kind": "farm", "stage": stage, "runs": max(1, min(99, runs))}, ""
+
+
+def battle_accounts() -> List[Dict[str, Any]]:
+    """戰鬥頁帳號下拉：越獄小帳（羈絆主力／養成），階級高到低。"""
+    accounts = _read_json(BOND_ACCOUNTS) if os.path.isfile(BOND_ACCOUNTS) else {}
+    ranks = _read_json(os.path.join(BASE_DIR, "ranks.json")) if os.path.isfile(os.path.join(BASE_DIR, "ranks.json")) else {}
+    busy = accounts_busy()
+    rows = []
+    for k in accounts:
+        if k.split("/")[0] not in TRAINING_GROUPS:
+            continue
+        r = ranks.get(k) if isinstance(ranks.get(k), dict) else {}
+        rows.append({"path": k, "name": re.sub(r"\s*\((?:\d+|ID未知)\)$", "", k.rsplit("/", 1)[-1]).strip(),
+                     "rank": r.get("rank"), "busy": busy.get(k, "")})
+    rows.sort(key=lambda x: (-(x["rank"] or 0), x["name"]))
+    return rows
+
+
+def battle_state() -> Dict[str, Any]:
+    ev = event_state()
+    boards = {}
+    for d in BATTLE_DEVICES:      # 每台最後一張出手前的畫面（待機時左邊顯示它，不顯示舊腳本的決策圖）
+        fn = os.path.join(EVENT_BOARD_DIR, f"{d}_board.png")
+        if os.path.isfile(fn):
+            boards[d] = int(os.path.getmtime(fn))
+    return {"coop": {"hosts": list(COOP_HOSTS), "smalls": list(EVENT_SMALLS)}, "event": ev, "boards": boards, "farm": farm_running(), "in_use": device_users(), "accounts": battle_accounts(),
+            "usb": {n: BOND_DEVICE_UDIDS[n] in usb_ids() for n in BATTLE_DEVICES},
+            "last_event": run_summary(EVENT_LOG, ev["running"])}
+
+
+def farm_running() -> bool:
+    if FARM_PROC is not None and FARM_PROC.poll() is None:
+        return True
+    # Also detect a farm started from the terminal
+    try:
+        # Match only a Python interpreter running the script, not shells that merely mention it.
+        out = subprocess.run(["pgrep", "-f", FARM_PATTERN], capture_output=True, text=True)
+        return bool(out.stdout.strip())
+    except Exception:
+        return False
+
+
+# ---------- 刷羈絆（farm_bond.py） ----------
+BOND_SCRIPT = os.path.join(BASE_DIR, "farm_bond.py")
+BOND_CONFIG = os.path.join(DATA_DIR, "bond_config.json")
+BOND_STATUS = os.path.join(DATA_DIR, "bond_status.json")
+BOND_LEDGER = os.path.join(DATA_DIR, "bond_ledger.json")
+BOND_LOG = os.path.join(DATA_DIR, "bond.log")
+BOND_STOPFILE = os.path.join(DATA_DIR, "bond.stop")
+BOND_ACCOUNTS = os.environ.get("MS_BOND_ACCOUNTS") or os.path.join(
+    os.path.dirname(os.path.dirname(BASE_DIR)), "msctl", "accounts.json")
+BOND_SHOT_DIR = os.path.join(BASE_DIR, ".debug_captures", "bond")   # bond_devices.py 每次辨識前存的截圖
+BOND_PATTERN = r"[Pp]ython[0-9.]* .*farm_bond\.py"
+BOND_DEVICE_NAMES = {"ipad": "iPad（副帳開房）", "main16pm": "主手機（主帳）", "iphone8": "iPhone 8（小帳）",
+                     "iphone7": "iPhone 7（小帳 2）"}
+BOND_NOT_IN_FARM: set = set()    # 只看畫面、farm_bond 不用的裝置（2026-11-06 起 iPhone 7 也是小帳）
+BOND_SMALLS = ("iphone8", "iphone7")
+# 鏡像 App 用裝置名稱找手機（AVFoundation 的 uniqueID 不是 UDID），名稱用 ideviceinfo 從 UDID 查
+BOND_DEVICE_UDIDS = {"ipad": "00008027-000170E83CF0402E", "main16pm": "00008140-000A7C592133001C",
+                     "iphone8": "dfedb7857404d4e77a0d1d6c9d7306006c43eb3e", "iphone7": "2bacebf3fb702ff03070a707a46ad9deb519a70d"}
+_udid_names: Dict[str, tuple] = {}
+
+
+def device_name_for(dev: str) -> Optional[str]:
+    """UDID → 裝置名稱（快取 10 分鐘；沒插線時回傳上次知道的名稱）。"""
+    udid = BOND_DEVICE_UDIDS.get(dev)
+    if not udid:
+        return None
+    hit = _udid_names.get(udid)
+    if hit and time.time() - hit[1] < 600:
+        return hit[0] or None
+    try:
+        out = subprocess.run(["ideviceinfo", "-u", udid, "-k", "DeviceName"], capture_output=True, text=True, timeout=4)
+        name = out.stdout.strip() if out.returncode == 0 else ""
+    except Exception:
+        name = ""
+    if name:
+        _udid_names[udid] = (name, time.time())
+        return name
+    if hit:
+        _udid_names[udid] = (hit[0], time.time() - 570)   # 沒插線：30 秒後再查，不每次都跑 ideviceinfo
+        return hit[0]
+    _udid_names[udid] = ("", time.time() - 570)
+    return None
+
+
+def bond_running() -> bool:
+    out = subprocess.run(["pgrep", "-f", BOND_PATTERN], capture_output=True, text=True)
+    return bool(out.stdout.strip())
+
+
+def bond_state() -> Dict[str, Any]:
+    import datetime as _dt
+    cfg = _read_json(BOND_CONFIG) if os.path.isfile(BOND_CONFIG) else {}
+    mode = cfg.get("mode", "semi")
+    groups = [g for g in (cfg.get("account_groups") or []) if g] or [cfg.get("account_group", "1 羈絆主力")]
+    status = _read_json(BOND_STATUS) if os.path.isfile(BOND_STATUS) else {}
+    today = _dt.datetime.now(_dt.timezone(_dt.timedelta(hours=8))).strftime("%Y-%m-%d")
+    full_ledger = _read_json(BOND_LEDGER) if os.path.isfile(BOND_LEDGER) else {}
+    accounts = _read_json(BOND_ACCOUNTS) if os.path.isfile(BOND_ACCOUNTS) else {}
+    # 名單、順序（A 系列在前、B 系列在後）、4 小時內刷過的冷卻，全部用 farm_bond 同一個函式算（不再各算各的）
+    from farm_bond import account_plan
+    extra = [p for p in (cfg.get("extra_accounts") or []) if p in accounts and p.split("/")[0] not in groups]
+    rows = []
+    skip = set(cfg.get("bond_skip") or [])
+    for r in account_plan(accounts, full_ledger, groups, extra, skip=skip):
+        rec, path = r["rec"], r["path"]
+        label = re.sub(r"\s*\((?:\d+|ID未知)\)$", "", path.rsplit("/", 1)[-1]).strip()   # 資料夾名「暱稱 (ID)」
+        rows.append({"path": path, "name": label or rec.get("name"), "id": rec.get("id"), "rank": rec.get("rank"),
+                     "status": "todo" if r["status"] == "cool" else r["status"], "time": r["time"],
+                     "cool_until": r["until"], "tier": r["tier"], "reason": r["reason"], "secs": r["secs"]})
+    running = bond_running()
+    devices = []
+    for name, label in BOND_DEVICE_NAMES.items():
+        d = (status.get("devices") or {}).get(name, {})
+        auto = name == "iphone8" or mode == "auto"
+        if name == "iphone7" and running and not d:
+            auto = False                 # 這次沒接上（farm_bond 開始時沒偵測到），不算在跑
+        fresh = running and d.get("t") and time.time() - d["t"] < 30
+        shot = os.path.join(BOND_SHOT_DIR, name, "now.png") if name not in BOND_NOT_IN_FARM else ""
+        shot_t = os.path.getmtime(shot) if shot and os.path.isfile(shot) else None
+        control = "尚未加入" if name in BOND_NOT_IN_FARM else ("Mac" if auto else ("這次沒用" if name in BOND_SMALLS else "你"))
+        devices.append({"name": name, "label": label, "control": control, "shot_t": shot_t,
+                        "connected": BOND_DEVICE_UDIDS.get(name) in usb_ids(), "battery": device_battery(name),
+                        "screen": d.get("screen") if fresh else None,
+                        "action": d.get("action") if fresh else None,
+                        "account": d.get("account") if name in BOND_SMALLS else None})
+    log = []
+    if os.path.isfile(BOND_LOG):
+        with open(BOND_LOG, encoding="utf-8") as f:
+            log = [l.rstrip("\n") for l in f.readlines()[-60:]]
+    return {"running": running, "paused": bool(cfg.get("paused")), "mode": mode, "group": "、".join(groups),
+            "today": today, "accounts": rows, "limit": int(cfg.get("round_limit") or 0),
+            "groups": [{"name": g, "n": n, "on": g in groups} for g, n in bond_groups().items()], "extra": len(extra),
+            "pool": bond_pool(accounts, groups, extra, skip),
+            "devices": devices, "log": log,
+            "done": sum(1 for r in rows if r["status"] == "done"),
+            "failed": sum(1 for r in rows if r["status"] == "failed"),
+            "gacha": gacha_state(), "training": training_state(), "event": event_state(), "hero": (hero := hero_state()),
+            "smalls": smalls_state(orbs_state(), hero),
+            "attention": attention(), "in_use": device_users(), "acc_in_use": accounts_busy(),
+            "last": {"bond": run_summary(BOND_LOG, running), "training": run_summary(TRAINING_LOG, training_running()),
+                     "gacha": run_summary(GACHA_LOG, gacha_running()),
+                     "event": run_summary(EVENT_LOG, event_running())}}
+
+
+# ---------- 任選轉蛋市場徽章簽到（gacha_signin.py；活動限定，2026-12-01 起自動隱藏） ----------
+GACHA_SCRIPT = os.path.join(BASE_DIR, "gacha_signin.py")
+GACHA_LEDGER = os.path.join(DATA_DIR, "gacha_signin_ledger.json")
+GACHA_LOG = os.path.join(DATA_DIR, "gacha_signin.log")
+GACHA_STOPFILE = os.path.join(DATA_DIR, "gacha_signin.stop")
+GACHA_VOTE = os.path.join(DATA_DIR, "vote_gacha.json")       # 13 週年人氣投票轉蛋抽過沒（gacha_signin 只看不抽）
+GACHA_PATTERN = r"[Pp]ython[0-9.]* .*gacha_signin\.py"
+GACHA_GROUPS = ("1 羈絆主力", "2 羈絆養成")
+GACHA_END = (2026, 12, 1)          # 使用者指示 12/1 移除（徽章發送到 11/30 03:59）
+_usb_cache: Dict[str, Any] = {"t": 0.0, "ids": []}
+
+
+TRAINING_PATTERN = r"[Pp]ython[0-9.]* .*farm_training\.py"
+TRAINING_SCRIPT = os.path.join(BASE_DIR, "farm_training.py")
+TRAINING_LEDGER = os.path.join(BASE_DIR, "training_ledger.json")   # farm_training.py 寫在程式資料夾
+TRAINING_LOG = os.path.join(BASE_DIR, "training.log")
+TRAINING_STOPFILE = os.path.join(BASE_DIR, "training.stop")
+TRAINING_DEVICES = ("ipad", "iphone8", "iphone7", "main16pm")
+TRAINING_GROUPS = ("1 羈絆主力", "2 羈絆養成")
+
+
+EVENT_PATTERN = r"[Pp]ython[0-9.]* .*farm_(event|coop)\.py"     # 四台連線（farm_coop.py）共用日誌、狀態、停止檔，算同一個任務
+EVENT_SCRIPT = os.path.join(BASE_DIR, "farm_event.py")
+COOP_SCRIPT = os.path.join(BASE_DIR, "farm_coop.py")
+COOP_HOSTS = ("ipad", "main16pm", "iphone8", "iphone7")      # 都可以當房主；小帳體力多，當房主就不用吃主帳、副帳的體力罐
+EVENT_LEDGER = os.path.join(BASE_DIR, "event_ledger.json")     # farm_event.py 寫在程式資料夾
+EVENT_LOG = os.path.join(BASE_DIR, "event.log")
+EVENT_STOPFILE = os.path.join(BASE_DIR, "event.stop")
+EVENT_PAUSEFILE = os.path.join(BASE_DIR, "event.pause")
+EVENT_STATUS = os.path.join(BASE_DIR, "event_status.json")     # farm_event.py 每一發更新（第幾場、輪到誰、瞄哪裡）
+EVENT_BOARD_DIR = os.path.join(BASE_DIR, ".debug_captures", "event")
+EVENT_DEVICES = ("iphone8", "iphone7", "main16pm", "ipad")
+EVENT_SMALLS = ("iphone8", "iphone7")     # 越獄小帳機：換到階級最高的小帳打；主手機／iPad 打目前登入的帳號
+EVENT_MAX = 50                            # 每關一次最多排幾場
+
+
+def event_stages() -> List[Tuple[str, str]]:
+    """[(代號, 顯示名稱)]，照 event_screens.STAGES（活動換了就改那裡）。"""
+    try:
+        if BASE_DIR not in sys.path:
+            sys.path.insert(0, BASE_DIR)
+        import event_screens
+        return [(k, v["name"]) for k, v in event_screens.STAGES.items()]
+    except Exception:
+        return []
+
+
+def event_running() -> bool:
+    out = subprocess.run(["pgrep", "-f", EVENT_PATTERN], capture_output=True, text=True)
+    return bool(out.stdout.strip())
+
+
+def event_state() -> Dict[str, Any]:
+    """活動冒險卡片：每關今天過幾場、累計幾場、最後一行日誌、哪些裝置接著。"""
+    import datetime as _dt
+    today = (_dt.datetime.now(_dt.timezone(_dt.timedelta(hours=8))) - _dt.timedelta(hours=4)).strftime("%Y-%m-%d")
+    led = _read_json(EVENT_LEDGER) if os.path.isfile(EVENT_LEDGER) else {}
+    lines = []
+    if os.path.isfile(EVENT_LOG):
+        with open(EVENT_LOG, encoding="utf-8") as f:
+            lines = [l.rstrip("\n") for l in f.readlines()[-3000:]]
+
+    def game_day(l: str) -> str:
+        m = re.match(r"\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\]", l)
+        if not m:
+            return ""
+        return (_dt.datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S") - _dt.timedelta(hours=4)).strftime("%Y-%m-%d")
+    stages = []
+    for sid, name in event_stages():
+        stages.append({"id": sid, "name": name,
+                       "today": sum(1 for l in lines if f"過關：{name}" in l and game_day(l) == today),
+                       "total": sum(v.get(sid, {}).get("clears", 0) for v in led.values() if isinstance(v, dict))})
+    running = event_running()
+    run_done = run_total = 0          # 這一次（最後一個「開始」之後）排了幾場、過了幾場
+    start = next((i for i in range(len(lines) - 1, -1, -1) if "活動冒險開始" in lines[i]), None)
+    if start is not None:
+        run_total = sum(int(x) for x in re.findall(r"×(\d+)", lines[start]))
+        run_done = sum(1 for l in lines[start:] if "過關：" in l)
+    tail = [l for l in lines[-40:] if "-> " not in l]
+    ids = usb_ids()
+    status = None
+    if running and os.path.isfile(EVENT_STATUS):
+        try:
+            status = _read_json(EVENT_STATUS)
+        except Exception:
+            status = None
+    return {"running": running, "stopping": running and os.path.exists(EVENT_STOPFILE), "stages": stages,
+            "paused": running and os.path.exists(EVENT_PAUSEFILE), "status": status,
+            "last": tail[-1] if tail else "", "max": EVENT_MAX, "run_done": run_done, "run_total": run_total,
+            "devices": {n: BOND_DEVICE_UDIDS[n] in ids for n in EVENT_DEVICES}}
+
+
+def event_args(data: Dict[str, Any]) -> Tuple[Optional[List[str]], str]:
+    """/api/event/start 的參數 → (farm_event.py 參數, 錯誤訊息)。一次一台；小帳機換到階級最高的小帳。"""
+    dev = data.get("device")
+    if dev not in EVENT_DEVICES:
+        return None, "選一台裝置"
+    known = {k for k, _ in event_stages()}
+    plan = []
+    for sid, n in (data.get("plan") or {}).items():
+        try:
+            n = int(n)
+        except (TypeError, ValueError):
+            return None, "場數要是數字"
+        if sid not in known:
+            return None, f"不認得的關卡：{sid}"
+        if unified_source(sid) == "library_sweep" and dev not in LIB_DEVICES:
+            return None, f"追憶書庫掃蕩目前只能用：{'、'.join(LIB_DEVICES)}"
+        if n < 0 or n > EVENT_MAX:
+            return None, f"每關一次最多 {EVENT_MAX} 場"
+        if n:
+            plan.append(f"{sid}:{n}")
+    if not plan:
+        return None, "至少排一場"
+    args = ["--device", dev, "--plan", ",".join(plan)]
+    if dev in EVENT_SMALLS:
+        acc = data.get("account") or "best"
+        if acc == "best":
+            # 在這裡就決定是哪個帳號（跳過正被別的腳本用的），和下拉選單顯示的一致；farm_event 自己挑會忽略帳號鎖
+            free = [a for a in battle_accounts() if not a["busy"] and a["rank"]]
+            if not free:
+                return None, "沒有空著的小帳（都在被別的腳本用）"
+            acc = free[0]["path"]
+        else:
+            accounts = _read_json(BOND_ACCOUNTS) if os.path.isfile(BOND_ACCOUNTS) else {}
+            if acc not in accounts:
+                return None, "找不到這個帳號"
+            who = accounts_busy().get(acc)
+            if who:
+                return None, f"這個帳號正在跑{who}，先等它結束"
+        args += ["--account", acc]
+    if data.get("semi") is True:
+        args.append("--semi")
+    return args, ""
+
+
+def coop_devices(args: List[str]) -> List[str]:
+    """這次連線會用到哪幾台（兩台＝只有小帳；三台＝不含主手機）。"""
+    if "--smalls-only" in args:
+        return list(EVENT_SMALLS)
+    return [d for d in BATTLE_DEVICES if not (d == "main16pm" and "--no-main" in args)]
+
+
+def coop_args(stage: str, runs: int, data: Dict[str, Any]) -> Tuple[Optional[List[str]], str]:
+    """多台連線的 /api/battle/start 參數 → (farm_coop.py 參數, 錯誤訊息)。
+    coop = {host, accounts: {iphone8, iphone7}, dry, main, two}；main 是 false 就不用主手機（三台）；
+    two 是 true 就只用兩台小帳（不碰主手機和 iPad）。"""
+    c = data["coop"] if isinstance(data.get("coop"), dict) else {}
+    sid = stage[6:] if stage.startswith("event:") else ""
+    if sid not in {k for k, _ in event_stages()} or unified_source(sid) != "event":
+        return None, "多台連線只支援活動冒險的關卡"
+    if stage_ended(stage_file(sid)):
+        return None, "這個活動已經結束"
+    if data.get("semi"):
+        return None, "多台連線不支援半自動"
+    if c.get("host") not in COOP_HOSTS:
+        return None, "選一台當房主"
+    for k in ("two", "main"):      # 打錯值不能當成沒寫：會變成三台、四台，連到 iPad 或主手機
+        if k in c and not isinstance(c[k], bool):
+            return None, f"連線的 {k} 只能是 true 或 false"
+    two = c.get("two") is True
+    if two and c["host"] not in EVENT_SMALLS:
+        return None, "兩台連線只用小帳，房主要選 iPhone 7 或 iPhone 8"
+    no_main = c.get("main") is False and not two
+    if no_main and c["host"] == "main16pm":
+        return None, "三台連線不用主手機，房主要選別台"
+    if not 1 <= runs <= EVENT_MAX:
+        return None, f"一次最多 {EVENT_MAX} 場"
+    picked = c.get("accounts") if isinstance(c.get("accounts"), dict) else {}
+    accounts = _read_json(BOND_ACCOUNTS) if os.path.isfile(BOND_ACCOUNTS) else {}
+    busy = accounts_busy()
+    paths = [picked.get(d) for d in EVENT_SMALLS]
+    for d, p in zip(EVENT_SMALLS, paths):
+        if not isinstance(p, str) or p not in accounts or "," in p or "=" in p:
+            return None, f"{DEV_LABEL[d]} 要選一個帳號"
+        if p in busy:
+            return None, f"{DEV_LABEL[d]} 選的帳號正在跑{busy[p]}，先等它結束"
+    if paths[0] == paths[1]:
+        return None, "兩台小帳不能用同一個帳號"
+    args = ["--plan", f"{sid}:{runs}", "--host", c["host"],
+            "--accounts", ",".join(f"{d}={p}" for d, p in zip(EVENT_SMALLS, paths))]
+    return args + (["--smalls-only"] if two else ["--no-main"] if no_main else []) + (["--dry"] if c.get("dry") is True else []), ""
+
+
+def semi_decision_path(dev: str) -> str:
+    return os.path.join(BASE_DIR, f"semi_decision_{dev}.json")
+
+
+def validate_semi_decision(data: Any, status: Any) -> str:
+    """通用半自動的決定（指揮艙 → farm_event.py）。status 是 event_status.json 目前的內容。回 '' 表示可以寫入。"""
+    if not isinstance(data, dict):
+        return "決定必須是 JSON 物件"
+    semi = status.get("semi") if isinstance(status, dict) else None
+    if not isinstance(semi, dict) or status.get("state") != "AWAIT":
+        return "現在不是等你選路線的時候"
+    if data.get("device") not in EVENT_DEVICES or data.get("device") != status.get("device"):
+        return "裝置和正在跑的不一樣"
+    if type(data.get("turn")) is not int or data["turn"] != semi.get("turn"):
+        return "回合已變更，請等候最新狀態後重試"
+    if data.get("action") not in ("fire", "skip"):
+        return "不支援的操作"
+    if data["action"] == "fire":
+        deg = data.get("deg")
+        if type(deg) not in (int, float) or not math.isfinite(deg) or not 0 <= deg < 360:
+            return "出手角度必須是 0 到 360 之間的數字"
+    if "ss" in data and type(data["ss"]) is not bool:
+        return "大招設定必須是布林值"
+    if "label" in data and not isinstance(data["label"], str):
+        return "路線名稱必須是文字"
+    return ""
+
+
+ASSIST_SCRIPT = os.path.join(BASE_DIR, "assist.py")
+ASSIST_PATTERN = r"[Pp]ython[0-9.]* .*assist\.py"
+ASSIST_LOG = os.path.join(DATA_DIR, "assist.log")
+
+
+def assist_running() -> bool:
+    """代打（assist.py）：用主手機，和刷關、每日任務都不能同時跑。"""
+    out = subprocess.run(["pgrep", "-f", ASSIST_PATTERN], capture_output=True, text=True)
+    return bool(out.stdout.strip())
+
+
+def training_running() -> bool:
+    """訓練冒險（farm_training.py，終端機啟動）也會用小帳手機和 iPad。"""
+    out = subprocess.run(["pgrep", "-f", TRAINING_PATTERN], capture_output=True, text=True)
+    return bool(out.stdout.strip())
+
+
+def training_state() -> Dict[str, Any]:
+    """訓練冒險卡片：小帳打完幾個（沒有 NEW）、今天過了幾關、輸了幾個、最後一行日誌。"""
+    import datetime as _dt
+    today = _dt.datetime.now(_dt.timezone(_dt.timedelta(hours=8))).strftime("%Y-%m-%d")
+    led = _read_json(TRAINING_LEDGER) if os.path.isfile(TRAINING_LEDGER) else {}
+    accounts = _read_json(BOND_ACCOUNTS) if os.path.isfile(BOND_ACCOUNTS) else {}
+    paths = [k for k in accounts if k.split("/")[0] in TRAINING_GROUPS]
+    no_new = sum(1 for k in paths if led.get(k, {}).get("status") == "no_new")
+    lost = sum(1 for k in paths if led.get(k, {}).get("status") == "lost" and led[k].get("date") == today)
+    failed = sum(1 for k in paths if led.get(k, {}).get("status") in ("failed", "fatal", "no_stamina") and led[k].get("date") == today)
+    clears, last = 0, ""
+    if os.path.isfile(TRAINING_LOG):
+        with open(TRAINING_LOG, encoding="utf-8") as f:
+            lines = [l.rstrip("\n") for l in f.readlines()[-3000:]]
+        clears = sum(1 for l in lines if l.startswith(f"[{today}") and "打完回到主選單" in l)
+        tail = [l for l in lines[-40:] if "-> " not in l]
+        last = tail[-1] if tail else ""
+    ids = usb_ids()
+    single = {n: led.get(f"device:{n}", {}).get("status") for n in ("ipad", "main16pm")}
+    rows = []       # 紀錄版：每個小帳打完了沒（no_new＝沒有 NEW 關卡了）
+    for k in sorted(paths):
+        r = led.get(k, {})
+        st = r.get("status")
+        label = re.sub(r"\s*\((?:\d+|ID未知)\)$", "", k.rsplit("/", 1)[-1]).strip()
+        rows.append({"path": k, "name": label, "id": accounts[k].get("id"), "group": k.split("/")[0],
+                     "status": "done" if st == "no_new" else "lost" if st == "lost" else
+                               "failed" if st in ("failed", "fatal", "no_stamina") else "todo",
+                     "clears": r.get("clears_total"), "time": r.get("time"), "reason": r.get("reason")})
+    return {"running": training_running(), "total": len(paths), "no_new": no_new, "lost": lost, "accounts": rows,
+            "failed": failed, "clears_today": clears, "last": last, "single": single,
+            "devices": {n: BOND_DEVICE_UDIDS[n] in ids for n in TRAINING_DEVICES}}
+
+
+def gacha_running() -> bool:
+    out = subprocess.run(["pgrep", "-f", GACHA_PATTERN], capture_output=True, text=True)
+    return bool(out.stdout.strip())
+
+
+def gacha_active(now: Any = None) -> bool:
+    import datetime as _dt
+    tw = _dt.timezone(_dt.timedelta(hours=8))
+    now = now or _dt.datetime.now(tw)
+    return now < _dt.datetime(*GACHA_END, tzinfo=tw)
+
+
+def usb_ids() -> List[str]:
+    if time.time() - _usb_cache["t"] > 10:
+        try:
+            out = subprocess.run(["idevice_id", "-l"], capture_output=True, text=True, timeout=4).stdout.split()
+        except Exception:
+            out = []
+        _usb_cache.update(t=time.time(), ids=out)
+    return _usb_cache["ids"]
+
+
+def gacha_state() -> Dict[str, Any]:
+    import datetime as _dt
+    if not gacha_active():
+        return {"active": False}
+    tw = _dt.timezone(_dt.timedelta(hours=8))
+    day = (_dt.datetime.now(tw) - _dt.timedelta(hours=4)).strftime("%Y-%m-%d")   # 遊戲 4:00 換日
+    led = (_read_json(GACHA_LEDGER) if os.path.isfile(GACHA_LEDGER) else {}).get(day, {})
+    accounts = _read_json(BOND_ACCOUNTS) if os.path.isfile(BOND_ACCOUNTS) else {}
+    vote = _read_json(GACHA_VOTE) if os.path.isfile(GACHA_VOTE) else {}
+    paths = sorted(k for k in accounts if k.split("/")[0] in GACHA_GROUPS)
+    total = len(paths)
+    cnt = {k: sum(1 for p in paths if led.get(p, {}).get("status") == k) for k in ("got", "already", "failed", "no_market", "no_entry")}
+    rows = []
+    for k in paths:
+        r = led.get(k, {})
+        st = r.get("status")
+        badge = st in ("got", "already", "no_entry")      # no_entry：已參與完、主選單沒有市場圖示（不用再簽）
+        done = badge and r.get("rewards") == "done"
+        rows.append({"path": k, "name": re.sub(r"\s*\((?:\d+|ID未知)\)$", "", k.rsplit("/", 1)[-1]).strip(),
+                     "id": accounts[k].get("id"), "group": k.split("/")[0],
+                     "status": "failed" if st in ("failed", "no_market") else "done" if done else "todo",
+                     "badge": badge, "rewards": done, "draws": r.get("draws") or 0, "gifts": r.get("gifts"),
+                     "badges": r.get("badges"), "vote": (vote.get(k) or {}).get("status"),
+                     "time": r.get("time"), "reason": r.get("reason")})
+    last = ""
+    if os.path.isfile(GACHA_LOG):
+        with open(GACHA_LOG, encoding="utf-8") as f:
+            lines = [l.rstrip("\n") for l in f.readlines()[-30:] if "-> tap" not in l and "-> drag" not in l]
+        last = lines[-1] if lines else ""
+    ids = usb_ids()
+    return {"active": True, "running": gacha_running(), "day": day, "total": total, **cnt,
+            "left": max(0, total - cnt["got"] - cnt["already"] - cnt["no_entry"]), "last": last,
+            "rewards_done": sum(1 for r in rows if r["rewards"]), "draws": sum(r["draws"] for r in rows),
+            "vote_todo": sum(1 for r in rows if r["vote"] == "not_drawn"), "accounts": rows,
+            "phones": {n: BOND_DEVICE_UDIDS[n] in ids for n in BOND_SMALLS}}
+
+
+def bond_pool(accounts: Dict[str, Any], groups: List[str], extra: List[str], skip: set) -> List[Dict[str, Any]]:
+    """刷羈絆帳號點選（2026-11-24）：A、B 系列全部列出。有資格＝在要刷的群組（A 系列）或 extra_accounts
+    （hero_check 確認能進英雄神殿的 B 系列，會自動加進來）；有資格又沒被點掉（bond_skip）才刷。"""
+    hero = _read_json(HERO_RESULT) if os.path.isfile(HERO_RESULT) else {}
+    rows = []
+    for k in sorted(p for p in accounts if p.split("/")[0] in ORB_GROUPS):
+        ok = k.split("/")[0] in groups or k in extra
+        why = ""
+        if not ok:
+            h = hero.get(k) or {}
+            why = (f"還不能進英雄神殿（突破冒險 {h['progress']}，或階級 40）" if h.get("guess") == "locked" and h.get("progress")
+                   else "還不能進英雄神殿" if h.get("guess") == "locked" else "英雄神殿檢查失敗" if h.get("status") == "failed"
+                   else "還沒檢查英雄神殿資格")
+        rows.append({"path": k, "name": re.sub(r"\s*\((?:\d+|ID未知)\)$", "", k.rsplit("/", 1)[-1]).strip(),
+                     "eligible": ok, "picked": ok and k not in skip, "why": why})
+    return rows
+
+
+def bond_groups() -> Dict[str, int]:
+    """accounts.json 裡有哪些帳號群組（最上層資料夾）、各有幾個帳號。"""
+    accounts = _read_json(BOND_ACCOUNTS) if os.path.isfile(BOND_ACCOUNTS) else {}
+    out: Dict[str, int] = {}
+    for path in sorted(accounts):
+        if "/" in path and path[:1].isdigit() and "作廢" not in path.split("/")[0]:      # 只列編號的群組（「已作廢」這類不列）
+            out[path.split("/")[0]] = out.get(path.split("/")[0], 0) + 1
+    return out
+
+
+# ---------- 2026-11-22 升級：結束原因、通知（需要注意）、電量、英雄神殿 ----------
+HERO_SCRIPT = os.path.join(BASE_DIR, "hero_check.py")
+HERO_RESULT = os.path.join(BASE_DIR, "hero_check.json")
+HERO_LOG = os.path.join(BASE_DIR, "hero_check.log")
+HERO_STOPFILE = os.path.join(BASE_DIR, "hero_check.stop")
+HERO_PATTERN = r"[Pp]ython[0-9.]* .*hero_check\.py"
+HERO_GROUP = "2 羈絆養成"
+FAIL_TAGS = ("stop", "stuck", "timeout", "same_tap", "unknown", "lost", "danger", "wrong_account", "error", "home", "fatal")
+_batt_cache: Dict[str, Any] = {}
+
+
+def _pgrep(pat: str) -> bool:
+    return subprocess.run(["pgrep", "-f", pat], capture_output=True).returncode == 0
+
+
+def hero_running() -> bool:
+    return _pgrep(HERO_PATTERN)
+
+
+def _tail(path: str, n: int = 4000) -> List[str]:
+    if not os.path.isfile(path):
+        return []
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return [l.rstrip("\n") for l in f.readlines()[-n:]]
+
+
+def run_summary(path: str, running: bool) -> Optional[Dict[str, Any]]:
+    """上一次跑完的結果：幾點結束、為什麼結束、成功幾個、失敗幾個（從紀錄檔最後一段「開始…結束」整理）。"""
+    if running:
+        return None
+    lines = _tail(path)
+    end = next((i for i in range(len(lines) - 1, -1, -1) if "=====" in lines[i] and "結束" in lines[i]), None)
+    if end is None:
+        return None
+    start = next((i for i in range(end, -1, -1) if "=====" in lines[i] and "開始" in lines[i]), 0)
+    seg = lines[start:end + 1]
+    body = lambda l: re.sub(r"^\[[^\]]*\]\s*(\[[\w]+\]\s*)?", "", l)
+    ok = sum(1 for l in seg if re.search(r"\] 完成 |完成：打了|\] \[\w+\] 完成：", l))
+    fail = sum(1 for l in seg if re.search(r"\] (房主|主帳)?失敗：", l) and "已停止" not in l)
+    lost = sum(1 for l in seg if re.search(r"打輸了[：，]", l))
+    reason = ""
+    for pat, text in ((r"危險畫面", "看到危險畫面（寶珠／購買／接關）停下"), (r"未預期的錯誤", "程式出錯停下"),
+                      (r"連續 3 個帳號(出錯|失敗)，全部停止", "連續 3 個帳號出錯，全部停止"),
+                      (r"收到停止", "手動停止"), (r"沒有剩下要刷的帳號", None), (r"小帳的帳號都刷完了", "名單刷完了")):
+        hit = [l for l in seg if re.search(pat, l)]
+        if hit:
+            reason = text or body(hit[-1])
+            break
+    m = re.search(r"結束：(.+?)\s*=+$", seg[-1])
+    if m:                       # 結束那行自己有統計（簽到領獎）：用它，不再另外數
+        reason = (reason + "；" if reason and reason != "名單刷完了" else "") + m.group(1)
+        ok = fail = lost = None
+    elif not reason:
+        reason = "跑完了"
+    stopped_dev = [body(l) for l in seg if "這台先停" in l]
+    if stopped_dev:
+        reason += "；" + "、".join(re.sub(r"^\[|\].*", "", l) for l in [x for x in seg if "這台先停" in x]) + " 連續出錯先停"
+    t = re.match(r"^\[(\d{4})-(\d\d-\d\d \d\d:\d\d)", seg[-1])
+    review = [l.split("檢討：", 1)[1] for l in seg if "] 檢討：" in l]          # battle_review.log_batch
+    return {"end": t.group(2) if t else "", "reason": reason, "ok": ok, "fail": fail, "lost": lost, "review": review}
+
+
+def _capture_near(dev: str, when: str) -> Optional[str]:
+    """失敗那一刻存的截圖（.debug_captures/bond/<裝置>/MMDD-HHMMSS_<標籤>.png），前後 20 秒內最近的一張。"""
+    import datetime as _dt
+    d = os.path.join(BOND_SHOT_DIR, dev)
+    try:
+        t = _dt.datetime.strptime(when, "%Y-%m-%d %H:%M:%S")
+        names = os.listdir(d)
+    except (OSError, ValueError):
+        return None
+    best = None
+    for n in names:
+        m = re.match(r"(\d{4})-(\d{6})_(\w+)\.png$", n)
+        if not m or m.group(3) not in FAIL_TAGS:
+            continue
+        try:
+            ft = _dt.datetime.strptime(f"{t.year}{m.group(1)}{m.group(2)}", "%Y%m%d%H%M%S")
+        except ValueError:
+            continue
+        gap = abs((ft - t).total_seconds())
+        if gap <= 20 and (best is None or gap < best[0]):
+            best = (gap, n)
+    return best[1] if best else None
+
+
+def attention() -> List[Dict[str, Any]]:
+    """需要你看一下的事：24 小時內同一個帳號失敗 2 次以上（附失敗截圖）、小帳手機電量低又沒在充電。"""
+    import datetime as _dt
+    since = (_dt.datetime.now(_dt.timezone(_dt.timedelta(hours=8))) - _dt.timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S")
+    fails: Dict[tuple, Dict[str, Any]] = {}
+    for what, path in (("刷羈絆", BOND_LOG), ("訓練冒險", TRAINING_LOG), ("簽到領獎", GACHA_LOG)):
+        cur: Dict[str, str] = {}
+        for l in _tail(path, 6000):
+            m = re.match(r"^\[([\d\- :]{19})\] \[(\w+)\] (.*)$", l)
+            if not m or m.group(1) < since:
+                continue
+            t, dev, msg = m.groups()
+            a = re.match(r"(?:重試失敗過的帳號：|=====\s*帳號 )(.+?\))", msg)
+            if a:
+                cur[dev] = a.group(1)
+                continue
+            f = re.match(r"(?:房主|主帳)?失敗：(.*)", msg)
+            if f and dev in cur and "已停止" not in f.group(1) and "收到停止" not in msg:
+                k = (what, cur[dev])
+                e = fails.setdefault(k, {"n": 0})
+                e.update(n=e["n"] + 1, t=t, dev=dev, reason=re.sub(r"（(關遊戲|不存回).*?）$", "", f.group(1)))
+    out = []
+    for (what, path), e in fails.items():
+        if e["n"] < 2:
+            continue
+        name = re.sub(r"\s*\((?:\d+|ID未知)\)$", "", path.rsplit("/", 1)[-1]).strip()
+        out.append({"kind": "fail", "what": what, "name": name, "n": e["n"], "time": e["t"][5:16], "reason": e["reason"],
+                    "dev": e["dev"], "shot": _capture_near(e["dev"], e["t"])})
+    out.sort(key=lambda x: x["time"], reverse=True)
+    for name, label in BOND_DEVICE_NAMES.items():
+        b = device_battery(name)
+        if b and b["level"] is not None and b["level"] < 25 and not b["charging"]:
+            out.insert(0, {"kind": "battery", "name": label, "level": b["level"]})
+    return out[:8]
+
+
+def device_battery(dev: str) -> Optional[Dict[str, Any]]:
+    """USB 接著的裝置電量（ideviceinfo，60 秒快取）。iPhone 7 低電量會跳 iOS 警告蓋住遊戲（11/21 19:40）。"""
+    udid = BOND_DEVICE_UDIDS.get(dev)
+    if not udid or udid not in usb_ids():
+        return None
+    c = _batt_cache.get(dev)
+    if c and time.time() - c["t"] < 60:
+        return c["v"]
+    v = None
+    try:
+        out = subprocess.run(["ideviceinfo", "-u", udid, "-q", "com.apple.mobile.battery"],
+                             capture_output=True, text=True, timeout=4).stdout
+        kv = dict(l.split(": ", 1) for l in out.splitlines() if ": " in l)
+        if "BatteryCurrentCapacity" in kv:
+            v = {"level": int(kv["BatteryCurrentCapacity"]), "charging": kv.get("BatteryIsCharging") == "true",
+                 "plugged": kv.get("ExternalConnected") == "true"}
+    except Exception:
+        v = None
+    _batt_cache[dev] = {"t": time.time(), "v": v}
+    return v
+
+
+def hero_state() -> Dict[str, Any]:
+    """B 系列：能不能進英雄神殿（hero_check.json）、在不在刷羈絆名單（bond_config extra_accounts）、訓練打了幾關。"""
+    res = _read_json(HERO_RESULT) if os.path.isfile(HERO_RESULT) else {}
+    cfg = _read_json(BOND_CONFIG) if os.path.isfile(BOND_CONFIG) else {}
+    extra = set(cfg.get("extra_accounts") or [])
+    accounts = _read_json(BOND_ACCOUNTS) if os.path.isfile(BOND_ACCOUNTS) else {}
+    tled = _read_json(TRAINING_LEDGER) if os.path.isfile(TRAINING_LEDGER) else {}
+    rows = []
+    for k in sorted(p for p in accounts if p.split("/")[0] == HERO_GROUP):
+        r = res.get(k) or {}
+        prog = r.get("progress")
+        st = ("done" if k in extra else "open" if r.get("guess") == "open" else
+              "failed" if r.get("status") == "failed" else "locked" if r.get("guess") == "locked" else "todo")
+        rows.append({"path": k, "name": re.sub(r"\s*\((?:\d+|ID未知)\)$", "", k.rsplit("/", 1)[-1]).strip(),
+                     "id": accounts[k].get("id"), "status": st, "rank": r.get("rank"), "progress": prog,
+                     "checked": (r.get("time") or "")[5:16], "reason": r.get("reason"),
+                     "clears": (tled.get(k) or {}).get("clears_total")})
+    run = hero_running()
+    return {"running": run, "stopping": run and os.path.exists(HERO_STOPFILE), "accounts": rows, "in_bond": sum(1 for x in rows if x["status"] == "done"),
+            "last": run_summary(HERO_LOG, hero_running())}
+
+
+ORB_GROUPS = ("1 羈絆主力", "2 羈絆養成")
+
+
+def orbs_state() -> Dict[str, Any]:
+    """小帳寶珠（orb_ledger.py 寫的 orbs.json；每日腳本換進帳號時順便讀）。
+    還沒有帳本紀錄的帳號，用 msctl 帳號盤點（accounts.json 的 orbs）當起點。"""
+    import orb_ledger
+    led = orb_ledger.load(os.environ.get("MS_ORB_LEDGER") or "")
+    accounts = _read_json(BOND_ACCOUNTS) if os.path.isfile(BOND_ACCOUNTS) else {}
+    rows, total, d_day = [], 0, 0
+    for k in sorted(p for p in accounts if p.split("/")[0] in ORB_GROUPS):
+        hist = list(led.get(k) or [])
+        a = accounts[k]
+        if a.get("orbs") is not None and a.get("time") and (not hist or hist[0]["t"] > a["time"]):
+            hist.insert(0, {"t": a["time"] + (":00" if len(a["time"]) == 16 else ""), "n": int(a["orbs"]), "src": "帳號盤點", "kind": "baseline"})
+        sm = orb_ledger.summary(hist)
+        if sm.get("n") is not None:
+            total += sm["n"]
+            d_day += sm.get("d_day") or 0
+        rows.append({"path": k, "tier": "A" if k.startswith("1 ") else "B",
+                     "name": re.sub(r"\s*\((?:\d+|ID未知)\)$", "", k.rsplit("/", 1)[-1]).strip(),
+                     "id": a.get("id"), "n": sm.get("n"), "seen": (sm.get("seen") or "")[5:16],
+                     "seen_src": hist[-1]["src"] if hist else "", "d_day": sm.get("d_day"), "d_week": sm.get("d_week"),
+                     "drops": [dict(x, t=x["t"][5:16]) for x in sm.get("drops") or []]})
+    return {"accounts": rows, "total": total, "d_day": d_day}
+
+
+def smalls_state(orbs: Dict[str, Any], hero: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """每日分頁最下方「全部小帳」：等級、寶珠、隊伍小圖（三顆任務燈由網頁用各任務的帳號清單算）。"""
+    accounts = _read_json(BOND_ACCOUNTS) if os.path.isfile(BOND_ACCOUNTS) else {}
+    ob = {r["path"]: r for r in orbs.get("accounts") or []}
+    hr = {r["path"]: r for r in hero.get("accounts") or []}
+    try:
+        import team_snap
+        teams = team_snap.load()
+    except Exception:
+        teams = {}
+    try:
+        import orb_ledger
+        ranks = orb_ledger.load(orb_ledger.RANKS)
+    except Exception:
+        ranks = {}
+    badges = _badges_last()
+    rows = []
+    for k in sorted(p for p in accounts if p.split("/")[0] in ORB_GROUPS):
+        a, o, t = accounts[k], ob.get(k) or {}, teams.get(k) or {}
+        # 階級：每日腳本順便讀的（ranks.json）＞英雄神殿檢查＞11/04 帳號盤點；都標來源與時間
+        rk, h = ranks.get(k) or {}, hr.get(k) or {}
+        if rk.get("rank") is not None:
+            rank, rank_t, rank_src = rk["rank"], (rk.get("t") or "")[5:16], rk.get("src") or ""
+        elif h.get("rank") is not None:
+            rank, rank_t, rank_src = h["rank"], h.get("checked") or "", "英雄神殿檢查"
+        else:
+            rank, rank_t, rank_src = a.get("rank"), (a.get("time") or "")[5:16], "帳號盤點"
+        rows.append({"path": k, "tier": "A" if k.startswith("1 ") else "B", "group": k.split("/")[0],
+                     "name": re.sub(r"\s*\((?:\d+|ID未知)\)$", "", k.rsplit("/", 1)[-1]).strip(),
+                     "id": a.get("id"), "login": a.get("login_name"), "rank": rank, "rank_t": rank_t, "rank_src": rank_src,
+                     "orbs": o.get("n"), "orbs_seen": o.get("seen"), "orbs_src": o.get("seen_src"), "orbs_d": o.get("d_day"),
+                     "team_t": (t.get("t") or "")[5:16], "team_src": t.get("src"),
+                     "badges": (badges.get(k) or {}).get("n"), "badges_t": (badges.get(k) or {}).get("t")})
+    return rows
+
+
+def _badges_last() -> Dict[str, Dict[str, Any]]:
+    """臨時（2026-11-24）：每個帳號最後一次讀到的任選徽章數（gacha_signin_ledger.json，按日期由舊到新覆蓋）。"""
+    try:
+        led = _read_json(GACHA_LEDGER)
+    except Exception:
+        return {}
+    out: Dict[str, Dict[str, Any]] = {}
+    for day in sorted(led or {}):
+        for path, r in (led[day] or {}).items():
+            if isinstance(r, dict) and r.get("badges") is not None:
+                out[path] = {"n": int(r["badges"]), "t": day[5:] + " " + (r.get("time") or "")[:5]}
+    return out
+
+
+# ---------- 統計（2026-11-29）：每日分頁「統計」散布圖的縱軸資料，GET /api/stats ----------
+# 使用者只要散布圖（橫軸階級、縱軸寶珠或近 7 天增加）。寶珠數在 smalls 裡，這裡只算每帳號的近 7 天增加。
+# 結果依帳本修改時間快取。
+GAIN_DAYS = 7
+_stats_cache: Dict[str, Any] = {"key": None, "v": None}
+
+
+def _game_day(t: str) -> str:
+    """'YYYY-MM-DD HH:MM[:SS]' → 遊戲日（4:00 換日）。"""
+    import datetime as _dt
+    d = _dt.datetime.strptime(t[:16], "%Y-%m-%d %H:%M") - _dt.timedelta(hours=4)
+    return d.strftime("%Y-%m-%d")
+
+
+def stats_gain(led: Dict[str, List[Dict[str, Any]]], paths: List[str], today: str, days: int = GAIN_DAYS) -> Dict[str, Optional[int]]:
+    """每帳號最近 days 個遊戲日（含今天）寶珠增加的合計：相鄰兩筆差值 > 0 才加（花掉的不扣）。
+    區間第一筆和區間前最後一筆比；區間內沒有任何紀錄就是 None（散布圖不畫）。"""
+    import datetime as _dt
+    start = (_dt.date.fromisoformat(today) - _dt.timedelta(days=days - 1)).isoformat()
+    out: Dict[str, Optional[int]] = {}
+    for p in paths:
+        rows = sorted((r for r in (led.get(p) or []) if r.get("n") is not None and r.get("t")), key=lambda r: r["t"])
+        prev, gain, seen = None, 0, False
+        for r in rows:
+            gd = _game_day(r["t"])
+            if gd > today:
+                break
+            if gd >= start:
+                seen = True
+                if prev is not None and r["n"] > prev:
+                    gain += r["n"] - prev
+            prev = r["n"]
+        out[p] = gain if seen else None
+    return out
+
+
+def stats_state() -> Dict[str, Any]:
+    import datetime as _dt
+    import orb_ledger
+    orb_path = os.environ.get("MS_ORB_LEDGER") or orb_ledger.LEDGER
+    files = (orb_path, BOND_ACCOUNTS)
+    now = _dt.datetime.now(_dt.timezone(_dt.timedelta(hours=8)))
+    today = _game_day(now.strftime("%Y-%m-%d %H:%M"))
+    key = (today,) + tuple(os.path.getmtime(f) if os.path.isfile(f) else 0 for f in files)
+    if _stats_cache["key"] == key:
+        return _stats_cache["v"]
+    accounts = (_read_json(BOND_ACCOUNTS) if os.path.isfile(BOND_ACCOUNTS) else {}) or {}
+    paths = sorted(p for p in accounts if p.split("/")[0] in ORB_GROUPS)
+    v = {"today": today, "days": GAIN_DAYS, "gain": stats_gain(orb_ledger.load(orb_path), paths, today)}
+    _stats_cache.update(key=key, v=v)
+    return v
+
+
+# ---------- 裝置鎖（2026-11-23）：不同任務可以同時跑在不同裝置上 ----------
+DEV_LABEL = {"iphone8": "iPhone 8", "iphone7": "iPhone 7", "ipad": "iPad", "main16pm": "主手機"}
+
+
+def device_users() -> Dict[str, str]:
+    """{裝置: 正在用它的任務}。讀腳本拿的裝置鎖（msctl/devlock.py）；刷關／代打也算佔用主手機。"""
+    out: Dict[str, str] = {}
+    try:
+        msctl_dir = os.path.join(os.path.dirname(os.path.dirname(BASE_DIR)), "msctl")
+        if msctl_dir not in sys.path:
+            sys.path.insert(0, msctl_dir)
+        import devlock
+        out = {n: (o.get("task") or "別的腳本") for n, o in devlock.devices_in_use().items()}
+    except Exception:
+        pass
+    if "main16pm" not in out:
+        if farm_running():
+            out["main16pm"] = "刷關"
+        elif assist_running():
+            out["main16pm"] = "代打"
+    # 舊版程式（11-23 以前啟動、不拿鎖）還在跑：照它的參數把會用到的裝置都算佔用
+    for pat, task, flag, default in ((BOND_PATTERN, "刷羈絆", "", ("ipad", "main16pm", "iphone8", "iphone7")),
+                                     (TRAINING_PATTERN, "訓練冒險", "--devices", ("ipad", "iphone8")),
+                                     (GACHA_PATTERN, "簽到領獎", "--phones", BOND_SMALLS),
+                                     (HERO_PATTERN, "英雄神殿檢查", "--phones", BOND_SMALLS)):
+        if task in out.values():
+            continue
+        for args in _running_args(pat):
+            devs = list(default)
+            if flag and flag in args and args.index(flag) + 1 < len(args):
+                devs = args[args.index(flag) + 1].split(",")
+            for d in devs:
+                out.setdefault(d, task)
+    return out
+
+
+def _running_args(pattern: str) -> List[List[str]]:
+    """符合 pattern 的 Python 程式的參數（每個程式一份）。"""
+    try:
+        pids = subprocess.run(["pgrep", "-f", pattern], capture_output=True, text=True).stdout.split()
+        out = []
+        for pid in pids:
+            line = subprocess.run(["ps", "-o", "args=", "-p", pid], capture_output=True, text=True).stdout.strip()
+            if line:
+                out.append(line.split())
+        return out
+    except Exception:
+        return []
+
+
+def accounts_busy() -> Dict[str, str]:
+    """{帳號路徑: 正在用它的任務}（腳本拿的帳號鎖）。全部小帳那一區用來標「正在跑」。"""
+    try:
+        import devlock
+        return {o["account"]: o.get("task") or "" for o in devlock.accounts_in_use() if o.get("account")}
+    except Exception:
+        return {}
+
+
+def busy_msg(devs: List[str], users: Optional[Dict[str, str]] = None) -> Optional[str]:
+    """要用的裝置有被別的任務佔用就回傳說明，都空著回 None。"""
+    users = device_users() if users is None else users
+    hit = [f"{DEV_LABEL.get(d, d)} 正在跑{users[d]}" for d in devs if d in users]
+    return ("、".join(hit) + "，先換別台或等它結束") if hit else None
+
+
+def any_task_running() -> List[str]:
+    names = []
+    for ok, n in ((farm_running, "刷關"), (bond_running, "刷羈絆"), (training_running, "訓練冒險"),
+                  (gacha_running, "簽到領獎"), (hero_running, "英雄神殿檢查"), (assist_running, "代打"),
+                  (event_running, "活動冒險")):
+        if ok():
+            names.append(n)
+    return names
+
+
+def bond_set(**kw: Any) -> Dict[str, Any]:
+    cfg = _read_json(BOND_CONFIG) if os.path.isfile(BOND_CONFIG) else {}
+    cfg.update(kw)
+    _write_json(BOND_CONFIG, cfg)
+    return cfg
+
+
+def board_path() -> Optional[str]:
+    """最新的決策畫面：各腳本存的位置不同，取最新的一張。"""
+    cands = [p for p in [LATEST_IMG_PATH, TEAM_CHECK_IMG_PATH, *ALT_BOARD_PATHS] if os.path.isfile(p)]
+    if cands:
+        return max(cands, key=os.path.getmtime)
+    return FALLBACK_IMG_PATH if os.path.isfile(FALLBACK_IMG_PATH) else None
+
+
+def get_storage_stats() -> Dict[str, Any]:
+    total_bytes = 0
+    file_count = 0
+    if os.path.isdir(CAPTURES_DIR):
+        for root, _, files in os.walk(CAPTURES_DIR):
+            for f in files:
+                if f.endswith((".png", ".jpg", ".tmp")):
+                    try:
+                        total_bytes += os.path.getsize(os.path.join(root, f))
+                        file_count += 1
+                    except OSError:
+                        pass
+    bp = board_path()
+    return {
+        "file_count": file_count,
+        "total_mb": round(total_bytes / (1024 * 1024), 2),
+        "board_mtime": os.path.getmtime(bp) if bp and bp != FALLBACK_IMG_PATH else 0.0,
+        "farm_running": farm_running(),
+        "farm_exit": farm_exit_code(),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 隊伍頭像：從戰鬥畫面最下方的四張角色圖裁切（不靠 OCR，也不用腳本配合）。
+# 座標在 552×1200 畫面上量過，用 4 張不同關卡的戰鬥截圖驗證；往內縮一點避開左上的回合數字徽章。
+# ---------------------------------------------------------------------------
+DECK_BOXES = {1: (0.060, 0.742, 0.200, 0.818), 2: (0.250, 0.742, 0.392, 0.818),
+              3: (0.440, 0.742, 0.578, 0.818), 4: (0.628, 0.742, 0.768, 0.818)}
+AV_STATE: Dict[str, Any] = {"key": None, "lock": threading.Lock()}
+
+
+def looks_like_battle(im: Any) -> bool:
+    """戰鬥畫面最下方有一條金橘色的隊伍列（BATTLE n、道具數）；不是的畫面不能裁頭像。"""
+    w, h = im.size
+    gold = total = 0
+    for gy in range(int(0.835 * h), int(0.885 * h), 4):
+        for gx in range(int(0.04 * w), int(0.96 * w), 6):
+            r, g, b = im.getpixel((gx, gy))[:3]
+            total += 1
+            if r > 190 and 110 < g < 215 and b < 90:
+                gold += 1
+    return total > 0 and gold / total > 0.20
+
+
+def crop_team_avatars(im: Any) -> bool:
+    im = im.convert("RGB")
+    if not looks_like_battle(im):
+        return False
+    w, h = im.size
+    os.makedirs(AVATARS_DIR, exist_ok=True)
+    for slot, (x1, y1, x2, y2) in DECK_BOXES.items():
+        crop = im.crop((int(x1 * w), int(y1 * h), int(x2 * w), int(y2 * h)))
+        tmp = os.path.join(AVATARS_DIR, f"slot_{slot}.tmp.png")
+        crop.save(tmp, format="PNG")
+        os.replace(tmp, os.path.join(AVATARS_DIR, f"slot_{slot}.png"))
+    return True
+
+
+def normalize_telemetry(tel: Dict[str, Any]) -> None:
+    """各腳本的遙測寫法不同（有的沒有 timestamp、戰鬥狀態叫 REIZETSU_COMBAT / EX_COMBAT、stage 欄位有時是 "EX"）。
+    在這裡統一，介面與頭像更新只看這幾個欄位：status、for_stage、age_s。"""
+    raw = str(tel.get("status") or "")
+    tel["status_raw"] = raw
+    if raw.endswith("_COMBAT"):
+        tel["status"] = "COMBAT"
+    try:
+        mtime = os.path.getmtime(TELEMETRY_PATH)
+    except OSError:
+        mtime = 0.0
+    tel["age_s"] = round(time.time() - mtime, 1) if mtime else None
+    if not tel.get("timestamp") and mtime:
+        tel["timestamp"] = mtime
+    known = {f[:-5] for f in os.listdir(STAGES_DIR)} if os.path.isdir(STAGES_DIR) else set()
+    tel["for_stage"] = tel.get("stage") if tel.get("stage") in known else tel.get("cfg_stage")
+
+
+def maybe_refresh_avatars(tel: Dict[str, Any], running: bool) -> None:
+    """刷關中、戰鬥開始後，每一場裁一次（第 4 隊員常是幫手，每場會換）。"""
+    if not running or tel.get("status") != "COMBAT":
+        return
+    sess = tel.get("session") if isinstance(tel.get("session"), dict) else {}
+    key = (tel.get("for_stage"), tel.get("run_idx") or sess.get("runs_done") or 0)
+    if AV_STATE["key"] == key:
+        return
+    bp = board_path()
+    if not bp or time.time() - os.path.getmtime(bp) > 90:
+        return
+    if not AV_STATE["lock"].acquire(blocking=False):
+        return
+    try:
+        from PIL import Image
+        with Image.open(bp) as im:
+            if crop_team_avatars(im):
+                AV_STATE["key"] = key
+    except Exception:
+        pass
+    finally:
+        AV_STATE["lock"].release()
+
+
+def avatars_version() -> float:
+    best = 0.0
+    for s in range(1, 5):
+        p = os.path.join(AVATARS_DIR, f"slot_{s}.png")
+        if os.path.isfile(p):
+            best = max(best, os.path.getmtime(p))
+    return best
+
+
+# ---------------------------------------------------------------------------
+# 統計記憶：腳本沒在跑時，仍顯示「上次」的成績與運氣，不會一下有一下沒有。
+# ---------------------------------------------------------------------------
+_MEM_LOCK = threading.Lock()
+
+
+def remember_stats(tel: Dict[str, Any]) -> Dict[str, Any]:
+    stage = tel.get("for_stage") or tel.get("stage") or tel.get("cfg_stage")
+    sess = tel.get("session")
+    with _MEM_LOCK:
+        try:
+            mem = _read_json(STATS_MEMORY_PATH) if os.path.isfile(STATS_MEMORY_PATH) else {}
+        except Exception:
+            mem = {}
+        if stage and isinstance(sess, dict) and (sess.get("runs_done") or sess.get("luck") is not None):
+            entry = mem.get(stage, {})
+            ts = tel.get("timestamp") or time.time()
+            changed = False
+            if sess.get("runs_done") and entry.get("session") != sess:
+                entry["session"] = sess
+                entry["session_t"] = ts
+                changed = True
+            if sess.get("luck") is not None and entry.get("luck") != sess.get("luck"):
+                entry["luck"] = sess["luck"]
+                entry["luck_t"] = ts
+                changed = True
+            if changed:
+                mem[stage] = entry
+                try:
+                    _write_json(STATS_MEMORY_PATH, mem)
+                except OSError:
+                    pass
+        return mem.get(stage, {}) if stage else {}
+
+
+# ---------------------------------------------------------------------------
+# 即時畫面（iPhone 鏡像 App）與畫面分析
+# ---------------------------------------------------------------------------
+def fetch_feed(path: str, timeout: float = 1.2) -> Optional[tuple]:
+    try:
+        with urllib.request.urlopen(FEED_URL + path, timeout=timeout) as r:
+            return r.read(), dict(r.headers)
+    except (urllib.error.URLError, OSError, ValueError):
+        return None
+
+
+def live_status() -> Dict[str, Any]:
+    got = fetch_feed("/status", timeout=0.8)
+    if not got:
+        return {"available": False, "reason": "沒有偵測到「iPhone 鏡像」App（或它還沒更新成可提供即時畫面的版本）"}
+    try:
+        st = json.loads(got[0].decode("utf-8"))
+    except Exception:
+        return {"available": False, "reason": "鏡像 App 回應格式不對"}
+    st["available"] = bool(st.get("ok"))
+    if not st["available"]:
+        st["reason"] = st.get("reason") or "鏡像 App 目前沒有手機畫面"
+    return st
+
+
+def physics_constants() -> Dict[str, Any]:
+    try:
+        from ms_pilot.core import physics as P
+        return {"screen": list(P.SCREEN_PX), "bounds": list(P.BOARD_BOUNDS), "ball_r": P.BALL_R_PX}
+    except Exception:
+        return {"screen": [552, 1200], "bounds": [0.03, 0.97, 0.17, 0.69], "ball_r": 28.0}
+
+
+def analyze_image(im: Any) -> Dict[str, Any]:
+    """黑洞、黃色方塊：用腳本同一套視覺函式。"""
+    out: Dict[str, Any] = {"holes": [], "blocks": [], "error": None}
+    try:
+        from ms_pilot.core.vision import detect_black_holes, detect_energy_blocks
+        im = im.convert("RGB")
+        if im.size != (552, 1200):
+            im = im.resize((552, 1200))
+        out["holes"] = [list(h) for h in detect_black_holes(im)]
+        out["blocks"] = [list(b) for b in detect_energy_blocks(im)]
+    except Exception as e:
+        out["error"] = str(e)
+    return out
+
+
+# 測試新介面時可用 MS_CONSOLE_HTML=console_v3.html 指到另一份頁面，不動正式的 console.html
+HTML_PATH = os.path.join(BASE_DIR, os.environ.get("MS_CONSOLE_HTML") or "console.html")
+
+
+def load_page() -> bytes:
+    """Read console.html on every request so UI edits show up without restarting the server."""
+    with open(HTML_PATH, "rb") as f:
+        return f.read()
+
+
+class ConsoleHandler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        return
+
+    def _send(self, code: int, body: bytes, ctype: str, extra: Optional[Dict[str, str]] = None) -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass        # 瀏覽器在回應送完前就關了連線（換頁、重新整理），不是錯誤
+
+    def _json(self, obj: Any) -> None:
+        self._send(200, json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+
+    def _file(self, path: Optional[str]) -> None:
+        if path and os.path.isfile(path):
+            with open(path, "rb") as f:
+                self._send(200, f.read(), "image/png")
+        else:
+            self._send(404, b"", "text/plain")
+
+    def _bond_live(self, dev: str) -> None:
+        """鏡像 App 的 USB 即時畫面（手機硬體編碼，不走 iphone-use 截圖）。拿不到回 503，網頁改用腳本截圖。"""
+        name = device_name_for(dev) if dev in BOND_DEVICE_NAMES else None
+        got = fetch_feed("/frame.jpg?" + urlencode({"dev": name, "w": 1400 if dev == "ipad" else 360}), timeout=1.5) if name else None
+        if not got:
+            return self._send(503, b"", "text/plain")
+        data = got[0]
+        try:
+            from PIL import Image
+            with Image.open(io.BytesIO(data)) as im:
+                W, H = im.size
+                if dev == "ipad" and W > H:   # 橫放的 iPad：只留中間的遊戲直條
+                    im = im.convert("RGB").crop((int(W * 0.3025), int(H * 0.0334), int(W * 0.6975), H))
+                    im.thumbnail((360, 720))
+                    buf = io.BytesIO(); im.save(buf, "JPEG", quality=78); data = buf.getvalue()
+        except Exception:
+            return self._send(503, b"", "text/plain")
+        self._send(200, data, "image/jpeg")
+
+    def _bond_shot(self, dev: str) -> None:
+        """刷羈絆裝置的最新截圖，縮成縮圖；iPad 只留中間的遊戲直條。寫入中讀到半張圖就回 404，網頁保留上一張。"""
+        path = os.path.join(BOND_SHOT_DIR, dev, "now.png") if dev in BOND_DEVICE_NAMES else None
+        if not path or not os.path.isfile(path):
+            return self._send(404, b"", "text/plain")
+        try:
+            from PIL import Image
+            with Image.open(path) as im:
+                im = im.convert("RGB")
+                if dev == "ipad":
+                    W, H = im.size
+                    im = im.crop((int(W * 0.3025), int(H * 0.0334), int(W * 0.6975), H))
+                im.thumbnail((360, 720))
+                buf = io.BytesIO()
+                im.save(buf, "JPEG", quality=78)
+            self._send(200, buf.getvalue(), "image/jpeg", {"X-Shot-Age-S": str(int(time.time() - os.path.getmtime(path)))})
+        except Exception:
+            self._send(404, b"", "text/plain")
+
+    def do_GET(self):
+        u = urlparse(self.path)
+        p = u.path
+        if p == "/":
+            self._send(200, load_page(), "text/html; charset=utf-8")
+        elif p == "/api/assist/state":
+            try:
+                self._json(assist_state())
+            except (OSError, ValueError):
+                self._json({"status": "ERROR", "error": "無法讀取協助狀態，請稍後重試"})
+        elif p == "/api/assist/running":
+            self._json({"running": assist_running()})
+        elif p == "/api/assist/frame.png":
+            try:
+                self._file(assist_frame_path())
+            except (OSError, ValueError):
+                self._send(404, b"", "text/plain")
+        elif p == "/api/config":
+            cfg = {}
+            if os.path.isfile(CONFIG_PATH):
+                with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+                    cfg = json.load(f)
+            self._json(cfg)
+        elif p == "/api/stages":
+            self._json(list_stages())
+        elif p == "/api/telemetry":
+            tel: Dict[str, Any] = {}
+            if os.path.isfile(TELEMETRY_PATH):
+                try:
+                    with open(TELEMETRY_PATH, "r", encoding="utf-8") as f:
+                        tel = json.load(f)
+                except Exception:
+                    tel = {}
+            tel["recent_logs"] = (tel.get("recent_logs") or [])[-30:]
+            tel["storage"] = get_storage_stats()
+            try:
+                tel["mode"] = _read_json(CONTROL_PATH).get("mode", "auto")
+            except Exception:
+                tel["mode"] = "auto"
+            try:
+                tel["cfg_stage"] = _read_json(CONFIG_PATH).get("stage")
+            except Exception:
+                pass
+            normalize_telemetry(tel)
+            maybe_refresh_avatars(tel, tel["storage"]["farm_running"])
+            tel["avatars_v"] = avatars_version()
+            tel["memory"] = remember_stats(tel)
+            self._json(tel)
+        elif p == "/api/board.png":
+            self._file(board_path())
+        elif p == "/api/live/status":
+            self._json(live_status())
+        elif p == "/api/live.jpg":
+            got = fetch_feed("/frame.jpg")
+            if got:
+                age = got[1].get("X-Frame-Age-Ms", "")
+                self._send(200, got[0], "image/jpeg", {"X-Frame-Age-Ms": age})
+            else:
+                self._send(503, b"", "text/plain")
+        elif p == "/api/bond/live.jpg":
+            self._bond_live((parse_qs(u.query).get("dev") or [""])[0])
+        elif p == "/api/bond/shot.png":
+            dev = (parse_qs(u.query).get("dev") or [""])[0]
+            self._bond_shot(dev)
+        elif p == "/api/bond/state":
+            self._json(bond_state())
+        elif p == "/api/battle/state":
+            self._json(battle_state())
+        elif p == "/api/event/board.png":
+            dev = (parse_qs(u.query).get("dev") or [""])[0]
+            fn = os.path.join(EVENT_BOARD_DIR, f"{dev}_board.png") if dev in BATTLE_DEVICES else ""
+            if fn and os.path.isfile(fn):
+                with open(fn, "rb") as f:
+                    self._send(200, f.read(), "image/png")
+            else:
+                self._send(404, b"", "text/plain")
+        elif p == "/api/stats":
+            self._json(stats_state())
+        elif p == "/api/team.jpg":
+            # 帳號資訊彈窗的隊伍小圖（team_snap.py 存的）
+            try:
+                import team_snap
+                ent = team_snap.load().get((parse_qs(u.query).get("p") or [""])[0]) or {}
+                fn = os.path.join(team_snap.TEAM_DIR, os.path.basename(ent.get("file") or ""))
+            except Exception:
+                fn = ""
+            if fn and os.path.isfile(fn):
+                with open(fn, "rb") as f:
+                    self._send(200, f.read(), "image/jpeg")
+            else:
+                self._send(404, b"", "text/plain")
+        elif p == "/api/capture.png":
+            q = parse_qs(u.query)
+            dev, fn = (q.get("dev") or [""])[0], os.path.basename((q.get("f") or [""])[0])
+            if dev in BOND_DEVICE_UDIDS and re.fullmatch(r"\d{4}-\d{6}_\w+\.png", fn):
+                self._file(os.path.join(BOND_SHOT_DIR, dev, fn))
+            else:
+                self._send(404, b"", "text/plain")
+        elif p == "/api/physics":
+            self._json(physics_constants())
+        elif p == "/api/analyze":
+            src = (parse_qs(u.query).get("src") or ["board"])[0]
+            try:
+                from PIL import Image
+                if src == "live":
+                    got = fetch_feed("/frame.jpg")
+                    if not got:
+                        self._json({"holes": [], "blocks": [], "error": "沒有即時畫面"})
+                        return
+                    im = Image.open(io.BytesIO(got[0]))
+                else:
+                    bp = board_path()
+                    im = Image.open(bp) if bp else None
+                self._json(analyze_image(im) if im else {"holes": [], "blocks": [], "error": "沒有畫面"})
+            except Exception as e:
+                self._json({"holes": [], "blocks": [], "error": str(e)})
+        elif p.startswith("/api/avatar/"):
+            self._file(os.path.join(AVATARS_DIR, f"slot_{os.path.basename(p)}.png"))
+        else:
+            self._send(404, b"", "text/plain")
+
+    def do_POST(self):
+        global FARM_PROC, FARM_EXIT
+        p = urlparse(self.path).path
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        if p == "/api/assist/decision":
+            try:
+                data = json.loads(self.rfile.read(length).decode("utf-8"))
+                with ASSIST_DECISION_LOCK:
+                    error = validate_assist_decision(data, assist_state())
+                    if error:
+                        self._json({"ok": False, "error": error})
+                        return
+                    _write_json(ASSIST_DECISION_PATH, data)
+                self._json({"ok": True})
+            except (UnicodeError, ValueError):
+                self._json({"ok": False, "error": "決定或協助狀態不是有效的 JSON 資料"})
+            except OSError:
+                self._json({"ok": False, "error": "無法讀寫協助資料，請稍後重試"})
+            return
+        raw = self.rfile.read(length).decode("utf-8") if length else "{}"
+        if p == "/api/config":
+            data = json.loads(raw)
+            cur_cfg = _read_json(CONFIG_PATH) if os.path.isfile(CONFIG_PATH) else {}
+            for k, v in data.items():
+                if k not in STAGE_IDENTITY_KEYS:
+                    cur_cfg[k] = v
+            _write_json(CONFIG_PATH, cur_cfg)
+            self._json({"ok": True, "config": cur_cfg})
+        elif p == "/api/create_stage":
+            try:
+                data = json.loads(raw)
+            except json.JSONDecodeError:
+                self._json({"ok": False, "msg": "關卡資料不是有效的 JSON"})
+                return
+            if isinstance(data, dict) and isinstance(data.get("id"), str):
+                data["id"] = os.path.basename(data["id"])
+            # 同時新增相同代號時，驗證與寫入必須在同一把鎖內，避免覆蓋。
+            with CREATE_STAGE_LOCK:
+                try:
+                    existing_ids = {f[:-5] for f in os.listdir(STAGES_DIR) if f.endswith(".json")}
+                    preset, msg = validate_new_stage(data, existing_ids)
+                    if preset is None:
+                        self._json({"ok": False, "msg": msg})
+                        return
+                    _write_json(os.path.join(STAGES_DIR, f"{preset['id']}.json"), preset)
+                except OSError:
+                    self._json({"ok": False, "msg": "無法儲存關卡設定，請確認關卡資料夾可寫入後重試"})
+                    return
+            self._json({"ok": True, "id": preset["id"]})
+        elif p == "/api/load_stage":
+            stage_id = str(json.loads(raw).get("id", ""))
+            if farm_running():
+                self._json({"ok": False, "msg": "刷關中不能切換關卡"})
+            elif not stage_id or not os.path.isfile(os.path.join(STAGES_DIR, f"{os.path.basename(stage_id)}.json")) \
+                    or _read_json(os.path.join(STAGES_DIR, f"{os.path.basename(stage_id)}.json")).get("engine") == "unified":
+                self._json({"ok": False, "msg": "找不到關卡設定"})
+            else:
+                self._json({"ok": True, "config": switch_stage(os.path.basename(stage_id))})
+        elif p == "/api/team_slot":
+            # 隊員名稱／定位只是給人看的；頭像才是實際出擊的隊伍。同時寫回設定與關卡預設。
+            data = json.loads(raw)
+            slot = str(data.get("slot", ""))
+            if slot not in ("1", "2", "3", "4"):
+                self._json({"ok": False, "msg": "隊員位置不對"})
+                return
+            name = str(data.get("name", "")).strip()[:20] or f"{slot} 號位"
+            role = str(data.get("role", "")).strip()[:30]
+            cfg = _read_json(CONFIG_PATH) if os.path.isfile(CONFIG_PATH) else {}
+            cfg.setdefault("team_slots", {}).setdefault(slot, {}).update({"name": name, "role": role})
+            _write_json(CONFIG_PATH, cfg)
+            sid = cfg.get("stage")
+            pp = os.path.join(STAGES_DIR, f"{os.path.basename(str(sid))}.json") if sid else ""
+            if pp and os.path.isfile(pp):
+                preset = _read_json(pp)
+                preset.setdefault("team_slots", {}).setdefault(slot, {}).update({"name": name, "role": role})
+                _write_json(pp, preset)
+            self._json({"ok": True, "config": cfg})
+        elif p == "/api/avatars/refresh":
+            from PIL import Image
+            ok, msg = False, "目前畫面不是戰鬥畫面，沒辦法讀取頭像（刷關時會在每場戰鬥開始後自動更新）"
+            try:
+                got = fetch_feed("/frame.jpg")
+                srcs = []
+                if got:
+                    srcs.append(Image.open(io.BytesIO(got[0])))
+                bp = board_path()
+                if bp and time.time() - os.path.getmtime(bp) < 600:
+                    srcs.append(Image.open(bp))
+                for im in srcs:
+                    if crop_team_avatars(im):
+                        ok, msg = True, "已更新隊伍頭像"
+                        break
+            except Exception as e:
+                msg = str(e)
+            self._json({"ok": ok, "msg": msg, "avatars_v": avatars_version()})
+        elif p == "/api/purge_captures":
+            # 子資料夾（shots/、fight/…）也要清；只留目前畫面和隊伍頭像。
+            keep = {"latest_board.png", "current_team_check.png", "deploy_373.png"}
+            if os.path.isdir(CAPTURES_DIR):
+                for root, dirs, files in os.walk(CAPTURES_DIR):
+                    if os.path.abspath(root) == os.path.abspath(AVATARS_DIR):
+                        dirs[:] = []
+                        continue
+                    for fname in files:
+                        if (root == CAPTURES_DIR and fname in keep) or not fname.endswith((".png", ".jpg", ".tmp", ".mp4", ".mov")):
+                            continue  # 只刪圖片和影片；shots.jsonl 這類紀錄要留
+                        try:
+                            os.remove(os.path.join(root, fname))
+                        except OSError:
+                            pass
+            self._json(get_storage_stats())
+        elif p == "/api/start_farm":
+            runs = max(1, min(99, int(json.loads(raw).get("runs", 3))))
+            if farm_running():
+                self._json({"ok": True})
+                return
+            ok, msg = start_farm_proc(runs)
+            self._json({"ok": ok, "msg": msg})
+        elif p == "/api/battle/start":
+            data = json.loads(raw or "{}")
+            plan, err = battle_plan(data)
+            if not plan:
+                self._json({"ok": False, "msg": err})
+            elif plan["kind"] in ("event", "coop"):
+                coop = plan["kind"] == "coop"
+                bm = busy_msg(coop_devices(plan["args"]) if coop else [data["device"]])
+                if bm:
+                    self._json({"ok": False, "msg": bm})
+                else:
+                    if os.path.exists(EVENT_STOPFILE):
+                        os.remove(EVENT_STOPFILE)
+                    with open(EVENT_LOG, "a", encoding="utf-8") as errf:
+                        subprocess.Popen([sys.executable, COOP_SCRIPT if coop else EVENT_SCRIPT, *plan["args"]], cwd=BASE_DIR,
+                                         stdout=subprocess.DEVNULL, stderr=errf)
+                    self._json({"ok": True})
+            else:
+                cfg = _read_json(CONFIG_PATH) if os.path.isfile(CONFIG_PATH) else {}
+                if cfg.get("stage") != plan["stage"]:
+                    switch_stage(plan["stage"])
+                cfg = _read_json(CONFIG_PATH)
+                cfg["paused"] = False
+                _write_json(CONFIG_PATH, cfg)
+                ok, msg = start_farm_proc(plan["runs"])
+                self._json({"ok": ok, "msg": msg})
+        elif p == "/api/semi/decide":
+            data = json.loads(raw or "{}")
+            status = event_state().get("status") if event_running() else None
+            err = validate_semi_decision(data, status)
+            if err:
+                self._json({"ok": False, "msg": err})
+            else:
+                fn = semi_decision_path(data["device"])
+                out = {k: data[k] for k in ("turn", "action", "deg", "ss", "label") if k in data}
+                if "label" in out:
+                    out["label"] = re.sub(r"\s+", " ", out["label"])[:20]      # 會寫進日誌：不留換行
+                with open(fn + ".tmp", "w", encoding="utf-8") as f:
+                    json.dump(out, f, ensure_ascii=False)
+                os.replace(fn + ".tmp", fn)
+                self._json({"ok": True})
+        elif p == "/api/battle/pause":
+            want = bool(json.loads(raw or "{}").get("paused"))
+            if event_running():
+                if want:
+                    open(EVENT_PAUSEFILE, "w").close()     # 腳本只在出手前檢查：這一發打完才會停
+                elif os.path.exists(EVENT_PAUSEFILE):
+                    os.remove(EVENT_PAUSEFILE)
+                self._json({"ok": True, "paused": want})
+            else:
+                self._json({"ok": False, "msg": "活動冒險沒有在跑"})
+        elif p == "/api/stage_aim":
+            data = json.loads(raw or "{}")
+            sid = os.path.basename(str(data.get("id", "")).replace("event:", "", 1))
+            path = os.path.join(STAGES_DIR, f"{sid}.json")
+            patch, err = validate_stage_aim({k: v for k, v in data.items() if k != "id"})
+            if not sid or not os.path.isfile(path) or _read_json(path).get("engine") != "unified":
+                self._json({"ok": False, "msg": "找不到關卡設定"})
+            elif patch is None:
+                self._json({"ok": False, "msg": err})
+            else:
+                with CREATE_STAGE_LOCK:
+                    preset = _read_json(path)
+                    preset.update(patch)
+                    _write_json(path, preset)
+                self._json({"ok": True, "unified": unified_settings(sid)})   # 腳本每一場開始重讀：正在打的這場不變，下一場生效
+        elif p == "/api/battle/stop":
+            if event_running():
+                open(EVENT_STOPFILE, "w").close()      # 腳本每秒檢查；正在打的帳號關遊戲、不存回
+                self._json({"ok": True, "kind": "event"})
+            else:
+                subprocess.run(["pkill", "-TERM", "-f", FARM_PATTERN])
+                deadline = time.time() + 6.0
+                while time.time() < deadline and farm_running():
+                    time.sleep(0.2)
+                forced = farm_running()
+                if forced:
+                    subprocess.run(["pkill", "-KILL", "-f", FARM_PATTERN])
+                farm_exit_code()
+                self._json({"ok": True, "kind": "farm", "forced": forced})
+        elif p == "/api/mode":
+            # Semi-auto switch; the farm re-reads control.json every turn.
+            mode = "semi" if json.loads(raw).get("mode") == "semi" else "auto"
+            ctl = _read_json(CONTROL_PATH) if os.path.isfile(CONTROL_PATH) else {}
+            ctl["mode"] = mode
+            _write_json(CONTROL_PATH, ctl)
+            self._json({"ok": True, "mode": mode})
+        elif p == "/api/choose":
+            data = json.loads(raw)
+            if not data.get("shot_id"):
+                self._json({"ok": False, "msg": "缺少 shot_id"})
+            else:
+                _write_json(CHOICE_PATH, {"shot_id": str(data["shot_id"]), "idx": int(data.get("idx", 0)),
+                                                 "t": time.time()})
+                self._json({"ok": True})
+        elif p == "/api/hero/start":
+            users = device_users()
+            if hero_running():
+                self._json({"ok": True})
+            elif all(n in users for n in BOND_SMALLS):
+                self._json({"ok": False, "msg": busy_msg(list(BOND_SMALLS), users)})
+            else:
+                if os.path.exists(HERO_STOPFILE):
+                    os.remove(HERO_STOPFILE)
+                with open(HERO_LOG, "a", encoding="utf-8") as errf:
+                    subprocess.Popen([sys.executable, HERO_SCRIPT, "--recheck"], cwd=BASE_DIR,
+                                     stdout=subprocess.DEVNULL, stderr=errf)
+                self._json({"ok": True})
+        elif p == "/api/hero/stop":
+            open(HERO_STOPFILE, "w").close()
+            self._json({"ok": True})
+        elif p == "/api/bond/start":
+            data = json.loads(raw or "{}")
+            if bond_running():
+                self._json({"ok": True})
+                return
+            bcfg = _read_json(BOND_CONFIG) if os.path.isfile(BOND_CONFIG) else {}
+            auto = bcfg.get("mode", "semi") == "auto"
+            users = device_users()
+            msg = busy_msg(["ipad", "main16pm"], users) if auto else None
+            smalls = list(bcfg.get("small_devices") or BOND_SMALLS) if auto else ["iphone8"]
+            if msg:
+                self._json({"ok": False, "msg": msg})
+                return
+            if all(n in users for n in smalls):
+                self._json({"ok": False, "msg": busy_msg(smalls, users)})
+                return
+            bond_set(paused=False)
+            if os.path.exists(BOND_STOPFILE):
+                os.remove(BOND_STOPFILE)
+            args = [sys.executable, BOND_SCRIPT] + (["--once"] if data.get("once") else [])
+            with open(BOND_LOG, "a", encoding="utf-8") as errf:
+                subprocess.Popen(args, cwd=BASE_DIR, stdout=subprocess.DEVNULL, stderr=errf)
+            self._json({"ok": True})
+        elif p == "/api/gacha/start":
+            data = json.loads(raw or "{}")
+            phones = [n for n in (data.get("phones") or []) if n in BOND_SMALLS]
+            extra = ([] if data.get("draw", True) else ["--no-draw"]) + ([] if data.get("rewards", True) else ["--no-rewards"])
+            if not gacha_active():
+                self._json({"ok": False, "msg": "任選轉蛋市場活動已結束"})
+            elif gacha_running():
+                self._json({"ok": True})
+            elif busy_msg(phones):
+                self._json({"ok": False, "msg": busy_msg(phones)})
+            elif not phones:
+                self._json({"ok": False, "msg": "至少勾一台手機"})
+            else:
+                if os.path.exists(GACHA_STOPFILE):
+                    os.remove(GACHA_STOPFILE)
+                with open(GACHA_LOG, "a", encoding="utf-8") as errf:
+                    subprocess.Popen([sys.executable, GACHA_SCRIPT, "--phones", ",".join(phones), *extra],
+                                     cwd=BASE_DIR, stdout=subprocess.DEVNULL, stderr=errf)
+                self._json({"ok": True})
+        elif p == "/api/training/start":
+            data = json.loads(raw or "{}")
+            devs = [n for n in (data.get("devices") or []) if n in TRAINING_DEVICES]
+            if training_running():
+                self._json({"ok": True})
+            elif busy_msg(devs):
+                self._json({"ok": False, "msg": busy_msg(devs)})
+            elif not devs:
+                self._json({"ok": False, "msg": "至少勾一台裝置"})
+            else:
+                if os.path.exists(TRAINING_STOPFILE):
+                    os.remove(TRAINING_STOPFILE)
+                args = [sys.executable, TRAINING_SCRIPT, "--devices", ",".join(devs)] + (["--once"] if data.get("once") else [])
+                with open(TRAINING_LOG, "a", encoding="utf-8") as errf:
+                    subprocess.Popen(args, cwd=BASE_DIR, stdout=subprocess.DEVNULL, stderr=errf)
+                self._json({"ok": True})
+        elif p == "/api/event/start":
+            data = json.loads(raw or "{}")
+            args, err = event_args(data)
+            if event_running():
+                self._json({"ok": True})
+            elif err:
+                self._json({"ok": False, "msg": err})
+            elif busy_msg([data["device"]]):
+                self._json({"ok": False, "msg": busy_msg([data["device"]])})
+            else:
+                if os.path.exists(EVENT_STOPFILE):
+                    os.remove(EVENT_STOPFILE)
+                with open(EVENT_LOG, "a", encoding="utf-8") as errf:
+                    subprocess.Popen([sys.executable, EVENT_SCRIPT, *args], cwd=BASE_DIR,
+                                     stdout=subprocess.DEVNULL, stderr=errf)
+                self._json({"ok": True})
+        elif p == "/api/event/stop":
+            open(EVENT_STOPFILE, "w").close()      # 腳本每秒檢查；正在打的帳號關遊戲、不存回
+            self._json({"ok": True})
+        elif p == "/api/assist/start":
+            data = json.loads(raw or "{}")
+            if assist_running():
+                self._json({"ok": True})
+            elif busy_msg(["main16pm"]):
+                self._json({"ok": False, "msg": busy_msg(["main16pm"])})
+            else:
+                args = [sys.executable, ASSIST_SCRIPT] + (["--in-battle"] if data.get("in_battle") else [])
+                with open(ASSIST_LOG, "a", encoding="utf-8") as errf:
+                    subprocess.Popen(args, cwd=BASE_DIR, stdout=errf, stderr=errf)
+                self._json({"ok": True})
+        elif p == "/api/assist/stop":
+            # SIGTERM -> assist.py 轉成正常結束 -> finally 釋放手機；6 秒還在才強制結束
+            subprocess.run(["pkill", "-TERM", "-f", ASSIST_PATTERN])
+            deadline = time.time() + 6.0
+            while time.time() < deadline and assist_running():
+                time.sleep(0.2)
+            forced = assist_running()
+            if forced:
+                subprocess.run(["pkill", "-KILL", "-f", ASSIST_PATTERN])
+            self._json({"ok": True, "forced": forced})
+        elif p == "/api/training/stop":
+            open(TRAINING_STOPFILE, "w").close()   # 腳本每秒檢查；正在打的帳號關遊戲、不存回
+            self._json({"ok": True})
+        elif p == "/api/gacha/stop":
+            open(GACHA_STOPFILE, "w").close()     # 腳本每秒檢查；正在處理的帳號不存回，下次重跑
+            self._json({"ok": True})
+        elif p == "/api/bond/pause":
+            paused = bool(json.loads(raw or "{}").get("paused"))
+            bond_set(paused=paused)
+            self._json({"ok": True, "paused": paused})
+        elif p == "/api/bond/opts":
+            # 要刷哪些帳號群組、這一輪最多幾個（0＝全部）；腳本開始時讀一次，所以跑的時候不能改
+            data = json.loads(raw or "{}")
+            if bond_running():
+                self._json({"ok": False, "msg": "跑的時候不能改，先停止"})
+                return
+            kw: Dict[str, Any] = {}
+            if "skip" in data:
+                # 整份替換：只留有資格的帳號（沒資格的本來就不刷，不用記）
+                st = bond_state()
+                ok = {r["path"] for r in st["pool"] if r["eligible"]}
+                skip = sorted(p for p in set(data.get("skip") or []) if p in ok)
+                if len(skip) == len(ok):
+                    self._json({"ok": False, "msg": "至少要留一個帳號"})
+                    return
+                kw["bond_skip"] = skip
+            if not kw:
+                self._json({"ok": False, "msg": "沒有要改的設定"})
+                return
+            bond_set(**kw)
+            self._json({"ok": True})
+        elif p == "/api/bond/mode":
+            mode = "auto" if json.loads(raw or "{}").get("mode") == "auto" else "semi"
+            if bond_running():
+                self._json({"ok": False, "msg": "跑的時候不能換模式，先停止"})
+                return
+            bond_set(mode=mode)
+            self._json({"ok": True, "mode": mode})
+        elif p == "/api/bond/stop":
+            open(BOND_STOPFILE, "w").close()          # 腳本每秒檢查，會釋放手機後結束
+            # 先等 3 秒讓腳本自己收；還在跑就送 SIGTERM（同樣會設 STOP），之後在背景再補一刀，不讓請求卡住
+            deadline = time.time() + 3.0
+            while time.time() < deadline and bond_running():
+                time.sleep(0.2)
+            forced = bond_running()
+            if forced:
+                subprocess.run(["pkill", "-TERM", "-f", BOND_PATTERN])
+                def _ensure_dead():
+                    time.sleep(12)
+                    if bond_running():
+                        # 強制結束時連子程序（iphone-use-mcp）一起收，不留下手機的控制鎖
+                        pids = subprocess.run(["pgrep", "-f", BOND_PATTERN], capture_output=True, text=True).stdout.split()
+                        for pid in pids:
+                            subprocess.run(["pkill", "-TERM", "-P", pid])
+                        subprocess.run(["pkill", "-KILL", "-f", BOND_PATTERN])
+                threading.Thread(target=_ensure_dead, daemon=True).start()
+            self._json({"ok": True, "forced": forced})
+        elif p == "/api/stop_farm":
+            # SIGTERM -> farm raises SystemExit -> phone owner lock is released.
+            subprocess.run(["pkill", "-TERM", "-f", FARM_PATTERN])
+            deadline = time.time() + 6.0
+            while time.time() < deadline and farm_running():
+                time.sleep(0.2)
+            forced = farm_running()
+            if forced:
+                subprocess.run(["pkill", "-KILL", "-f", FARM_PATTERN])
+            farm_exit_code()
+            self._json({"ok": True, "forced": forced})
+        else:
+            self._send(404, b"", "text/plain")
+
+
+def main():
+    port = int(os.environ.get("MS_CONSOLE_PORT", "8765"))
+    server = ThreadingHTTPServer(("127.0.0.1", port), ConsoleHandler)
+    print(f"MS/PILOT console running at http://127.0.0.1:{port}", flush=True)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,16 @@
+{
+  "id": "lib_sweep",
+  "quest_name": "追憶書庫 掃蕩 · 極",
+  "engine": "unified",
+  "scenario": "sweep",
+  "difficulty": "極",
+  "nav": {
+    "source": "library_sweep"
+  },
+  "aim": "ally",
+  "aim_slot": 3,
+  "lucifer_slots": [],
+  "shot_ms": 440,
+  "ss": false,
+  "notes": "一場打一關、領初次過關獎勵。點數不到 10 或沒有未領取的關卡就結束。只能用主手機。"
+}

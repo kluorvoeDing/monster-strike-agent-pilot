@@ -3,6 +3,8 @@ name: monster-strike-pilot
 description: Autonomous & Co-Pilot AI Agent Skill for playing Monster Strike (怪物彈珠) on a physical iPhone via iphone-use-mcp. Includes 4 specialized gameplay modes (Fast-Farming Max-Luck 99, Library of Memories Sweep, High-Difficulty Tactical Boss 2D Wall-Bounce Solver, and Human-in-the-Loop Co-Pilot) and strict anti-pitfall guardrails.
 ---
 
+> **舊版文件（2026-10-26）**：內容有多處已過時（座標、快速再挑戰、防打地板等）。現行規範以 [AGENTS.md](../AGENTS.md) 為準；與 AGENTS.md 衝突時一律照 AGENTS.md。
+
 # Monster Strike Agent Pilot Skill (`monster-strike-pilot`)
 
 Use this skill whenever the user asks to automate, farm, clear, or co-pilot **Monster Strike (《怪物彈珠》)** on iPhone.
@@ -62,3 +64,10 @@ Use this skill whenever the user asks to automate, farm, clear, or co-pilot **Mo
   ```bash
   python3 -m ms_pilot copilot --quest "朝霧與夜櫻" --prefer-slot 2 --runs 3
   ```
+
+## Gauge shots (聚能) — read before writing any stage script
+- Required reading: `docs/GAUGE_TIMING_GUIDE.md`.
+- Total press time (hold_ms + duration_ms) must be **0.47 s**: `gauge_hold_ms = 30`, `slot_duration_ms = 440` for every slot.
+- Only drag when `active_deck_slot()` shows the next ball. Never add a "waited N seconds, assume it is our turn" fallback.
+- Read `slot_duration_ms` from `config.json` so console changes apply; log `dur_ms` every turn.
+- New stage or new phone: record a 3-second hold and run `python3 tools/gauge_timing.py <video>` to re-measure.

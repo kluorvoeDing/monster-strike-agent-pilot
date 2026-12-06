@@ -1,3 +1,5 @@
+> **舊版文件（2026-10-26）**：內容有多處已過時（座標、快速再挑戰、防打地板等）。現行規範以 [AGENTS.md](AGENTS.md) 為準；與 AGENTS.md 衝突時一律照 AGENTS.md。
+
 # Monster Strike Agent Pilot (`ms_pilot`)
 **《怪物彈珠》AI 視覺領航與四大模式全自動操控框架（iPhone USB CoreDevice + MCP）**
 

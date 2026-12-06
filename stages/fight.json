@@ -1,0 +1,58 @@
+{
+  "id": "fight",
+  "quest_name": "擊出重重連招的盤遊鬥技場 · 爆絕",
+  "script": "farm_fight.py",
+  "quest_keywords": [
+    "擊出重重連招",
+    "盤遊鬥技場",
+    "法伊特"
+  ],
+  "difficulty": "爆絕",
+  "tab": "絕級",
+  "priority_target_slot": 2,
+  "slot_duration_ms": {
+    "1": 440,
+    "2": 440,
+    "3": 440,
+    "4": 440
+  },
+  "team_slots": {
+    "1": {
+      "name": "父親大人",
+      "role": "運極99",
+      "type": "水・貫",
+      "has_gauge": true
+    },
+    "2": {
+      "name": "江戶川柯南",
+      "role": "火殺主力",
+      "type": "水・貫",
+      "has_gauge": false
+    },
+    "3": {
+      "name": "童子切安綱",
+      "role": "天下五劍",
+      "type": "水・貫",
+      "has_gauge": false
+    },
+    "4": {
+      "name": "久遠（再會）",
+      "role": "最強適正幫手",
+      "type": "水・貫",
+      "has_gauge": false
+    }
+  },
+  "helper_preferences": [
+    "久遠",
+    "再會",
+    "查理曼",
+    "鈴蘭",
+    "童子切",
+    "柯南",
+    "水・貫通"
+  ],
+  "notes": "爆絕法伊特頂配陣容：固定主力【父親大人(運99)+柯南(火殺)+童子切安綱(改)】+ 最強適正幫手【久遠：再會之誓】(超AW+反魔法陣+弱點殺手)。核心機制【能量容器】：普喲琳不用能量；鬼/Boss必須先碰能量容器拾取能量直貫內部弱點。無心關卡注意擊殺天使回血。",
+  "gauge_hold_ms": 30,
+  "helper_ref": "assets/helpers/kuon.png",
+  "ended": true
+}

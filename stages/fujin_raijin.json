@@ -1,0 +1,41 @@
+{
+  "id": "fujin_raijin",
+  "quest_name": "風神與雷神 · 超究極",
+  "script": "farm_fujin.py",
+  "quest_keywords": [
+    "風神與雷神",
+    "風神雷神"
+  ],
+  "difficulty": "超究極",
+  "tab": "合作活動",
+  "priority_target_slot": 3,
+  "helper_top_n": 5,
+  "allow_helper_refresh": true,
+  "defeat_action": "retreat",
+  "slot_duration_ms": {
+    "1": 440,
+    "2": 440,
+    "3": 440,
+    "4": 440
+  },
+  "team_slots": {
+    "1": {
+      "name": "1 號位",
+      "role": "反減速"
+    },
+    "2": {
+      "name": "2 號位",
+      "role": "反減速"
+    },
+    "3": {
+      "name": "3 號位",
+      "role": "友情主力"
+    },
+    "4": {
+      "name": "4 號位",
+      "role": "幫手"
+    }
+  },
+  "notes": "黃泉的雙魔超究極：減速床/減速壁陷阱，吃劍傷害20倍。無補血愛心，0接關。先以 farm_373 友情觸發實測 1 場觀察戰況。",
+  "accept_extra_stage": true
+}

@@ -1,3 +1,5 @@
+> **舊版文件（2026-10-26）**：內容有多處已過時（座標、快速再挑戰、防打地板等）。現行規範以 [AGENTS.md](AGENTS.md) 為準；與 AGENTS.md 衝突時一律照 AGENTS.md。
+
 # 怪物彈珠 (Monster Strike) 繁中版 自動化遊玩與作戰手冊
 
 > **專案環境**：`./workspace`  

@@ -20,3 +20,35 @@ stamina_screen.png
 # OS metadata
 .DS_Store
 Thumbs.db
+farm.log
+console.log
+.backup/
+stats_memory.json
+
+# Logs, run output, locks
+*.log
+*.out
+*.lock
+
+# Personal account ledgers, live status, per-device config
+*_ledger.json
+*_status.json
+*_config.json
+orbs.json
+ranks.json
+hero_check.json
+vote_gacha.json
+pace.json
+pace.jsonl
+bossflag.json
+telemetry.json
+control.json
+config.json
+
+# Backups, recordings, team screenshots
+*.bak*
+recordings/
+team_shots/
+
+# Build output (regenerate with app/build.sh)
+app/build/

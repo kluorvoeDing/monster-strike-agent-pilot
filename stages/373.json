@@ -1,0 +1,46 @@
+{
+  "id": "373",
+  "quest_name": "-373！獻給大家的奇蹟魔術- · 究極",
+  "script": "farm_373.py",
+  "quest_keywords": [
+    "373",
+    "奇蹟魔術",
+    "奇蹟時刻"
+  ],
+  "difficulty": "究極",
+  "priority_target_slot": 3,
+  "slot_duration_ms": {
+    "1": 150,
+    "2": 510,
+    "3": 510,
+    "4": 510
+  },
+  "team_slots": {
+    "1": {
+      "name": "聖域之龍",
+      "role": "極99",
+      "type": "光・貫",
+      "has_gauge": false
+    },
+    "2": {
+      "name": "艾兒",
+      "role": "反減速",
+      "type": "光・貫",
+      "has_gauge": true
+    },
+    "3": {
+      "name": "五條悟",
+      "role": "友情砲",
+      "type": "闇・貫",
+      "has_gauge": false
+    },
+    "4": {
+      "name": "艾兒",
+      "role": "幫手",
+      "type": "光・貫",
+      "has_gauge": true
+    }
+  },
+  "notes": "運極已完成（2026-10-25）",
+  "ended": true
+}
