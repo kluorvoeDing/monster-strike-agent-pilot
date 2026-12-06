@@ -37,7 +37,7 @@ import bond_screens as S  # noqa: E402
 import coop_screens as C  # noqa: E402
 import event_screens as E  # noqa: E402
 import farm_event as FE  # noqa: E402
-import farm_training as F  # noqa: E402
+from ms.battle import loop as F  # noqa: E402   共用戰鬥 helper（RoundFailed、deck_slot、AIM_FRESH_S、pull_deg；原本借 farm_training）
 import shot_log  # noqa: E402
 import tactics as TC  # noqa: E402
 import battle_eyes as BE  # noqa: E402

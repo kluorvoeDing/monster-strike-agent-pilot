@@ -39,7 +39,7 @@ import shot_log  # noqa: E402
 import tactics as TC  # noqa: E402
 import orb_ledger  # noqa: E402
 from bond_devices import open_device, Device, MSCTL_DIR, TEAM_NAME_Y  # noqa: E402
-from farm_training import AIM_FRESH_S, deck_slot  # noqa: E402
+from ms.battle.loop import AIM_FRESH_S, deck_slot  # noqa: E402
 if MSCTL_DIR not in sys.path:
     sys.path.insert(0, MSCTL_DIR)   # msctl.Phone（兩台小帳各一個）
 

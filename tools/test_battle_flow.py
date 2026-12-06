@@ -50,7 +50,7 @@ BT.Tracker.learn = lambda self, a, labels, turn=0: LEARN.append((NOW[0], VIEW[0]
 BT.Tracker.see = lambda self, a, labels: {}
 LAB = []
 BT.Tracker.learn_labels = lambda self, a, labels, turn=None: LAB.append((dict(labels), VIEW[0].get("tag"))) or False
-F.deck_slot = FB.deck_slot = lambda png, dev: None
+F.deck_slot = FB.deck_slot = P.F.deck_slot = lambda png, dev: None
 D.zoom_items = lambda *a, **k: []
 LEARN = []
 
@@ -528,7 +528,7 @@ check("半自動：等使用者選擇不會被當成找不到目標而停掉", n
 
 # ---------- 5. 看圖失敗、或沒看過原位樣子：不能只靠橘色條 ----------
 _bs, _strip = TV.badge_states, F.deck_slot
-F.deck_slot = FB.deck_slot = lambda png, dev: 1
+F.deck_slot = FB.deck_slot = P.F.deck_slot = lambda png, dev: 1
 TV.badge_states = lambda a, dev: 1 / 0
 for name, run in MODES:
     check(f"{name}：看圖失敗 → 不知道輪到誰，不拉", not run([b(1, both)] * 6).drags)
@@ -537,7 +537,7 @@ for name, run in MODES:
 TV.badge_states = lambda a, dev: [("?", 0.5)] + [("down", 0.95)] * 3
 for name, run in MODES:
     check(f"{name}：一開始就認不出圓牌 → 橘色條說輪到它也不算", not run([b(1, both)] * 6).drags)
-TV.badge_states, F.deck_slot, FB.deck_slot = _bs, _strip, _strip
+TV.badge_states, F.deck_slot, FB.deck_slot, P.F.deck_slot = _bs, _strip, _strip, _strip
 
 # ---------- 6. 停止計時：累計「能出手卻沒出手」的時間 ----------
 

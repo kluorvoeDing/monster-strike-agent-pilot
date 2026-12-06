@@ -29,7 +29,8 @@ import account_runner as R  # noqa: E402
 import battle_review  # noqa: E402
 import event_screens as E  # noqa: E402
 import library_screens as L  # noqa: E402
-import farm_training as F  # noqa: E402
+import farm_training as F  # noqa: E402   只借主迴圈 F.play_stage（綁著訓練冒險的狀態與測試，還沒搬）
+from ms.battle.loop import RoundFailed  # noqa: E402
 from account_runner import jload, jsave  # noqa: E402
 from bond_devices import GAME_RECTS, MSCTL_DIR, PROFILES  # noqa: E402
 
@@ -129,7 +130,7 @@ def best_account() -> str:
 
 
 def play_plan(dev, plan: List[Tuple[str, int]], key: str, my_name: str) -> Tuple[int, int]:
-    """照計畫打。回傳（打完幾場、計畫幾場）。打輸、出錯丟 F.RoundFailed。"""
+    """照計畫打。回傳（打完幾場、計畫幾場）。打輸、出錯丟 RoundFailed。"""
     total, done = sum(n for _, n in plan), 0
     # 上次打輸／出錯：只有登入時沒看過的「途中中斷」彈窗會停；「要重開中斷的冒險嗎」一律接回
     risky = last_risky(key)
@@ -142,10 +143,10 @@ def play_plan(dev, plan: List[Tuple[str, int]], key: str, my_name: str) -> Tuple
         tgt = E.STAGES[sid]
         is_lib = tgt["source"] == "library_sweep"
         if is_lib and dev.name not in L.DEVICES:
-            raise F.RoundFailed(f"{tgt['name']}：這台裝置還沒量過書庫的位置，目前只能用 {'、'.join(L.DEVICES)}")
+            raise RoundFailed(f"{tgt['name']}：這台裝置還沒量過書庫的位置，目前只能用 {'、'.join(L.DEVICES)}")
         for k in range(n):
             if stopped():
-                raise F.RoundFailed("已停止")
+                raise RoundFailed("已停止")
             log(f"[{dev.name}] ---- {tgt['name']} 第 {k + 1}/{n} 場 ----")
             tgt = E.load_stage(sid) or tgt   # 每一場重讀關卡檔：指揮艙改了瞄準方式，下一場就生效（檔案讀不到就用上一場的）
             if tgt.get("aim_note"):
@@ -220,7 +221,7 @@ def play_plan(dev, plan: List[Tuple[str, int]], key: str, my_name: str) -> Tuple
                     + (f"，因陷阱跳過 {len(skipped)} 關：{'、'.join(skipped)}" if skipped else ""))
                 break
             if r != "done":
-                raise F.RoundFailed(f"{tgt['name']}：沒有打完（{r}）")
+                raise RoundFailed(f"{tgt['name']}：沒有打完（{r}）")
             risky = False
             done += 1
             log(f"[{dev.name}] 過關：{tgt['name']}（第 {k + 1}/{n} 場）")   # 指揮艙用這行數今天過幾場
@@ -245,9 +246,9 @@ def small_run(dev, account: str, plan: List[Tuple[str, int]]) -> None:
         dev.__dict__.pop("_event_name_ok", None)
         res = play_plan(dev, plan, rec["path"], rec["name"])
         if stopped():
-            raise F.RoundFailed("已停止")
+            raise RoundFailed("已停止")
         if rec["name"] and not dev.__dict__.get("_event_name_ok"):
-            raise F.RoundFailed("沒有核對到遊戲裡登入的暱稱，不存回")
+            raise RoundFailed("沒有核對到遊戲裡登入的暱稱，不存回")
         return res
 
     def on_ok(rec: Dict[str, Any], res: Tuple[int, int]) -> None:
@@ -261,7 +262,7 @@ def small_run(dev, account: str, plan: List[Tuple[str, int]]) -> None:
         return "fatal"
 
     R.run_small_accounts(dev, claim=claim, release=lambda rec, ok: None, play=play, on_ok=on_ok, on_fail=on_fail,
-                         log=log, stopped=stopped, stop_all=STOP.set, once=True, limit=1, expected=(F.RoundFailed,))
+                         log=log, stopped=stopped, stop_all=STOP.set, once=True, limit=1, expected=(RoundFailed,))
 
 
 def single_run(dev, plan: List[Tuple[str, int]]) -> None:
@@ -269,7 +270,7 @@ def single_run(dev, plan: List[Tuple[str, int]]) -> None:
     key = f"device:{dev.name}"
     try:
         done, total = play_plan(dev, plan, key, "")
-    except F.RoundFailed as e:
+    except RoundFailed as e:
         if str(e) == "已停止":
             log(f"[{dev.name}] 收到停止")
             return

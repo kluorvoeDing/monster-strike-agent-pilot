@@ -75,11 +75,11 @@ TEST_TIMEOUT = 300   # test_battle_rules 約 170 秒（2026-12-05）
 
 # 紅線檔：改到就要使用者或 opus-worker 審 diff（AGENTS.md 第 2 節）。ms/... 是未來路徑。
 REDLINE = {"bond_devices.py", "account_runner.py", "bond_screens.py", "farm_373.py", "orb_ledger.py",
-           "ms/core/safety.py", "ms/core/devices.py", "ms/core/runner.py", "ms/screens/common.py"}
+           "ms/core/safety.py", "ms/battle/loop.py", "ms/core/devices.py", "ms/core/runner.py", "ms/screens/common.py"}
 
 # 戰鬥核心 = test_battle_rules.py 直接 import 的模組；--fast 沒改到這些就不跑 test_battle_rules。
 BATTLE_CORE = {"ball_tracker.py", "battle_eyes.py", "battle_review.py", "battle_view.py", "bond_devices.py",
-               "event_screens.py", "farm_training.py", "route_planner.py", "shot_log.py", "tactics.py",
+               "event_screens.py", "farm_training.py", "ms/battle/loop.py", "route_planner.py", "shot_log.py", "tactics.py",
                "turn_view.py"}
 
 # 路線核心 = test_route.py 直接 import、且屬於路線規劃／物理／錄影判讀的模組；--fast 沒改到這些就不跑 test_route（約 40 秒）。
@@ -122,6 +122,11 @@ TEST_MAP = {
     'gacha_signin.py': ['test_gacha_signin_nav.py', 'test_rewards_nav.py'],
     'hero_check.py': ['test_hero_check_nav.py'],
     'library_screens.py': ['test_library_unified_nav.py'],
+    'ms/battle/loop.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_bond_nav.py', 'test_coop_nav.py',
+                          'test_event_nav.py', 'test_route.py', 'test_training_nav.py'],
+    'ms/core/safety.py': ['test_373_nav.py', 'test_battle_view.py', 'test_bond_nav.py', 'test_coop_nav.py',
+                          'test_fujin_nav.py', 'test_ios_home_nav.py', 'test_library_nav.py', 'test_reizetsu_nav.py',
+                          'test_rewards_nav.py', 'test_training_nav.py', 'test_zen_nav.py'],
     'ms_pilot/core/__init__.py': ['test_console_server.py'],
     'ms_pilot/core/client.py': ['test_devlock.py'],
     'ms_pilot/core/physics.py': ['test_console_server.py'],
@@ -159,12 +164,18 @@ def fail(msg):
 
 
 # ---------------- 靜態檢查 ----------------
+def _src_files():
+    """根目錄 *.py ＋ ms/**/*.py（靜態檢查範圍）。"""
+    return sorted(glob.glob(os.path.join(ROOT, "*.py"))
+                  + glob.glob(os.path.join(ROOT, "ms", "**", "*.py"), recursive=True))
+
+
 def check_compile():
-    for p in sorted(glob.glob(os.path.join(ROOT, "*.py"))):
+    for p in _src_files():
         try:
             py_compile.compile(p, doraise=True)
         except py_compile.PyCompileError as e:
-            fail(f"編譯失敗 {os.path.basename(p)}: {e.msg.strip().splitlines()[-1]}")
+            fail(f"編譯失敗 {os.path.relpath(p, ROOT)}: {e.msg.strip().splitlines()[-1]}")
 
 
 def check_nav_taps():
@@ -200,8 +211,8 @@ def check_nav_taps():
 
 
 def check_device_bypass():
-    for p in sorted(glob.glob(os.path.join(ROOT, "*.py"))):
-        base = os.path.basename(p)
+    for p in _src_files():
+        base = os.path.relpath(p, ROOT).replace(os.sep, "/")
         if base == "bond_devices.py":
             continue
         for n, line in enumerate(open(p, encoding="utf-8").read().splitlines(), 1):

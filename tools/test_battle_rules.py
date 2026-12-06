@@ -1094,7 +1094,7 @@ _im = V.load(_LH("a01_235648_1st_top.jpg"), (0, 0, 1, 1))
 check("限制：幫手（第 4 格）這一場還沒有樣子 → 還是找不到（see 要四顆都有樣子）", _tr3.see(_im, {k: v[:2] for k, v in V.find_labels(_im).items()}) == {})
 
 # ---------- 程式裡不能再有沒依據的出手 ----------
-for name in ("farm_training.py", "farm_coop.py", "farm_event.py", "event_screens.py", "web_console.py"):
+for name in ("farm_training.py", "farm_coop.py", "farm_event.py", "event_screens.py", "web_console.py", "ms/battle/loop.py"):
     src = open(os.path.join(ROOT, name), encoding="utf-8").read()
     ids = {n.id for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Name)} | {n.name for n in ast.walk(ast.parse(src)) if isinstance(n, ast.FunctionDef)} | \
           {n.attr for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Attribute)}

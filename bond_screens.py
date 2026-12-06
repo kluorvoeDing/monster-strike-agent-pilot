@@ -9,7 +9,7 @@ import re
 import time
 from typing import Any, Dict, List, Optional
 
-from farm_373 import is_continue_or_purchase
+from ms.core.safety import is_continue_or_purchase
 
 Item = Dict[str, Any]
 Action = Dict[str, Any]   # {"kind": "tap"|"drag"|"wait"|"stop"|"done", "x", "y", "why", ...}
