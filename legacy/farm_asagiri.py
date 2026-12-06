@@ -7,7 +7,7 @@ import io
 import base64
 from PIL import Image
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # 專案根目錄（pilot 在那裡）
 from pilot import iPhoneClient
 
 def has_text_any(items, keywords):

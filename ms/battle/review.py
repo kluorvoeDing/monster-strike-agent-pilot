@@ -1,8 +1,9 @@
 """
 每批打完的檢討（2026-12-01，使用者規定：每批都要檢討打法，不能只報告過關）。只讀 shot_log 的紀錄。
 
-  python3 battle_review.py                  最近一批
+  python3 battle_review.py                  最近一批（根目錄 shim 會轉發到本檔）
   python3 battle_review.py --since 20261201-090000
+  python3 -m ms.battle.review [--since ...] 直接跑實體檔，結果相同
 
 只寫量得到的：打了什麼、為什麼改用備用目標、位置和回合怎麼知道的、哪些發可以拿來看效果。
 「敵人變少」只比出手前和球停下、敵人行動前（end）的同一關畫面；換關、重拉、看不到的都不算。

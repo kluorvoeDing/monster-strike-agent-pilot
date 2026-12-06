@@ -31,38 +31,27 @@
    - 改遊戲設定或換隊伍先問(已同意:A01「顯示回合順序」ON;書庫 iPhone 7/8 照關卡 `team` 換隊)。新關卡請使用者指定隊伍。
 7. **禁止主動 `git push`**(使用者明確要求除外)。
 
-## 2. 分級審查
+## 2. 審查與紀律
 
-- 一般重構/UI/文件:`python3 tools/check_nav.py` 全過即放行。
-- 動到安全紅線、裝置控制(點擊/鎖/釋放)、存檔切換(switch/存回/同步):check_nav 全過後,還須使用者或 `opus-worker` 審 diff 才可實測。
-- 新導航:`tools/fixtures/` 真實畫面 -> 唯一文字判斷 -> `tools/test_*_nav.py` 重播(正常/危險不點/認不出就停;手動重建畫面要註明、不能只靠它)。
+- 一般重構/UI/文件:`python3 tools/check_nav.py` 全過即放行
+- 紅線/裝置控制(點擊/鎖/釋放)/存檔切換(switch/存回/同步):check_nav 全過後須使用者或 `opus-worker` 審 diff 才實測
+- 新導航:`tools/fixtures/` 真實畫面->唯一文字判斷->`tools/test_*_nav.py` 重播(正常/危險不點/認不出停;手動重建須註明、不可單靠)
+- 修 bug/實戰流水帳/歷史脈絡只寫 git commit,嚴禁追加進本檔;結論寫進 §4 docs
+- 戰鬥演算法/常數微調先訂量化 KPI,連 2 輪無 ≥10% 實質增益即停損換架構
 
-## 3. 現役模組地圖
+## 3. 模組地圖(新開發一律 import `ms.*`;舊名靠 shim)
 
-- `farm_event.py` `event_screens.py` `library_screens.py`:周回/書庫
-- `farm_training.py` `training_screens.py`:訓練冒險/戰鬥迴圈
-- `farm_bond.py` `bond_screens.py` `bond_devices.py`:羈絆/彈窗/裝置
-- `farm_coop.py` `coop_screens.py`:多台連線
-- `account_runner.py`:小帳迴圈
-- `turn_view.py` `battle_eyes.py` `ball_tracker.py` `tactics.py` `battle_review.py`:出手規則
-- `battle_view.py` `route_planner.py` `terrain.py`:盤面/路線
-- `shot_log.py`:每發紀錄/錄影
-- `web_console.py` `console.html`:指揮艙;`stages/<id>.json`:關卡;`config.json` 不手改
-- `farm_373.py`:舊腳本/共用判斷
-- `tools/check_nav.py` `tools/test_*.py` `tools/fixtures/`:上機前關卡/離線測試
+- `ms/core/`:devices orbs runner(小帳任務骨架) safety(紅線判斷) team_snap
+- `ms/battle/`:eyes turn tracker view terrain(看盤) tactics(出手) planner(路線) loop shot_log review(收工檢討,CLI `battle_review.py`)
+- `ms/screens/`:common(羈絆/彈窗) coop event library training
+- 根目錄:入口 `web_console.py`+`console.html`(指揮艙) `farm_{bond,coop,event,training}` `{friend_links,hero_check,rename_accounts}`;18 個舊名 shim;9 支停用舊腳本(指揮艙參照檔名暫留)與 `pilot.py`,見 `legacy/README.md`
+- `legacy/`:`{farm_asagiri,runner,reward_screens}`(根目錄留 shim);舊測試 `tools/legacy_tests/`(`--include-legacy` 才跑)
+- `ms_pilot/` iPhone 客戶端;`stages/<id>.json` 關卡;`config.json` 不手改
 
-**禁止再把修 bug 日記或實戰流水帳寫進 AGENTS.md**:脈絡寫精簡 commit message,有效結論寫進下列 docs。
+## 4. 領域文件 `docs/`(改前讀)
 
-## 4. 領域文件(按需讀)
-
-- `docs/BATTLE_SPEC.md`:改戰鬥/找球/路線前讀。
-- `docs/PITFALLS.md`:改導航/OCR/彈窗前讀。
-- `docs/STRATEGY_REVIEW.md`:改打法/每發紀錄前讀。
-- 歷史紀錄在 `docs/archive/`,平常不用讀。
+- 戰鬥/找球/路線 BATTLE_SPEC;導航/OCR/彈窗 PITFALLS;打法/每發紀錄 STRATEGY_REVIEW;歷史 `archive/` 平常不讀
 
 ## 5. 回報格式
 
-1. 結論
-2. 改動:檔案+一句話;觸及紅線標明並附 diff 摘要
-3. 驗證:指令與結果;已實機/未實機
-4. 猜的座標或判斷、風險(沒有寫「無」)
+結論/改動(檔案+一句話;觸及紅線標明附 diff 摘要)/驗證(指令與結果;是否實機)/猜的座標或判斷、風險(沒有寫「無」)

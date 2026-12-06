@@ -8,7 +8,7 @@
    行尾要加註解 `# nav-tap-ok: 原因`。
 3. 每個 tools/test_*_nav.py 都要讀 tools/fixtures/ 的真實畫面
    （手動重建的畫面可以有，但要另外標明，不能只有手動重建的）。
-4. 並行跑 tools/test_*.py（預設排除 LEGACY_TESTS 舊測試），全部通過。
+4. 並行跑 tools/test_*.py（不含 tools/legacy_tests/；那裡的舊測試只有 --include-legacy 才跑），全部通過。
    每支測試各自一個暫存資料夾（裝置鎖、出手紀錄、寶珠帳本、階級、隊伍小圖、TMPDIR），跑完就刪。
 6. 測試前後真正的 shots.jsonl／runs.jsonl 一模一樣（測試的紀錄寫到暫存資料夾）。
 5. 用裝置層（bond_devices.Device）的腳本不准繞過它直接送觸控（dev.m.sh("...touch...")、dev._tap、dev._drag）：
@@ -16,7 +16,7 @@
 
 用法：
   python3 tools/check_nav.py                    完整（= --full）：靜態檢查＋並行跑所有現役測試
-  python3 tools/check_nav.py --include-legacy   再加 8 支舊測試
+  python3 tools/check_nav.py --include-legacy   再加 tools/legacy_tests/ 的舊測試（8 支）；靜態檢查仍只掃現役路徑，不掃 legacy/
   python3 tools/check_nav.py --fast [檔案...]    只跑受影響的測試（沒給檔案就看 git 改動）；不能取代 --full
                                                  沒改到戰鬥核心（BATTLE_CORE）不跑 test_battle_rules，
                                                  沒改到路線核心（ROUTE_CORE）不跑 test_route；改到測試檔本身照跑
@@ -40,13 +40,22 @@ TOOLS = os.path.join(ROOT, "tools")
 FAILS = []
 WARNS = []
 # 舊腳本：目前沒在用。點擊日誌的檢查只顯示警告；要再拿來刷關前必須先改到通過。
-LEGACY = {"farm_fight.py", "farm_asagiri.py"}
+# （farm_asagiri.py、runner.py、reward_screens.py 已在 2026-12-07 封存到 legacy/，靜態檢查不掃 legacy/。）
+LEGACY = {"farm_fight.py"}
 
-# 舊測試：預設不跑，--include-legacy 才跑。以後若搬到 tools/legacy_tests/ 就從那裡找。
-LEGACY_TESTS = {"test_373_nav.py", "test_fujin_nav.py", "test_zen_nav.py", "test_reizetsu_nav.py",
-                "test_reizetsu_helper_nav.py", "test_library_nav.py", "test_gacha_signin_nav.py",
-                "test_rewards_nav.py"}
+# 舊測試：預設不跑，--include-legacy 才跑。以 tools/legacy_tests/ 目錄為準（2026-12-07 搬入）；
+# 目錄不存在時才用這份清單當後備（舊測試還在 tools/ 底下的情況）。
 LEGACY_DIR = os.path.join(TOOLS, "legacy_tests")
+_LEGACY_TESTS_FALLBACK = {"test_373_nav.py", "test_fujin_nav.py", "test_zen_nav.py", "test_reizetsu_nav.py",
+                          "test_reizetsu_helper_nav.py", "test_library_nav.py", "test_gacha_signin_nav.py",
+                          "test_rewards_nav.py"}
+
+
+def _legacy_dir_tests():
+    return {os.path.basename(p) for p in glob.glob(os.path.join(LEGACY_DIR, "test_*.py"))}
+
+
+LEGACY_TESTS = _legacy_dir_tests() | _LEGACY_TESTS_FALLBACK
 
 # LPT：最慢的先送出（2026-12-06 實測順序），其餘照名稱。
 SLOW_FIRST = ["test_battle_rules.py", "test_coop_nav.py", "test_bond_nav.py", "test_battle_flow.py",
@@ -143,7 +152,8 @@ TEST_MAP = {
     'ms_pilot/modes/fast_farm.py': [],
     'orb_ledger.py': ['test_orbs_nav.py'],
     'rename_accounts.py': ['test_rename_nav.py'],
-    'reward_screens.py': ['test_rewards_nav.py'],
+    'reward_screens.py': ['test_rewards_nav.py'],           # 根目錄 shim（實體在 legacy/）
+    'legacy/reward_screens.py': ['test_rewards_nav.py'],    # 2026-12-07 封存後的實體檔（舊名 shim 保留）
     'route_planner.py': ['test_battle_rules.py', 'test_route.py'],
     'shot_log.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_bond_nav.py',
                     'test_event_nav.py', 'test_route.py'],
@@ -249,9 +259,9 @@ def check_device_bypass():
                 fail(f"{base}:{n} 繞過裝置層直接送觸控（改用 dev.tap / dev.drag / dev.hold）")
 
 
-def check_tests_use_fixtures():
+def check_tests_use_fixtures(include_legacy=False):
     tests = sorted(glob.glob(os.path.join(TOOLS, "test_*_nav.py")))
-    if os.path.isdir(LEGACY_DIR):   # 舊測試搬走後照樣檢查，不讓這項變弱
+    if include_legacy and os.path.isdir(LEGACY_DIR):   # 舊測試只在 --include-legacy 時一起檢查
         tests += sorted(glob.glob(os.path.join(LEGACY_DIR, "test_*_nav.py")))
     if not tests:
         fail("找不到任何 tools/test_*_nav.py")
@@ -262,11 +272,11 @@ def check_tests_use_fixtures():
     return tests
 
 
-def run_static():
+def run_static(include_legacy=False):
     check_compile()
     check_nav_taps()
     check_device_bypass()
-    check_tests_use_fixtures()
+    check_tests_use_fixtures(include_legacy)
 
 
 REAL_LOGS = [os.path.join(ROOT, ".debug_captures", "shots", f) for f in ("shots.jsonl", "runs.jsonl")]
@@ -283,21 +293,23 @@ def snap(paths):
 
 # ---------------- 找測試 ----------------
 def test_path(name):
-    """測試檔名 → 實際路徑。舊測試若已搬到 tools/legacy_tests/ 就從那裡找。"""
-    if name in LEGACY_TESTS and os.path.isdir(LEGACY_DIR):
-        p = os.path.join(LEGACY_DIR, name)
-        if os.path.exists(p):
-            return p
+    """測試檔名 → 實際路徑。tools/legacy_tests/ 裡有同名檔就用那裡的，否則在 tools/。"""
+    p = os.path.join(LEGACY_DIR, name)
+    if os.path.exists(p):
+        return p
     return os.path.join(TOOLS, name)
 
 
 def active_tests():
+    """現役測試：只看 tools/test_*.py（不含 tools/legacy_tests/）。"""
     return sorted(os.path.basename(p) for p in glob.glob(os.path.join(TOOLS, "test_*.py"))
                   if os.path.basename(p) not in LEGACY_TESTS)
 
 
 def legacy_tests():
-    return sorted(n for n in LEGACY_TESTS if os.path.exists(test_path(n)))
+    """舊測試：以 tools/legacy_tests/ 目錄為準；目錄沒有的才看後備清單（還留在 tools/ 的）。"""
+    names = _legacy_dir_tests() | {n for n in _LEGACY_TESTS_FALLBACK if os.path.exists(os.path.join(TOOLS, n))}
+    return sorted(names)
 
 
 # ---------------- git 改動 ----------------
@@ -361,6 +373,8 @@ def scan_importers(rel):
     cands = {mod}
     if mod.startswith("tools."):
         cands.add(mod[len("tools."):])   # 測試把 tools/ 加進 sys.path 後直接 import
+    if mod.startswith("legacy."):
+        cands.add(mod[len("legacy."):])  # 舊測試把 legacy/ 加進 sys.path 後直接 import
     files = glob.glob(os.path.join(TOOLS, "test_*.py"))
     if os.path.isdir(LEGACY_DIR):
         files += glob.glob(os.path.join(LEGACY_DIR, "test_*.py"))
@@ -550,7 +564,7 @@ def parse_args(argv=None):
     mode.add_argument("--full", action="store_true", help="（預設）並行跑所有現役測試")
     mode.add_argument("--check-redline", action="store_true",
                       help="只判斷 git 改動有沒有碰到紅線檔，不跑測試；觸及紅線回 2")
-    ap.add_argument("--include-legacy", action="store_true", help="也跑 8 支舊測試")
+    ap.add_argument("--include-legacy", action="store_true", help="也跑 tools/legacy_tests/ 的舊測試")
     ap.add_argument("--jobs", type=int, default=0, metavar="N", help="並行數（預設依 CPU 數）")
     return ap.parse_args(argv)
 
@@ -588,7 +602,7 @@ def main():
         if not args.include_legacy:
             print(f"（排除 {len(LEGACY_TESTS)} 支舊測試；要跑加 --include-legacy）")
 
-    run_static()
+    run_static(args.include_legacy)
     before = snap(REAL_LOGS)          # 所有測試送出前取
     passed, failed = run_tests(tests, args.jobs)
     changed_logs = []

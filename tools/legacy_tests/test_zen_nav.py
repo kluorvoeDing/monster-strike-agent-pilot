@@ -16,8 +16,9 @@ import sys
 
 from PIL import Image
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # tools/legacy_tests/ → 專案根
+sys.path.insert(0, os.path.join(ROOT, "legacy"))
+sys.path.insert(0, ROOT)   # 專案根排最前：reward_screens 走根目錄 shim
 import farm_373 as F  # noqa: E402
 import farm_zen as Z  # noqa: E402
 

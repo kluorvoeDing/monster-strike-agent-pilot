@@ -4,8 +4,9 @@ import json
 import os
 import sys
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # tools/legacy_tests/ → 專案根
+sys.path.insert(0, os.path.join(ROOT, "legacy"))
+sys.path.insert(0, ROOT)   # 專案根排最前：reward_screens 走根目錄 shim
 import gacha_signin as G  # noqa: E402
 G.OPTS.update(draw=False, rewards=False)   # 這裡只測領徽章；抽轉蛋與領獎在 test_rewards_nav.py
 import tempfile  # noqa: E402

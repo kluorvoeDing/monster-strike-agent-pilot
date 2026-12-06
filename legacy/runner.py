@@ -5,7 +5,7 @@ import math
 import re
 
 # Ensure module import works from any working directory
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # 專案根目錄（pilot 在那裡）
 from pilot import iPhoneClient
 
 def wait_for_condition(client, condition_fn, desc, timeout_secs=10.0, poll_interval=0.5):
