@@ -18,6 +18,8 @@
   python3 tools/check_nav.py                    完整（= --full）：靜態檢查＋並行跑所有現役測試
   python3 tools/check_nav.py --include-legacy   再加 8 支舊測試
   python3 tools/check_nav.py --fast [檔案...]    只跑受影響的測試（沒給檔案就看 git 改動）；不能取代 --full
+                                                 沒改到戰鬥核心（BATTLE_CORE）不跑 test_battle_rules，
+                                                 沒改到路線核心（ROUTE_CORE）不跑 test_route；改到測試檔本身照跑
   python3 tools/check_nav.py --check-redline    只判斷 git 改動有沒有碰到紅線檔，不跑測試
 結束碼：0 = 通過／放行；1 = 靜態檢查或測試沒過；2 = 觸及紅線（要人工／Opus 審查）或讀不到 git 改動
 """
@@ -79,6 +81,12 @@ REDLINE = {"bond_devices.py", "account_runner.py", "bond_screens.py", "farm_373.
 BATTLE_CORE = {"ball_tracker.py", "battle_eyes.py", "battle_review.py", "battle_view.py", "bond_devices.py",
                "event_screens.py", "farm_training.py", "route_planner.py", "shot_log.py", "tactics.py",
                "turn_view.py"}
+
+# 路線核心 = test_route.py 直接 import、且屬於路線規劃／物理／錄影判讀的模組；--fast 沒改到這些就不跑 test_route（約 40 秒）。
+# test_route 另外 import 的 web_console / farm_coop / event_screens / bond_devices 是 hub／流程模組，不算（2026-12-06 使用者決定）。
+ROUTE_CORE = {"route_planner.py", "terrain.py", "ball_tracker.py", "battle_eyes.py", "battle_view.py", "shot_log.py",
+              "tools/bounce_stats.py", "tools/compare_film.py", "tools/enemy_contacts.py", "tools/film_frames.py",
+              "tools/freeze_eval.py", "tools/hitbox_points.py", "tools/score_route.py", "tools/track_film.py"}
 
 # 模組（相對專案根）→ 直接 import 它的測試（AST 掃描，2026-12-06）。--fast 用。
 TEST_MAP = {
@@ -361,6 +369,10 @@ def select_fast(changed, include_legacy):
     if "test_battle_rules.py" in picked and not core:
         picked.discard("test_battle_rules.py")
         notes.append("  test_battle_rules.py 略過：沒有改到戰鬥核心")
+    route = any(rel in ROUTE_CORE for rel in changed) or "tools/test_route.py" in changed
+    if "test_route.py" in picked and not route:
+        picked.discard("test_route.py")
+        notes.append("  test_route.py 略過：沒有改到路線核心")
     return sorted(picked), notes
 
 
@@ -494,7 +506,8 @@ def parse_args(argv=None):
                "2 = --check-redline 觸及紅線（需人工／Opus 審查）或讀不到 git 改動。")
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--fast", nargs="*", metavar="PATH",
-                      help="只跑受影響的現役測試（沒給路徑就看 git diff HEAD＋未追蹤檔）。不能取代 --full")
+                      help="只跑受影響的現役測試（沒給路徑就看 git diff HEAD＋未追蹤檔）；沒改到戰鬥核心不跑 "
+                           "test_battle_rules、沒改到路線核心不跑 test_route（改到測試檔本身照跑）。不能取代 --full")
     mode.add_argument("--full", action="store_true", help="（預設）並行跑所有現役測試")
     mode.add_argument("--check-redline", action="store_true",
                       help="只判斷 git 改動有沒有碰到紅線檔，不跑測試；觸及紅線回 2")
