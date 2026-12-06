@@ -74,19 +74,28 @@ SERIAL_GROUPS = [
 TEST_TIMEOUT = 300   # test_battle_rules 約 170 秒（2026-12-05）
 
 # 紅線檔：改到就要使用者或 opus-worker 審 diff（AGENTS.md 第 2 節）。ms/... 是未來路徑。
+# Phase 3B：實體檔已搬進 ms/，根目錄同名檔只剩別名 shim；舊檔名保留（保護範圍只增不減），實體檔一律列入。
 REDLINE = {"bond_devices.py", "account_runner.py", "bond_screens.py", "farm_373.py", "orb_ledger.py",
-           "ms/core/safety.py", "ms/battle/loop.py", "ms/core/devices.py", "ms/core/runner.py", "ms/screens/common.py"}
+           "ms/core/safety.py", "ms/battle/loop.py", "ms/core/devices.py", "ms/core/runner.py", "ms/screens/common.py",
+           "ms/core/orbs.py"}
 
 # 戰鬥核心 = test_battle_rules.py 直接 import 的模組；--fast 沒改到這些就不跑 test_battle_rules。
 BATTLE_CORE = {"ball_tracker.py", "battle_eyes.py", "battle_review.py", "battle_view.py", "bond_devices.py",
                "event_screens.py", "farm_training.py", "ms/battle/loop.py", "route_planner.py", "shot_log.py", "tactics.py",
-               "turn_view.py"}
+               "turn_view.py",
+               # Phase 3B 實體檔（比對的是相對專案根的完整路徑，不是 basename；舊名是 shim，保留）
+               "ms/battle/tracker.py", "ms/battle/eyes.py", "ms/battle/review.py", "ms/battle/view.py",
+               "ms/core/devices.py", "ms/screens/event.py", "ms/battle/planner.py", "ms/battle/shot_log.py",
+               "ms/battle/tactics.py", "ms/battle/turn.py"}
 
 # 路線核心 = test_route.py 直接 import、且屬於路線規劃／物理／錄影判讀的模組；--fast 沒改到這些就不跑 test_route（約 40 秒）。
 # test_route 另外 import 的 web_console / farm_coop / event_screens / bond_devices 是 hub／流程模組，不算（2026-12-06 使用者決定）。
 ROUTE_CORE = {"route_planner.py", "terrain.py", "ball_tracker.py", "battle_eyes.py", "battle_view.py", "shot_log.py",
               "tools/bounce_stats.py", "tools/compare_film.py", "tools/enemy_contacts.py", "tools/film_frames.py",
-              "tools/freeze_eval.py", "tools/hitbox_points.py", "tools/score_route.py", "tools/track_film.py"}
+              "tools/freeze_eval.py", "tools/hitbox_points.py", "tools/score_route.py", "tools/track_film.py",
+              # Phase 3B 實體檔（舊名是 shim，保留）
+              "ms/battle/planner.py", "ms/battle/terrain.py", "ms/battle/tracker.py", "ms/battle/eyes.py",
+              "ms/battle/view.py", "ms/battle/shot_log.py"}
 
 # 模組（相對專案根）→ 直接 import 它的測試（AST 掃描，2026-12-06）。--fast 用。
 TEST_MAP = {
@@ -153,6 +162,25 @@ TEST_MAP = {
     'training_screens.py': ['test_bond_nav.py', 'test_coop_nav.py', 'test_hero_check_nav.py',
                             'test_ios_home_nav.py', 'test_library_unified_nav.py', 'test_training_nav.py'],
     'turn_view.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_training_nav.py'],
+    # Phase 3B：實體檔搬進 ms/ 後的路徑（測試仍是 import 根目錄舊名 shim，所以清單照舊名；舊 key 保留給 shim 被改時用）
+    'ms/battle/eyes.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_bond_nav.py', 'test_event_nav.py', 'test_route.py'],
+    'ms/battle/planner.py': ['test_battle_rules.py', 'test_route.py'],
+    'ms/battle/review.py': ['test_battle_rules.py'],
+    'ms/battle/shot_log.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_bond_nav.py', 'test_event_nav.py', 'test_route.py'],
+    'ms/battle/tactics.py': ['test_battle_rules.py', 'test_event_nav.py', 'test_training_nav.py'],
+    'ms/battle/terrain.py': ['test_route.py'],
+    'ms/battle/tracker.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_route.py'],
+    'ms/battle/turn.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_training_nav.py'],
+    'ms/battle/view.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_bond_nav.py', 'test_route.py'],
+    'ms/core/devices.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_bond_nav.py', 'test_coop_nav.py', 'test_devlock.py', 'test_ios_home_nav.py', 'test_library_unified_nav.py', 'test_route.py', 'test_team_snap_nav.py', 'test_training_nav.py'],
+    'ms/core/orbs.py': ['test_orbs_nav.py'],
+    'ms/core/runner.py': ['test_account_runner.py', 'test_devlock.py', 'test_keep_open.py'],
+    'ms/core/team_snap.py': ['test_team_snap_nav.py'],
+    'ms/screens/common.py': ['test_battle_view.py', 'test_bond_nav.py', 'test_coop_nav.py', 'test_ios_home_nav.py', 'test_rewards_nav.py'],
+    'ms/screens/coop.py': ['test_coop_nav.py'],
+    'ms/screens/event.py': ['test_battle_rules.py', 'test_bond_nav.py', 'test_coop_nav.py', 'test_event_nav.py', 'test_library_unified_nav.py', 'test_route.py'],
+    'ms/screens/library.py': ['test_library_unified_nav.py'],
+    'ms/screens/training.py': ['test_bond_nav.py', 'test_coop_nav.py', 'test_hero_check_nav.py', 'test_ios_home_nav.py', 'test_library_unified_nav.py', 'test_training_nav.py'],
     'web_console.py': ['test_assist_console.py', 'test_console_server.py', 'test_create_stage.py',
                        'test_event_nav.py', 'test_library_unified_nav.py', 'test_route.py'],
 }
@@ -213,7 +241,7 @@ def check_nav_taps():
 def check_device_bypass():
     for p in _src_files():
         base = os.path.relpath(p, ROOT).replace(os.sep, "/")
-        if base == "bond_devices.py":
+        if base in ("bond_devices.py", "ms/core/devices.py"):   # 裝置層本身（Phase 3B 搬到 ms/core/devices.py）
             continue
         for n, line in enumerate(open(p, encoding="utf-8").read().splitlines(), 1):
             code = line.split("#", 1)[0]

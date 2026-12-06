@@ -19,15 +19,15 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-import account_runner as R
-import battle_eyes as BE
-import battle_view as V
-import bond_devices as D
-import bond_screens as S
-import shot_log
-import tactics as TC
-import training_screens as T
-from bond_devices import DECK_STRIP_Y, GAME_RECTS, TEAM_SLOTS_X, Device
+from ms.core import runner as R
+from ms.battle import eyes as BE
+from ms.battle import view as V
+from ms.core import devices as D
+from ms.screens import common as S
+from ms.battle import shot_log
+from ms.battle import tactics as TC
+from ms.screens import training as T
+from ms.core.devices import DECK_STRIP_Y, GAME_RECTS, TEAM_SLOTS_X, Device
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # 專案根（和 farm_training 的 HERE 相同）
 EYES_DIR = os.path.join(_ROOT, ".debug_captures", "eyes")      # 打到一半時記住的卡面和球的樣子（接回用）
