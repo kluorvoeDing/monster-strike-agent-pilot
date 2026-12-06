@@ -8,26 +8,141 @@
    行尾要加註解 `# nav-tap-ok: 原因`。
 3. 每個 tools/test_*_nav.py 都要讀 tools/fixtures/ 的真實畫面
    （手動重建的畫面可以有，但要另外標明，不能只有手動重建的）。
-4. 跑所有 tools/test_*.py，全部通過。
+4. 並行跑 tools/test_*.py（預設排除 LEGACY_TESTS 舊測試），全部通過。
+   每支測試各自一個暫存資料夾（裝置鎖、出手紀錄、寶珠帳本、階級、隊伍小圖、TMPDIR），跑完就刪。
 6. 測試前後真正的 shots.jsonl／runs.jsonl 一模一樣（測試的紀錄寫到暫存資料夾）。
 5. 用裝置層（bond_devices.Device）的腳本不准繞過它直接送觸控（dev.m.sh("...touch...")、dev._tap、dev._drag）：
    那樣不會寫點擊日誌，也只能在單一裝置跑。要用 dev.tap / dev.drag / dev.hold。
 
-用法：python3 tools/check_nav.py      （回傳 0 = 通過）
+用法：
+  python3 tools/check_nav.py                    完整（= --full）：靜態檢查＋並行跑所有現役測試
+  python3 tools/check_nav.py --include-legacy   再加 8 支舊測試
+  python3 tools/check_nav.py --fast [檔案...]    只跑受影響的測試（沒給檔案就看 git 改動）；不能取代 --full
+  python3 tools/check_nav.py --check-redline    只判斷 git 改動有沒有碰到紅線檔，不跑測試
+結束碼：0 = 通過／放行；1 = 靜態檢查或測試沒過；2 = 觸及紅線（要人工／Opus 審查）或讀不到 git 改動
 """
+import argparse
 import ast
 import glob
 import os
 import py_compile
+import shutil
 import subprocess
 import tempfile
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TOOLS = os.path.join(ROOT, "tools")
 FAILS = []
 WARNS = []
 # 舊腳本：目前沒在用。點擊日誌的檢查只顯示警告；要再拿來刷關前必須先改到通過。
 LEGACY = {"farm_fight.py", "farm_asagiri.py"}
+
+# 舊測試：預設不跑，--include-legacy 才跑。以後若搬到 tools/legacy_tests/ 就從那裡找。
+LEGACY_TESTS = {"test_373_nav.py", "test_fujin_nav.py", "test_zen_nav.py", "test_reizetsu_nav.py",
+                "test_reizetsu_helper_nav.py", "test_library_nav.py", "test_gacha_signin_nav.py",
+                "test_rewards_nav.py"}
+LEGACY_DIR = os.path.join(TOOLS, "legacy_tests")
+
+# LPT：最慢的先送出（2026-12-06 實測順序），其餘照名稱。
+SLOW_FIRST = ["test_battle_rules.py", "test_coop_nav.py", "test_bond_nav.py", "test_battle_flow.py",
+              "test_route.py"]
+# 會互踩、必須同組依序跑的測試（每組一個 list，組內照列的順序跑；有共同成員的組會合併）。
+# 依據：2026-12-06 用 audit hook 追蹤 31 支測試對 tools/fixtures/ 的寫入／列目錄／glob。
+#   寫入者只有 bond_devices.zoom_items（bond_devices.py:99）：在來源圖旁邊寫 <png>_zoom.png、辨識完再刪。
+#   位置寫死在來源圖旁，沒有環境變數能改（bond_devices.py 是紅線檔、不改），所以只能串行。
+#   - test_event_nav.py → farm_training.py:449 zoom_items(training/demo/iphone8/121807.png)
+#       → 暫時出現 training/demo/iphone8/121807_zoom.png
+#     test_training_nav.py:274 glob(training/demo/iphone8/1218*.png) → 撈到後 deck_slot 開圖時已被刪
+#       （2026-12-06 --full 實際失敗：FileNotFoundError 121807_zoom.png）
+#     test_battle_rules.py:76 glob(training/demo/iphone8/*.png)（檔名前 6 碼 >= 121755）、:221（121801～121900）
+#       → 同樣會撈到 121807_zoom.png，是真正的衝突方（不是只因為慢才放進來）
+#     → 三支同組。event_nav 約 10 秒、training_nav 約 2 秒，排在 battle_rules（約 172 秒）前，總牆鐘約多 12 秒。
+# 不用分組（追蹤過、不會撈到 *_zoom.png）：
+#   - test_bond_nav.py：zoom_items 寫 bond/live1118/iphone8_2nd_hidden_{1,2}_zoom.png、bond/live1204/iphone7_tip_no_ok_zoom.png；
+#     別支只有 test_fixed_care.py glob 「**/*.vision.json」掃到這些目錄，副檔名對不上。
+#   - test_coop_nav.py：zoom_items 寫 coop/main16pm_room_list_roa_zoom.png；
+#     test_fixed_care.py 只 glob coop/*badge_full*.vision.json、**/*.vision.json，對不上。
+#   - 8 支舊測試：沒有寫 fixtures，也沒有列上述寫入目錄的 *.png。
+SERIAL_GROUPS = [
+    ["test_event_nav.py", "test_training_nav.py", "test_battle_rules.py"],
+]
+TEST_TIMEOUT = 300   # test_battle_rules 約 170 秒（2026-12-05）
+
+# 紅線檔：改到就要使用者或 opus-worker 審 diff（AGENTS.md 第 2 節）。ms/... 是未來路徑。
+REDLINE = {"bond_devices.py", "account_runner.py", "bond_screens.py", "farm_373.py", "orb_ledger.py",
+           "ms/core/safety.py", "ms/core/devices.py", "ms/core/runner.py", "ms/screens/common.py"}
+
+# 戰鬥核心 = test_battle_rules.py 直接 import 的模組；--fast 沒改到這些就不跑 test_battle_rules。
+BATTLE_CORE = {"ball_tracker.py", "battle_eyes.py", "battle_review.py", "battle_view.py", "bond_devices.py",
+               "event_screens.py", "farm_training.py", "route_planner.py", "shot_log.py", "tactics.py",
+               "turn_view.py"}
+
+# 模組（相對專案根）→ 直接 import 它的測試（AST 掃描，2026-12-06）。--fast 用。
+TEST_MAP = {
+    'account_runner.py': ['test_account_runner.py', 'test_devlock.py', 'test_keep_open.py'],
+    'ball_tracker.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_route.py'],
+    'battle_eyes.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_bond_nav.py', 'test_event_nav.py',
+                       'test_route.py'],
+    'battle_review.py': ['test_battle_rules.py'],
+    'battle_view.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_bond_nav.py',
+                       'test_route.py'],
+    'bond_devices.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_bond_nav.py',
+                        'test_coop_nav.py', 'test_devlock.py', 'test_ios_home_nav.py',
+                        'test_library_unified_nav.py', 'test_route.py', 'test_team_snap_nav.py',
+                        'test_training_nav.py'],
+    'bond_screens.py': ['test_battle_view.py', 'test_bond_nav.py', 'test_coop_nav.py', 'test_ios_home_nav.py',
+                        'test_rewards_nav.py'],
+    'coop_screens.py': ['test_coop_nav.py'],
+    'event_screens.py': ['test_battle_rules.py', 'test_bond_nav.py', 'test_coop_nav.py', 'test_event_nav.py',
+                         'test_library_unified_nav.py', 'test_route.py'],
+    'farm_373.py': ['test_373_nav.py', 'test_bond_nav.py', 'test_fujin_nav.py', 'test_library_nav.py',
+                    'test_reizetsu_nav.py', 'test_training_nav.py', 'test_zen_nav.py'],
+    'farm_bond.py': ['test_battle_flow.py', 'test_bond_nav.py'],
+    'farm_coop.py': ['test_battle_flow.py', 'test_coop_nav.py', 'test_route.py'],
+    'farm_event.py': ['test_coop_nav.py', 'test_event_nav.py'],
+    'farm_fujin.py': ['test_fujin_nav.py'],
+    'farm_library.py': ['test_console_server.py', 'test_library_nav.py'],
+    'farm_reizetsu.py': ['test_reizetsu_helper_nav.py', 'test_reizetsu_nav.py'],
+    'farm_training.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_bond_nav.py', 'test_event_nav.py',
+                         'test_training_nav.py'],
+    'farm_zen.py': ['test_zen_nav.py'],
+    'friend_links.py': ['test_friend_links_nav.py'],
+    'gacha_icon.py': ['test_gacha_signin_nav.py', 'test_rewards_nav.py'],
+    'gacha_signin.py': ['test_gacha_signin_nav.py', 'test_rewards_nav.py'],
+    'hero_check.py': ['test_hero_check_nav.py'],
+    'library_screens.py': ['test_library_unified_nav.py'],
+    'ms_pilot/core/__init__.py': ['test_console_server.py'],
+    'ms_pilot/core/client.py': ['test_devlock.py'],
+    'ms_pilot/core/physics.py': ['test_console_server.py'],
+    'ms_pilot/core/vision.py': ['test_reizetsu_helper_nav.py'],
+    'ms_pilot/modes/fast_farm.py': [],
+    'orb_ledger.py': ['test_orbs_nav.py'],
+    'rename_accounts.py': ['test_rename_nav.py'],
+    'reward_screens.py': ['test_rewards_nav.py'],
+    'route_planner.py': ['test_battle_rules.py', 'test_route.py'],
+    'shot_log.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_bond_nav.py',
+                    'test_event_nav.py', 'test_route.py'],
+    'tactics.py': ['test_battle_rules.py', 'test_event_nav.py', 'test_training_nav.py'],
+    'team_snap.py': ['test_team_snap_nav.py'],
+    'terrain.py': ['test_route.py'],
+    'tools/bounce_stats.py': ['test_route.py'],
+    'tools/compare_film.py': ['test_route.py'],
+    'tools/enemy_contacts.py': ['test_route.py'],
+    'tools/film_frames.py': ['test_route.py'],
+    'tools/fixed_care.py': ['test_fixed_care.py'],
+    'tools/freeze_eval.py': ['test_route.py'],
+    'tools/hitbox_points.py': ['test_route.py'],
+    'tools/score_route.py': ['test_route.py'],
+    'tools/track_film.py': ['test_route.py'],
+    'training_screens.py': ['test_bond_nav.py', 'test_coop_nav.py', 'test_hero_check_nav.py',
+                            'test_ios_home_nav.py', 'test_library_unified_nav.py', 'test_training_nav.py'],
+    'turn_view.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_training_nav.py'],
+    'web_console.py': ['test_assist_console.py', 'test_console_server.py', 'test_create_stage.py',
+                       'test_event_nav.py', 'test_library_unified_nav.py', 'test_route.py'],
+}
 
 
 def fail(msg):
@@ -35,6 +150,7 @@ def fail(msg):
     print("FAIL", msg)
 
 
+# ---------------- 靜態檢查 ----------------
 def check_compile():
     for p in sorted(glob.glob(os.path.join(ROOT, "*.py"))):
         try:
@@ -87,7 +203,9 @@ def check_device_bypass():
 
 
 def check_tests_use_fixtures():
-    tests = sorted(glob.glob(os.path.join(ROOT, "tools", "test_*_nav.py")))
+    tests = sorted(glob.glob(os.path.join(TOOLS, "test_*_nav.py")))
+    if os.path.isdir(LEGACY_DIR):   # 舊測試搬走後照樣檢查，不讓這項變弱
+        tests += sorted(glob.glob(os.path.join(LEGACY_DIR, "test_*_nav.py")))
     if not tests:
         fail("找不到任何 tools/test_*_nav.py")
     for t in tests:
@@ -97,8 +215,13 @@ def check_tests_use_fixtures():
     return tests
 
 
-LOCK_TMP = tempfile.mkdtemp(prefix="ms_locks_")
-SHOTS_TMP = tempfile.mkdtemp(prefix="ms_shots_")
+def run_static():
+    check_compile()
+    check_nav_taps()
+    check_device_bypass()
+    check_tests_use_fixtures()
+
+
 REAL_LOGS = [os.path.join(ROOT, ".debug_captures", "shots", f) for f in ("shots.jsonl", "runs.jsonl")]
 
 
@@ -111,32 +234,330 @@ def snap(paths):
     return out
 
 
-def run_tests(tests):
-    for t in tests:
-        r = subprocess.run([sys.executable, t], cwd=ROOT, capture_output=True, text=True, timeout=300,   # test_battle_rules 約 170 秒（2026-12-05）
-                           env={**os.environ, "MS_LOCK_DIR": LOCK_TMP, "MS_SHOTS_DIR": SHOTS_TMP})   # 測試不碰真的裝置鎖／帳號鎖／出手紀錄
-        last = (r.stdout.strip().splitlines() or ["(沒有輸出)"])[-1]
-        if r.returncode != 0:
-            bad = [l for l in r.stdout.splitlines() if l.startswith("FAIL")]
-            fail(f"{os.path.basename(t)}: {last} {' / '.join(bad[:5])} {r.stderr.strip()[-300:]}")
+# ---------------- 找測試 ----------------
+def test_path(name):
+    """測試檔名 → 實際路徑。舊測試若已搬到 tools/legacy_tests/ 就從那裡找。"""
+    if name in LEGACY_TESTS and os.path.isdir(LEGACY_DIR):
+        p = os.path.join(LEGACY_DIR, name)
+        if os.path.exists(p):
+            return p
+    return os.path.join(TOOLS, name)
+
+
+def active_tests():
+    return sorted(os.path.basename(p) for p in glob.glob(os.path.join(TOOLS, "test_*.py"))
+                  if os.path.basename(p) not in LEGACY_TESTS)
+
+
+def legacy_tests():
+    return sorted(n for n in LEGACY_TESTS if os.path.exists(test_path(n)))
+
+
+# ---------------- git 改動 ----------------
+def _git(args, cwd):
+    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=60)
+    if r.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)}: {r.stderr.strip() or r.returncode}")
+    return r.stdout
+
+
+def git_changed():
+    """改到的檔（相對專案根）：git diff HEAD（暫存＋未暫存，--no-renames 讓改名的舊路徑也列出）＋未追蹤檔。
+    repo 根若在專案上層，路徑換算成相對專案根；專案外的檔丟掉。讀不到就丟 RuntimeError。"""
+    top = _git(["rev-parse", "--show-toplevel"], ROOT).strip()
+    raw = _git(["diff", "--name-only", "--no-renames", "-z", "HEAD"], top).split("\0")
+    raw += _git(["ls-files", "--others", "--exclude-standard", "--full-name", "-z"], top).split("\0")
+    out = set()
+    for p in raw:
+        if not p:
+            continue
+        rel = os.path.relpath(os.path.join(top, p), ROOT)
+        if rel == ".." or rel.startswith(".." + os.sep):
+            continue
+        out.add(rel.replace(os.sep, "/"))
+    return sorted(out)
+
+
+def norm_arg(p):
+    """--fast 給的路徑 → 相對專案根。接受相對專案根、相對目前資料夾或絕對路徑。"""
+    if os.path.isabs(p):
+        cand = p
+    elif os.path.exists(os.path.join(ROOT, p)):
+        cand = os.path.join(ROOT, p)
+    elif os.path.exists(os.path.abspath(p)):
+        cand = os.path.abspath(p)
+    else:
+        cand = os.path.join(ROOT, p)
+    return os.path.relpath(cand, ROOT).replace(os.sep, "/")
+
+
+def _imports_of(path):
+    names = set()
+    try:
+        tree = ast.parse(open(path, encoding="utf-8").read())
+    except Exception:
+        return names
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import):
+            names |= {a.name for a in n.names}
+        elif isinstance(n, ast.ImportFrom) and n.module:
+            names.add(n.module)
+            names |= {f"{n.module}.{a.name}" for a in n.names}
+    return names
+
+
+def scan_importers(rel):
+    """對照表沒有的專案 .py：即時掃一次 tools/test_*.py 的 import，找直接 import 它的測試。"""
+    mod = rel[:-3].replace("/", ".")
+    if mod.endswith(".__init__"):
+        mod = mod[: -len(".__init__")]
+    cands = {mod}
+    if mod.startswith("tools."):
+        cands.add(mod[len("tools."):])   # 測試把 tools/ 加進 sys.path 後直接 import
+    files = glob.glob(os.path.join(TOOLS, "test_*.py"))
+    if os.path.isdir(LEGACY_DIR):
+        files += glob.glob(os.path.join(LEGACY_DIR, "test_*.py"))
+    return sorted({os.path.basename(t) for t in files if _imports_of(t) & cands})
+
+
+def select_fast(changed, include_legacy):
+    """改動檔 → 要跑的測試。每個檔怎麼判斷都印出來。"""
+    picked = set()
+    notes = []
+    for rel in changed:
+        base = os.path.basename(rel)
+        is_test = base.startswith("test_") and base.endswith(".py") \
+            and os.path.dirname(rel) in ("tools", "tools/legacy_tests")
+        if is_test:
+            hit = [base]
+            how = "測試本身"
+        elif rel in TEST_MAP:
+            hit = list(TEST_MAP[rel])
+            how = "對照表"
+            if not hit:
+                notes.append(f"  {rel}: 對照表登記為沒有測試涵蓋 → 僅跑靜態檢查")
+                continue
+        elif rel.endswith(".py") and not rel.startswith("tools/fixtures/"):
+            hit = scan_importers(rel)
+            how = "對照表沒有，即時掃 import"
+            if not hit:
+                notes.append(f"  {rel}: 無對照、也沒有測試直接 import → 僅跑靜態檢查")
+                continue
         else:
-            print(f"PASS {os.path.basename(t)}: {last}")
+            notes.append(f"  {rel}: 不是 .py 模組 → 不選測試")
+            continue
+        keep = []
+        for t in hit:
+            if t in LEGACY_TESTS and not include_legacy:
+                notes.append(f"  {rel}: 舊測試 {t} 略過（要跑加 --include-legacy）")
+                continue
+            if not os.path.exists(test_path(t)):
+                notes.append(f"  {rel}: {t} 不存在（已刪除？）→ 略過")
+                continue
+            keep.append(t)
+        notes.append(f"  {rel}: {how} → {', '.join(keep) if keep else '（全被過濾）'}")
+        picked |= set(keep)
+    core = any(rel in BATTLE_CORE for rel in changed) or "tools/test_battle_rules.py" in changed
+    if "test_battle_rules.py" in picked and not core:
+        picked.discard("test_battle_rules.py")
+        notes.append("  test_battle_rules.py 略過：沒有改到戰鬥核心")
+    return sorted(picked), notes
+
+
+# ---------------- 並行跑測試 ----------------
+def _txt(v):
+    if v is None:
+        return ""
+    return v.decode("utf-8", "replace") if isinstance(v, bytes) else v
+
+
+def run_one(name):
+    """一支測試一個子行程、一個獨立暫存資料夾；成功、失敗、逾時都會刪掉。不在這裡 print。"""
+    base = tempfile.mkdtemp(prefix="ms_t_")
+    t0 = time.monotonic()
+    res = {"name": name, "rc": None, "out": "", "err": "", "timeout": False}
+    try:
+        dirs = {k: os.path.join(base, k) for k in ("locks", "shots", "tmp", "team")}
+        for d in dirs.values():
+            os.makedirs(d, exist_ok=True)
+        env = {**os.environ,
+               "MS_LOCK_DIR": dirs["locks"],     # 測試不碰真的裝置鎖／帳號鎖
+               "MS_SHOTS_DIR": dirs["shots"],    # 也不碰真的出手紀錄
+               "MS_ORB_LEDGER": os.path.join(base, "orbs.json"),   # account_runner → orb_ledger.begin 不寫真的 orbs.json
+               "MS_RANK_FILE": os.path.join(base, "ranks.json"),   # OrbWatch 讀到階級會寫 ranks.json
+               "MS_TEAM_DIR": dirs["team"],      # OrbWatch.team → team_snap.save 的隊伍小圖
+               "TMPDIR": dirs["tmp"]}            # test_bond_nav 用 gettempdir() 下的固定檔名
+        try:
+            r = subprocess.run([sys.executable, test_path(name)], cwd=ROOT, capture_output=True, text=True,
+                               timeout=TEST_TIMEOUT, env=env)
+            res.update(rc=r.returncode, out=r.stdout, err=r.stderr)
+        except subprocess.TimeoutExpired as e:
+            res.update(timeout=True, out=_txt(e.stdout), err=_txt(e.stderr))
+        except Exception as e:   # 啟動不了等等
+            res.update(err=f"{type(e).__name__}: {e}")
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+    res["secs"] = time.monotonic() - t0
+    return res
+
+
+def run_unit(names):
+    return [run_one(n) for n in names]
+
+
+def plan_units(tests):
+    """SERIAL_GROUPS 同組的合成一個單位（依序跑），其餘一支一個單位；最慢的先送出。"""
+    groups = []                       # 有共同成員的組合併成一組（保留先出現的順序）
+    for g in SERIAL_GROUPS:
+        g = list(dict.fromkeys(g))
+        for o in [o for o in groups if set(o) & set(g)]:
+            groups.remove(o)
+            g = o + [t for t in g if t not in o]
+        groups.append(g)
+    left = list(dict.fromkeys(tests))
+    units = []
+    for g in groups:
+        u = [t for t in g if t in left]
+        if u:
+            units.append(u)
+            left = [t for t in left if t not in u]
+    units += [[t] for t in left]
+
+    def rank(u):
+        r = min((SLOW_FIRST.index(t) for t in u if t in SLOW_FIRST), default=len(SLOW_FIRST))
+        return (r, u[0])
+    return sorted(units, key=rank)
+
+
+def run_tests(tests, jobs):
+    if not tests:
+        print("沒有要跑的測試")
+        return 0, 0
+    units = plan_units(tests)
+    n = jobs or min(os.cpu_count() or 4, len(units))
+    n = max(1, min(n, len(units)))
+    print(f"並行跑 {len(tests)} 支測試（{n} 個 worker）：{', '.join(t for u in units for t in u)}")
+    for u in units:
+        if len(u) > 1:
+            print(f"  串行組（同一個 worker 依序跑）：{' → '.join(u)}")
+    results = []
+    with ThreadPoolExecutor(max_workers=n) as ex:
+        futs = [ex.submit(run_unit, u) for u in units]   # 送出順序 = 開跑順序（LPT）
+        for f in as_completed(futs):
+            results += f.result()
+    # 全部收齊才印，避免並行輸出交錯
+    passed = failed = 0
+    for r in sorted(results, key=lambda r: r["name"]):
+        name, secs = r["name"], r["secs"]
+        last = (r["out"].strip().splitlines() or ["(沒有輸出)"])[-1]
+        if r["timeout"]:
+            failed += 1
+            fail(f"{name}: 逾時（>{TEST_TIMEOUT} 秒）{secs:.1f}s")
+        elif r["rc"] != 0:
+            failed += 1
+            bad = [l for l in r["out"].splitlines() if l.startswith("FAIL")]
+            fail(f"{name} ({secs:.1f}s): {last} {' / '.join(bad[:5])} {r['err'].strip()[-300:]}")
+        else:
+            passed += 1
+            print(f"PASS {name} ({secs:.1f}s): {last}")
+    for r in sorted(results, key=lambda r: r["name"]):
+        if r["timeout"] or r["rc"] != 0:
+            print(f"\n----- {r['name']} stdout（尾段）-----\n{r['out'][-2000:].rstrip() or '(空)'}")
+            print(f"----- {r['name']} stderr（尾段）-----\n{r['err'][-2000:].rstrip() or '(空)'}")
+    return passed, failed
+
+
+# ---------------- 紅線判定 ----------------
+def check_redline():
+    try:
+        changed = git_changed()
+    except Exception as e:
+        print(f"讀不到 git 改動（{e}）→ 無法判定，需人工／Opus 審查")
+        return 2
+    print(f"改動檔 {len(changed)} 個：" + (", ".join(changed) if changed else "（無）"))
+    hit = [p for p in changed if p in REDLINE]
+    if hit:
+        print("觸及紅線檔：")
+        for p in hit:
+            print(f"  {p}")
+        print("需人工／Opus 審查（check_nav 全過後，還要使用者或 opus-worker 審 diff 才可實測）")
+        return 2
+    print("沒有觸及紅線檔 → 可自動測試放行（仍須 check_nav 全過）")
+    return 0
+
+
+# ---------------- 主程式 ----------------
+def parse_args(argv=None):
+    ap = argparse.ArgumentParser(
+        description="上手機前的自動關卡：靜態檢查＋並行跑離線測試。",
+        epilog="結束碼：0 = 通過／放行；1 = 靜態檢查或測試沒過；"
+               "2 = --check-redline 觸及紅線（需人工／Opus 審查）或讀不到 git 改動。")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--fast", nargs="*", metavar="PATH",
+                      help="只跑受影響的現役測試（沒給路徑就看 git diff HEAD＋未追蹤檔）。不能取代 --full")
+    mode.add_argument("--full", action="store_true", help="（預設）並行跑所有現役測試")
+    mode.add_argument("--check-redline", action="store_true",
+                      help="只判斷 git 改動有沒有碰到紅線檔，不跑測試；觸及紅線回 2")
+    ap.add_argument("--include-legacy", action="store_true", help="也跑 8 支舊測試")
+    ap.add_argument("--jobs", type=int, default=0, metavar="N", help="並行數（預設依 CPU 數）")
+    return ap.parse_args(argv)
 
 
 def main():
-    check_compile()
-    check_nav_taps()
-    check_device_bypass()
-    check_tests_use_fixtures()
-    before = snap(REAL_LOGS)
-    run_tests(sorted(glob.glob(os.path.join(ROOT, "tools", "test_*.py"))))
-    for p in REAL_LOGS:
+    args = parse_args()
+    if args.check_redline:
+        sys.exit(check_redline())
+
+    t0 = time.monotonic()
+    fast = args.fast is not None
+    if fast:
+        if args.fast:
+            changed = sorted({norm_arg(p) for p in args.fast})
+            print(f"--fast 指定檔：{', '.join(changed)}")
+        else:
+            try:
+                changed = git_changed()
+            except Exception as e:
+                print(f"讀不到 git 改動（{e}）；請直接給檔案路徑或跑 --full")
+                sys.exit(2)
+            print(f"--fast git 改動檔：{', '.join(changed) if changed else '（無）'}")
+        if changed:
+            tests, notes = select_fast(changed, args.include_legacy)
+            print("選測試：")
+            for n in notes:
+                print(n)
+        else:
+            tests = []
+            print("沒有任何改動檔 → 僅跑靜態檢查")
+        if not tests and changed:
+            print("沒有選到測試 → 僅跑靜態檢查")
+    else:
+        tests = active_tests() + (legacy_tests() if args.include_legacy else [])
+        if not args.include_legacy:
+            print(f"（排除 {len(LEGACY_TESTS)} 支舊測試；要跑加 --include-legacy）")
+
+    run_static()
+    before = snap(REAL_LOGS)          # 所有測試送出前取
+    passed, failed = run_tests(tests, args.jobs)
+    changed_logs = []
+    for p in REAL_LOGS:               # 全部測試結束後比對
         if snap([p]) != {p: before[p]}:
+            changed_logs.append(p)
             fail(f"測試改到了真正的紀錄 {os.path.relpath(p, ROOT)}（驗證資料會被污染）")
+    if not changed_logs:
+        print("REAL_LOGS 雜湊前後一致：" + "、".join(
+            f"{os.path.relpath(p, ROOT)}（{'沒有這個檔' if before[p] == '沒有這個檔' else before[p][:12]}）"
+            for p in REAL_LOGS))
     if WARNS:
         files = sorted({w.split(":")[0] for w in WARNS})
         print(f"WARN 舊腳本 {', '.join(files)} 有 {len(WARNS)} 處點擊沒寫日誌（要再用之前先修好）")
-    print("\n" + ("全部通過，可以請人審查後上手機" if not FAILS else f"{len(FAILS)} 項沒通過，不准上手機"))
+    print(f"\n測試：{passed} 通過／{failed} 失敗；總耗時 {time.monotonic() - t0:.1f} 秒（牆鐘）")
+    if FAILS:
+        print(f"{len(FAILS)} 項沒通過，不准上手機")
+    elif fast:
+        print("快速檢查通過（只跑了受影響的測試，不是完整檢查；上手機前要跑 python3 tools/check_nav.py）")
+    else:
+        print("全部通過，可以請人審查後上手機")
     sys.exit(1 if FAILS else 0)
 
 
