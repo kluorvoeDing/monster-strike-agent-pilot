@@ -52,7 +52,7 @@ MIN_SECS, MIN_FPS = 6.4, 50.0       # 2026-12-01 四段 60 張實測：7.98～7.
 # 第 3 張卡的臉（750x1334 的 x0, y0, x1, y1）。10 張 A28 第 3 顆出手前 0.962 以上；同畫面別張卡、A01 最高 0.22
 CARD_AT, CARD_MIN = (332, 1078, 422, 1148), 0.80
 WATCH = ("route_planner.py", "terrain.py", "battle_view.py", "shot_log.py", "bond_devices.py", "farm_training.py", "farm_event.py", "event_screens.py",
-         "ball_tracker.py", "battle_eyes.py", "tactics.py",
+         "ball_tracker.py", "battle_eyes.py", "tactics.py", "ms/battle/loop.py",
          "stages/roa.json", "assets/boss/roa.npz", "assets/terrain/roa.json", "assets/terrain/w750.npz", "assets/labels/ordinal_w750.npz", "assets/labels/badge_w750.npz",
          "tools/compare_film.py", "tools/enemy_contacts.py", "tools/bounce_stats.py", "tools/track_film.py", "tools/film_frames.py",
          "tools/freeze_eval.py", "tools/fixtures/route_film/old_planner.py", "tools/fixtures/route_film/a28_slot3.png", "../../msctl/src/grab.c", "../../msctl/build/grab")

@@ -1,19 +1,36 @@
 """
-共用戰鬥 helper（2026-12-06 從 farm_training.py 抽出，函式本體與常數逐字不變）。
+共用戰鬥 helper 與單人戰鬥主迴圈（2026-12-06 抽出 helper、2026-12-07 抽出 play_stage；函式本體與常數逐字不變）。
 
 單人（farm_training／farm_event）、連線（farm_coop）、刷羈絆（farm_bond）共用：
 輪到誰的橘色條（deck_slot）、拉法（pull_points／pull_deg）、半自動候選（semi_candidates／semi_shot）、
 一關失敗的例外（RoundFailed）、出手後多久的球位置才算數（AIM_FRESH_S）。
 
-主迴圈 play_stage 仍在 farm_training.py：它綁著訓練冒險的停止檔、日誌、STOP、接回用的 eyes 檔，
-而且 tools/test_battle_rules.py 直接檢查 farm_training.py 的原始碼、tools/mutate_battle.py 對它做突變測試。
+單人主迴圈 play_stage／_play_stage（訓練冒險、活動冒險、書庫）也在這裡。訓練冒險專屬的東西用參數注入：
+停止判斷（stopped_fn）、日誌（log_fn）、畫面模組（screens）、一關上限（timeout_s）都由呼叫端明確傳入，
+farm_training.play_stage 是綁上訓練冒險預設值的薄包裝。STOP（危險畫面 fatal 時 set）和接回用的 eyes 檔位置
+（EYES_DIR／eyes_file／last_eyes_file）放在這裡，farm_training re-export，兩邊是同一個物件。
+tools/test_battle_rules.py 直接檢查這個檔的原始碼、tools/mutate_battle.py 對它做突變測試。
 這個模組不可 import farm_training（不能有循環依賴）。
 """
+import hashlib
 import math
+import os
+import threading
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
+import account_runner as R
+import battle_eyes as BE
+import battle_view as V
+import bond_devices as D
+import bond_screens as S
+import shot_log
 import tactics as TC
-from bond_devices import DECK_STRIP_Y, GAME_RECTS, TEAM_SLOTS_X
+import training_screens as T
+from bond_devices import DECK_STRIP_Y, GAME_RECTS, TEAM_SLOTS_X, Device
+
+_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # 專案根（和 farm_training 的 HERE 相同）
+EYES_DIR = os.path.join(_ROOT, ".debug_captures", "eyes")      # 打到一半時記住的卡面和球的樣子（接回用）
 
 PULL = 0.18                # 拉彈弓的長度（和刷羈絆相同）
 
@@ -114,3 +131,385 @@ def semi_shot(dec: Any, aspect: float) -> Optional[Tuple[Tuple[float, float], Tu
         return None
     a, b = pull_deg(deg % 360, aspect)
     return a, b, round(deg % 360)
+
+
+# ---------- 單人主迴圈（2026-12-07 從 farm_training.py 搬來） ----------
+SHOT_MS = 160
+RESHOOT_S = 8.0            # 拉完這麼久還是同一顆球的回合：當作沒射出去，再拉一次
+NO_BASIS_S = 40.0          # 確定輪到自己，卻這麼久都找不到有依據的目標：停下來（不亂射，也不等到逾時）
+NO_TURN_S = 90.0           # 戰鬥中這麼久都認不出輪到誰（或出手後一直確定不了球停了沒）：停下來。友情技、SS 動畫可能要三、四十秒，所以留長一點
+LOOK_MAX_S = 5.0           # 兩張戰鬥畫面之間最多算這麼多秒到上面兩個時間（中間可能在處理別的事）
+ZOOM_S = 2.5               # 讀不到自己的球時，隔多久放大再辨識一次
+ROUND_TIMEOUT_S = 600
+# 每一發打什麼由 tactics.choose 決定：一定要有畫面上看得到的目標。2026-12-01 移除輪流角度和盲射
+# （training.log 共 22,348 次拉弓：22,013 次照輪流角度，另外 335 次是認不出輪到誰就拉；裡面包含重拉，不等於實際發射數）。
+
+STOP = threading.Event()
+
+
+# ---------- 一關 ----------
+def same_name(shown: str, name: str) -> bool:
+    fix = lambda t: S.norm(t).upper().replace("O", "0").replace("I", "1").replace("L", "1")
+    return bool(shown) and bool(name) and fix(shown) == fix(name)
+
+
+def eyes_file(dev: Device, mem_acc: Dict[str, Any]) -> str:
+    """這個帳號打到一半時，記住的卡面和球的樣子（接回時用）。沒有 key（不知道是哪個帳號）就是空字串，不存。"""
+    key = mem_acc.get("key")
+    return os.path.join(EYES_DIR, f"{dev.name}_{hashlib.sha1(key.encode()).hexdigest()[:10]}.pkl") if key else ""
+
+
+def last_eyes_file(dev: Device, mem_acc: Dict[str, Any]) -> str:
+    """這個帳號上一場打完時記住的卡面和球的樣子（開新的一場時，卡面對上的格沿用；battle_eyes.Eyes.carry）。"""
+    p = eyes_file(dev, mem_acc)
+    return p[:-4] + "_last.pkl" if p else ""
+
+
+def play_stage(dev: Device, mem_acc: Dict[str, Any], my_name: str, *, screens: Any,
+               timeout_s: float, stopped_fn: Any, log_fn: Any,
+               paused_fn: Any = None, on_shot: Any = None, semi_fn: Any = None) -> str:
+    """從目前畫面打一關到回主選單。回傳 done / no_new；打輸、出錯丟 RoundFailed。
+    screens：畫面模組（classify(items)、step(screen, items, mem)）：訓練冒險 training_screens；活動冒險（farm_event.py）傳 event_screens。
+    stopped_fn：停止判斷；log_fn：日誌。這四個都要呼叫端明確傳（訓練冒險的預設值在 farm_training.play_stage 包裝裡）。
+    mem_acc 的打法設定（沒有就是撞最近的隊友）：aim（見 tactics.AIMS）、aim_slot、lucifer_slots、
+    shot_ms（拉多久＝聚能時間）、ss（BOSS 戰自動放 SS，只有量過位置的裝置會放）。
+    每一發都由 tactics.choose 決定：沒有有依據的目標就不射；確定輪到自己卻 NO_BASIS_S 秒都找不到目標、
+    或 NO_TURN_S 秒都認不出輪到誰，就停下來寫明原因（2026-12-01 移除輪流角度和盲射）。
+    paused_fn：回 True 就暫停（只在出手前檢查）；on_shot(info)：每一發出手前呼叫（指揮艙進度用）。
+    semi_fn：半自動。輪到出手時每張畫面呼叫 semi_fn({turn, slot, cands, balls, labels, png})：回 None＝還在等（不拉、
+    等的時間不算進這一關）；回 {"deg": 角度}＝照這個角度拉；回 {"skip": True}＝使用者自己在手機上打了，這一回合不拉。
+    turn 在「輪到的球換了」時才會變，所以舊回合的決定對不上號就不會被用到（出手前一定是剛看過畫面、還是同一顆球）。"""
+    log_ = log_fn
+    target = mem_acc.get("target") or {}
+    rec = shot_log.Recorder(dev, target.get("id") or "training", 1, log_,
+                            meta={"mode": "semi" if semi_fn else "auto", "aim": TC.normalize_aim(mem_acc.get("aim"))[0],
+                                  "account": mem_acc.get("key") or "",        # 帳號：球型跟著帳號的隊伍走（compare_film 用）
+                                  "team": str(target.get("team") or "").strip()})   # 關卡指定的隊伍（隊伍頁核對過才會出擊）
+    mem: Dict[str, Any] = {"tried": mem_acc.setdefault("tried", []), "acc": mem_acc,
+                           "resume_risk": mem_acc.get("resume_risk", False)}
+    try:
+        return _play_stage(dev, mem_acc, mem, rec, my_name, screens, timeout_s, stopped_fn, log_, paused_fn, on_shot, semi_fn)
+    finally:
+        rec.close("過關" if mem.get("cleared") else "打輸" if mem.get("defeated") else "沒有打完", quest=mem.get("stage") or "")
+        if (mem.get("cleared") or mem.get("defeated")) and os.path.exists(eyes_file(dev, mem_acc)):
+            # 打完了：不能拿去接回下一場；改名留給下一場開打時，卡面對上的格沿用球的樣子（2026-12-06）
+            os.replace(eyes_file(dev, mem_acc), last_eyes_file(dev, mem_acc))
+
+
+def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: Any, my_name: str, screens: Any,
+                timeout_s: float, stopped_: Any, log_: Any, paused_fn: Any, on_shot: Any, semi_fn: Any) -> str:
+    target = mem_acc.get("target") or {}
+    aim, note = TC.normalize_aim(mem_acc.get("aim"))
+    if note:
+        log_(f"[{dev.name}] {note}")
+    mem_acc.setdefault("no_open_tap", not dev.can_switch)   # 不能自己開遊戲的裝置（主手機、iPad）：認不出的畫面不當開場動畫點
+    t0 = time.time()
+    last_key, same, unknown = None, 0, 0
+    last_tap, same_tap, last_tap_t = None, 0, 0.0
+    fired_slot, fired_t = None, 0.0
+    eyes = BE.Eyes(dev.name, GAME_RECTS[dev.name])
+    eyes.solo = True
+    # 「在戰鬥中、可以出手卻沒出手」累計了幾秒：認不出輪到誰（lost_s）、找不到有依據的目標（stuck_s）。
+    # 真的出手或確定換人才歸零，偶爾認不出一張不會歸零；暫停、載入、過場、等使用者選擇都不算（2026-12-01 審查）。
+    lost_s = stuck_s = zoom_t = battle_prev = 0.0
+    idle_slot = None                    # 這段累計是哪一顆的
+    settle = dev.settle
+    pacer = R.Pacer(dev.name, dev.settle, adaptive=dev.cheap_look)
+
+    def save_eyes() -> None:
+        """多記到東西、射過、暫停過就存一次：中斷、當掉都能接回。存不了不影響戰鬥。"""
+        path, now_ = eyes_file(dev, mem_acc), (len(eyes.turns.art), eyes.tracker.seen_key(), eyes.fresh, bool(eyes.old),
+                                                eyes.round, eyes.round_slot, eyes.acted)
+        gone = sorted(eyes.tracker.dropped - set(mem.get("carry_dropped", ())))
+        if gone:
+            mem["carry_dropped"] = sorted(eyes.tracker.dropped)
+            log_(f"[{dev.name}] 上一場沿用的第 {'、'.join(map(str, gone))} 顆樣子和這一場確認的不一樣，已經丟掉（用這一場的）")
+        if path and now_ != mem.get("eyes_saved"):
+            mem["eyes_saved"] = now_
+            try:
+                eyes.save(path)
+            except Exception as e:
+                log_(f"[{dev.name}] 卡面和球的樣子存不了（不影響戰鬥）：{e}")
+
+    while not stopped_():
+        # 已經過關（看到結算）就多給 3 分鐘收尾：結算、升階、回主選單（2026-11-21 19:32 iPhone 8 過關後在
+        # 升階畫面剛好滿 10 分鐘，整關被丟掉、不存回）
+        if time.time() - t0 > timeout_s + (180 if mem.get("cleared") else 0):
+            dev.keep("timeout")
+            raise RoundFailed(f"一關超過 {timeout_s / 60:.0f} 分鐘還沒打完")
+        t_cap = time.time()
+        items = dev.look()
+        screen = screens.classify(items)
+        if screen != "battle":
+            eyes.away()            # 位置和輪次重新看，不能沿用離開前的
+            battle_prev = 0.0
+        if screen == "home" and my_name and not mem_acc.get("name_ok"):
+            shown = S.header_name(items)
+            if shown and same_name(shown, my_name):
+                mem_acc["name_ok"] = True
+            elif shown:
+                mem_acc["name_bad"] = mem_acc.get("name_bad", 0) + 1
+                if mem_acc["name_bad"] >= 4:
+                    dev.keep("wrong_account")
+                    raise RoundFailed(f"登入的帳號不是 {my_name}（畫面是 {shown}）")
+        if screen == "ios_home":
+            # 切換帳號時手機剛好鎖著，遊戲沒開到前景，腳本就一直停在 iOS 主畫面（2026-11-10 A02 等了 9 分鐘）：
+            # 等待的時間不算進這一關，每 5 張主畫面就用 uiopen 再開一次遊戲（ssh 指令，不是點擊）
+            t0 = time.time()
+            mem["home_n"] = mem.get("home_n", 0) + 1
+            if mem["home_n"] % 5 == 0 and dev.can_switch:
+                if mem["home_n"] > 30:
+                    dev.keep("home")
+                    raise RoundFailed("遊戲重開了好幾次還是停在 iOS 主畫面")
+                log_(f"[{dev.name}] 停在 iOS 主畫面，重新開遊戲（uiopen）")
+                dev.launch_game()
+            if not dev.can_switch and mem["home_n"] > 10:
+                raise RoundFailed("停在 iOS 主畫面：遊戲沒開（這台腳本不會自己開遊戲）")
+        else:
+            mem["home_n"] = 0
+        act = screens.step(screen, items, mem)
+
+        key = (screen, "".join(sorted(S.norm(i["text"]) for i in items if i["y"] > 0.15))[:200])
+        same = same + 1 if key == last_key else 0
+        last_key = key
+        pacer.looked(key)
+        unknown = unknown + 1 if screen in ("unknown",) else 0
+        if screen != "menu_other":
+            mem.pop("menu_other_n", None)        # 「其他選單頁停太久」要連續才算（2026-12-02 審查：原本整場累計）
+        if screen in ("unknown", "menu_other") and same == 0:
+            dev.keep(screen)
+        if unknown >= 20:
+            dev.keep("unknown")
+            raise RoundFailed("連續 20 次認不出畫面")
+        if (screen == "blank" and same >= 20 and last_tap is None and dev.can_switch
+                and mem.get("blank_relaunch", 0) < 1):
+            # 換帳號後遊戲一直黑畫面、一下都還沒點（2026-11-22 19:45 iPhone 7 A32、B01 連續兩個帳號黑屏到判卡住）：
+            # 先關掉遊戲重開一次（ssh 指令，不是點擊），還是黑才算失敗
+            mem["blank_relaunch"] = mem.get("blank_relaunch", 0) + 1
+            dev.keep("blank_relaunch")
+            log_(f"[{dev.name}] 開遊戲後一直黑畫面，關掉重開一次")
+            dev.kill_game()
+            time.sleep(2)
+            dev.launch_game()
+            same, last_key, t0 = 0, None, time.time()
+            time.sleep(5)
+            continue
+        if same >= 40 and screen not in ("battle", "loading", "ios_home"):
+            dev.keep("stuck")
+            raise RoundFailed(f"畫面卡住（{screen}）")
+
+        kind = act["kind"]
+        if kind in ("stop", "lost"):
+            dev.keep(kind)
+            if act.get("fatal"):
+                STOP.set()
+            raise RoundFailed(act["why"], kind="lost" if kind == "lost" else ("fatal" if act.get("fatal") else "failed"))
+        if act.get("keep"):
+            dev.keep(act["keep"])
+        if kind in ("done", "no_new"):
+            log_(f"[{dev.name}] {act['why']}" + (f"（{mem.get('stage')}，{mem.get('shots', 0)} 發，{round(time.time() - t0)} 秒"
+                                                  + (f"，{shot_log.summary_text(rec.counts)}" if rec.counts else "")
+                                                  + "）" if kind == "done" else ""))
+            return kind
+        if kind == "tap":
+            tk = (screen, round(act["x"], 2), round(act["y"], 2), act["why"])
+            if tk == last_tap and time.time() - last_tap_t < 2.5:
+                time.sleep(0.3)
+                continue
+            same_tap = same_tap + 1 if (tk == last_tap and same > 0) else 0
+            last_tap = tk
+            if same_tap >= 5 and not act["why"].startswith(("開場動畫", "結算")):
+                dev.keep("same_tap")
+                raise RoundFailed(f"同一個位置點了 5 次畫面都沒變（{act['why']}）")
+            dev.tap(act["x"], act["y"], act["why"])
+            last_tap_t = time.time()
+            T.note_forward(act["why"], mem, last_tap_t)
+            if "重開中斷" in act["why"]:
+                got = eyes.load(eyes_file(dev, mem_acc), last_tap_t)    # 接回打到一半的關卡：位置和輪次都重新看
+                log_(f"[{dev.name}] 接回中斷的關卡：{got or '沒有上次記住的樣子'}")
+            if act["why"].startswith("選擇隊伍：出擊"):
+                eyes.start(last_tap_t)
+                if os.path.exists(eyes_file(dev, mem_acc)):
+                    os.remove(eyes_file(dev, mem_acc))      # 開新的一場：上一場記的不能用
+                if last_eyes_file(dev, mem_acc) and os.path.exists(last_eyes_file(dev, mem_acc)):
+                    got = eyes.carry(last_eyes_file(dev, mem_acc))
+                    if got:
+                        log_(f"[{dev.name}] {got}")
+                t0 = last_tap_t     # 10 分鐘從出擊開始算；之前在選單兜圈的時間不算進這一關（2026-11-09 打 2 分鐘就被判逾時）
+            time.sleep(pacer.tapped(act["why"], key))
+        elif kind == "swipe":
+            dev.drag(act["from"], act["to"], act.get("ms", 500), act["why"])
+            time.sleep(settle + 0.8)
+        elif kind == "shoot":
+            now = time.time()
+            if dev.name == "main16pm":
+                time.sleep(0.4)          # 主手機走 iphone-use 截圖：戰鬥中不要連續截（會發燙）；其他裝置照原本的節奏
+            if paused_fn and paused_fn():
+                time.sleep(1.0)
+                t0 += time.time() - mem.get("pause_t", now)      # 暫停的時間（含看畫面）不算進這一關，也不算「沒出手」的時間
+                mem["pause_t"] = time.time()
+                eyes.interrupt()             # 暫停時使用者可能自己打過：之前看到的球和輪次都不能用
+                save_eyes()
+                battle_prev = 0.0
+                continue
+            if "pause_t" in mem:
+                t0 += time.time() - mem.pop("pause_t")       # 最後一次看畫面的時間
+            strip = None
+            try:
+                strip = deck_slot(dev.last_png, dev.name) if dev.last_png else None
+            except Exception as e:
+                mem.setdefault("strip_err", log_(f"[{dev.name}] 橘色條讀不到：{e}") or True)
+            battle = BE.battle_no(items)
+            slot = eyes.see(dev.last_png, items, t_cap, strip)
+            save_eyes()
+            if eyes.used_old and not mem.get("old_logged"):
+                mem["old_logged"] = True
+                log_(f"[{dev.name}] 四張卡面都和上次一樣：啟用上次記住的樣子")
+            waited = min(now - battle_prev, LOOK_MAX_S) if battle_prev and not semi_fn else 0.0
+            battle_prev = now
+            if eyes.err and not mem.get("eyes_logged"):
+                mem["eyes_logged"] = True
+                log_(f"[{dev.name}] 看盤失敗，這張不知道輪到誰：{eyes.err}")
+            n_labels = sum(1 for p in eyes.pos.values() if p[2] == t_cap and "球圖" not in p[3])
+            if fired_t and eyes.all_down and now - fired_t >= AIM_FRESH_S:
+                rec.settled(eyes.balls(t_cap))              # 四張卡都回到原位：球停了，敵人還沒動
+            other = slot if slot and slot != fired_slot else None
+            rec.observe({n: (p[0], p[1], p[2], dev.name) for n, p in eyes.balls().items()} if other else {}, other, battle)
+            if slot is None:
+                lost_s += waited
+                if lost_s >= NO_TURN_S:               # 半自動的 waited 一直是 0，不會停
+                    dev.keep("no_turn")
+                    raise RoundFailed(f"戰鬥中累計 {NO_TURN_S:.0f} 秒都認不出輪到誰，不亂射，停下來")
+                continue
+            shot_ms = int(mem_acc.get("shot_ms") or SHOT_MS)
+            if eyes.n < 2:
+                continue          # 同一張卡連續兩張畫面都浮起來才算輪到它（避免讀錯白等 8 秒）
+            if eyes.n < 3 and not semi_fn and eyes.learn_pending() and mem.get("learn_wait") != (eyes.round, slot):
+                mem["learn_wait"] = (eyes.round, slot)      # 每一回合只多等一次：中間夾了認不出的畫面（n 重算）也不會一直等，停止的計時照舊
+                continue          # 還有球的樣子沒確認：多看一張再出手，才記得到這一回合的樣子
+            if slot != idle_slot:
+                idle_slot, lost_s, stuck_s = slot, 0.0, 0.0      # 確定換人了：重新累計
+            if slot != fired_slot:
+                fired_slot = None
+            again = slot == fired_slot            # 上一發也是這一顆：可能沒射出去，也可能球還在飛
+            if again and time.time() - fired_t < RESHOOT_S:
+                continue
+            # 第一次出手：這一回合看到的球。再拉一次：上一發之後，最後兩張都看到而且沒動的球（2026-11-29 主手機一發要打
+            # 9 秒以上，卡片在球飛的時候一直浮著，15 發裡 7 發是多拉的；不管等多久都要先確定球停了）
+            balls = eyes.ready(fired_t, AIM_FRESH_S, again)
+            if again and slot not in balls and not (semi_fn and now - fired_t >= RESHOOT_S * 3):      # 半自動由使用者看畫面決定，久一點就再問
+                lost_s += waited
+                if lost_s >= NO_TURN_S:
+                    dev.keep("no_turn")
+                    raise RoundFailed(f"第 {slot} 顆出手後累計 {NO_TURN_S:.0f} 秒都確定不了球停了沒，不亂射，停下來")
+                continue
+            if slot not in balls and now - zoom_t > ZOOM_S and dev.last_png:
+                zoom_t = now
+                try:
+                    if eyes.add_text(D.zoom_items(dev.last_png, GAME_RECTS[dev.name]), t_cap):
+                        balls = eyes.ready(fired_t, AIM_FRESH_S, again)
+                except Exception as e:
+                    log_(f"[{dev.name}] 放大辨識失敗：{e}")
+            foes = lambda: V.targets(dev.last_png, GAME_RECTS[dev.name], target.get("id", ""))
+            pick: Optional[Dict[str, Any]] = None
+            semi_dec = None
+            if semi_fn:
+                # 回合編號跟著 eyes.turn_id：只要中間輪到過別人（就算只看到一張、或認不出），舊的候選和決定都作廢
+                if mem.get("semi_key") != eyes.turn_id or not mem.get("semi_turn"):
+                    mem.pop("semi_wait_t", None)
+                    mem["semi_n"] = mem.get("semi_n", 0) + 1
+                    mem["semi_key"], mem["semi_turn"] = eyes.turn_id, int(mem_acc.get("semi_base") or 0) + mem["semi_n"]
+                    try:
+                        seen_foes = foes()
+                    except Exception:
+                        seen_foes = []
+                    best = TC.plan_route(dev, target, slot, balls)[0] if aim == "route" else None
+                    mem["semi_cands"] = semi_candidates(balls, slot, dev.aspect(), seen_foes, best)
+                semi_dec = semi_fn({"turn": mem["semi_turn"], "slot": slot, "cands": mem["semi_cands"], "labels": n_labels,
+                                    "png": dev.last_png, "shots": mem.get("shots", 0) + 1,
+                                    "balls": {str(k): [v[0], v[1]] for k, v in balls.items()}})
+                info = {"turn": mem["semi_turn"], "slot": slot, "peek": True}
+                if not semi_dec:
+                    # 等使用者選：不截圖，只看決定檔來了沒（主手機最多 10 秒才再看一次畫面，避免發燙）；
+                    # 決定來了先不用，回頭重看一張畫面、確認還是同一顆球，下一圈才真的出手
+                    for _ in range(20 if dev.name == "main16pm" else 6):
+                        if stopped_() or semi_fn(info):
+                            break
+                        time.sleep(0.5)
+                    t0 += time.time() - mem.get("semi_wait_t", now)         # 等的時間（含看畫面）不算進這一關
+                    mem["semi_wait_t"] = time.time()
+                    continue
+                mem.pop("semi_wait_t", None)
+                mem["semi_turn"] = None
+                if semi_dec.get("skip"):
+                    log_(f"[{dev.name}] 半自動：第 {slot} 顆，使用者自己出手，這一回合不拉")
+                    eyes.own_shot()              # 使用者打過了：球會動，也不再是開場；換人以前不再問這一顆
+                    save_eyes()
+                    fired_slot, fired_t = slot, time.time()
+                    continue
+                if not semi_shot(semi_dec, dev.aspect()):
+                    log_(f"[{dev.name}] 半自動：收到的角度不合格，不拉，重新等")
+                    continue
+                a, b, deg = semi_shot(semi_dec, dev.aspect())
+                how = f"半自動：{semi_dec.get('label') or '自訂角度'}"
+                pick = {"kind": "semi", "target": None, "fallback": "", "route": None}
+            else:
+                pick, why = TC.choose(slot, balls, aim, dev.aspect(), foes, int(mem_acc.get("aim_slot") or 3),
+                                      mem_acc.get("lucifer_slots") or (), lambda: TC.plan_route(dev, target, slot, balls),
+                                      lambda: TC.plan_combo(dev, target, slot, balls, mem_acc.get("key") or "",
+                                                                         mem.get("helper_kind") or ""))
+                if not pick:
+                    stuck_s += waited
+                    if why != mem.get("no_basis_why"):
+                        mem["no_basis_why"] = why
+                        mem["no_basis_kept"] = mem.get("no_basis_kept", 0) + 1
+                        if mem["no_basis_kept"] <= 3:       # 停下時只有最後一張，不知道一開始是什麼樣子；一場最多多存 3 張（2026-12-01）
+                            dev.keep("no_target_first")
+                        log_(f"[{dev.name}] 輪到第 {slot} 顆，先不射：{why}" + (f"（球的樣子：{eyes.tracker.why}{'；' + eyes.open_why if eyes.open_why else ''}"
+                                                                         f"{'；' + eyes.tracker.miss_text() if eyes.tracker.miss_text() else ''}）" if eyes.tracker.why else ""))
+                    if stuck_s >= NO_BASIS_S:
+                        dev.keep("no_target")
+                        raise RoundFailed(f"輪到第 {slot} 顆，累計 {NO_BASIS_S:.0f} 秒都沒有有依據的目標（{why}"
+                                          + (f"；球的樣子：{eyes.tracker.why}" if eyes.tracker.why else "")
+                                          + (f"；{eyes.tracker.miss_text()}" if eyes.tracker.miss_text() else "") + "），不亂射，停下來", safe=True)
+                    continue
+                a, b = pull_deg(pick["deg"], dev.aspect())
+                deg, how = round(pick["deg"]) % 360, pick["why"] + (f"（{pick['fallback']}）" if pick["fallback"] else "")
+            lost_s = stuck_s = 0.0
+            mem.pop("no_basis_why", None)
+            src = balls[slot][3] if slot in balls else ""
+            ss_done = False
+            # 半自動：只有使用者這一發勾了 SS 才放（不看關卡的自動 SS 設定）；全自動：關卡開了 ss 而且是 BOSS 戰
+            want_ss = bool(semi_dec.get("ss")) if semi_dec else bool(mem_acc.get("ss")) and any("BOSS" in S.norm(i["text"]).upper() for i in items)
+            ss = dev.ss() if want_ss else None
+            if ss and any(
+                    S.norm(i["text"]).upper() == "OK" and ss["ok_y"][0] <= i["y"] <= ss["ok_y"][1]
+                    and abs(i["x"] - ss["x"][slot - 1]) < 0.10 for i in items):
+                dev.tap(ss["x"][slot - 1], ss["tap_y"], f"SS：第 {slot} 顆（BOSS 戰，OK 亮了）")
+                time.sleep(0.3)
+                ss_done = True
+            if on_shot:
+                try:
+                    on_shot({"slot": slot, "deg": deg, "how": how, "from": a, "to": b, "labels": n_labels, "ss": ss_done,
+                             "kind": pick["kind"], "src": src, "aimed": True, "shots": mem.get("shots", 0) + 1, "png": dev.last_png,
+                             "balls": {str(k): [v[0], v[1]] for k, v in balls.items()}})
+                except Exception:
+                    pass
+            retry = "（上一發沒射出去，再拉一次）" if again else ""
+            seen = {n: (p[0], p[1], p[2], dev.name) for n, p in balls.items()}
+            rec.fire(slot, a, b, shot_ms, how, seen, slot, seen, True,
+                     {"battle": battle, "aim": aim, "kind": pick["kind"], "target": pick["target"], "fallback": pick["fallback"],
+                      "route": pick["route"], "turn_how": eyes.how, "src": {str(n): p[3] for n, p in balls.items()}, "ss": ss_done})
+            eyes.opening = eyes.fresh = False
+            save_eyes()                      # 拉之前就存：拉完馬上當掉，也不會再當成開場
+            film = mem_acc.get("film")           # True＝每一發；清單＝只錄這幾顆
+            if film and dev.can_switch and (film is True or slot in film):
+                rec.film(dev)                # 錄這一發的飛行（驗證反射路線用；失敗不影響戰鬥）
+            dev.drag(a, b, shot_ms, f"發射：第 {slot} 顆，{deg}°，{how}，位置看{src or '不到'}，輪到誰看{eyes.how}{retry}")
+            eyes.fired(slot, balls.get(slot))
+            rec.fired()
+            fired_slot, fired_t = slot, time.time()
+            mem["shots"] = mem.get("shots", 0) + 1
+        else:
+            time.sleep(0.3 if dev.cheap_look else 1.0)   # 等待／過場：每看一張本來就要約 1 秒（2026-11-28 由 0.8 縮短）
+    raise RoundFailed("已停止")

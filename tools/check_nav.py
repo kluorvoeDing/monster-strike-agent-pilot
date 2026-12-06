@@ -55,7 +55,7 @@ SLOW_FIRST = ["test_battle_rules.py", "test_coop_nav.py", "test_bond_nav.py", "t
 # 依據：2026-12-06 用 audit hook 追蹤 31 支測試對 tools/fixtures/ 的寫入／列目錄／glob。
 #   寫入者只有 bond_devices.zoom_items（bond_devices.py:99）：在來源圖旁邊寫 <png>_zoom.png、辨識完再刪。
 #   位置寫死在來源圖旁，沒有環境變數能改（bond_devices.py 是紅線檔、不改），所以只能串行。
-#   - test_event_nav.py → farm_training.py:449 zoom_items(training/demo/iphone8/121807.png)
+#   - test_event_nav.py → ms/battle/loop.py:409 zoom_items(training/demo/iphone8/121807.png)（2026-12-07 主迴圈從 farm_training.py 搬來）
 #       → 暫時出現 training/demo/iphone8/121807_zoom.png
 #     test_training_nav.py:274 glob(training/demo/iphone8/1218*.png) → 撈到後 deck_slot 開圖時已被刪
 #       （2026-12-06 --full 實際失敗：FileNotFoundError 121807_zoom.png）

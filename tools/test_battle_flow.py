@@ -282,7 +282,7 @@ solo([b(1)] * 3 + [b(1, tag="x")] * 20, semi=lambda i: None if i.get("peek") els
 check("開場：半自動選「我自己打」→ 之後不記", skips and not [x for x in LEARN if x[1] == "x"], (skips, LEARN))
 
 # 接回：記憶檔跟著帳號走，開新的一場和過關都要刪掉；真的射過就不能再當開場
-F.EYES_DIR = tempfile.mkdtemp()
+F.EYES_DIR = P.F.EYES_DIR = tempfile.mkdtemp()      # P.F＝ms.battle.loop：主迴圈本體在那裡（2026-12-07），patch 要打在那裡才生效
 _acc = lambda: {"key": "測試帳號", "film": False}
 _file = F.eyes_file(type("X", (), {"name": "iphone8"}), _acc())
 saves = []

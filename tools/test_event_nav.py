@@ -16,6 +16,7 @@ os.environ.setdefault("MS_SHOTS_DIR", _tf.mkdtemp(prefix="ms_shots_"))   # 不�
 import event_screens as E  # noqa: E402
 import farm_event as FE  # noqa: E402
 import farm_training as F  # noqa: E402
+from ms.battle import loop as BL  # noqa: E402   單人主迴圈本體（2026-12-07 從 farm_training 搬出）：patch 要打在這裡才生效
 
 import tempfile  # noqa: E402
 FE.LEDGER = os.path.join(tempfile.mkdtemp(), "event_ledger.json")   # 不寫正式帳本
@@ -225,9 +226,9 @@ class NoPacer:
 
 
 F.R.Pacer = NoPacer
-F.EYES_DIR = os.path.join(_TMP, "eyes")         # 測試不寫進真的「打到一半」紀錄
+F.EYES_DIR = BL.EYES_DIR = os.path.join(_TMP, "eyes")         # 測試不寫進真的「打到一半」紀錄
 F.time.sleep = lambda s: None
-F.deck_slot = lambda png, name: None        # 假裝置沒有截圖：認不出輪到誰，一發都不會拉（2026-12-01 起沒有盲射）
+F.deck_slot = BL.deck_slot = lambda png, name: None        # 假裝置沒有截圖：認不出輪到誰，一發都不會拉（2026-12-01 起沒有盲射）
 import shot_log  # noqa: E402
 shot_log.DIR = tempfile.mkdtemp()           # 測試不寫進真的紀錄
 frames = [ev("02"), ev("04_adv_menu"), ev("04_adv_menu"), ev("06_list_scrolled"), ev("06_list_scrolled"),
@@ -446,7 +447,7 @@ check("伺服器：道具設定只收 chest／hp10 的開關", W0.validate_stage
       and W0.validate_stage_aim({"items": {"chest": 1}})[0] is None and W0.validate_stage_aim({"items": {"orb": True}})[0] is None)
 
 # ---------- 通用半自動（play_stage 的 semi_fn）：真實戰鬥畫面 121755 的文字重複餵，輪到誰看真實截圖 121807（第 2 張） ----------
-F.deck_slot = lambda png, name: 2
+F.deck_slot = BL.deck_slot = lambda png, name: 2
 PNG2 = os.path.join(FX, "training", "demo", "iphone8", "121807.png")
 calls = []
 
@@ -505,14 +506,14 @@ check("決定檔協定：舊回合的決定不會被用（沒有 10° 那一發�
       res == (1, 1) and len(dev.drags) == 1 and "120°" in dev.drags[0][2] and "撞第 3 顆" in dev.drags[0][2], f"{res} {dev.drags}")
 check("決定檔協定：用過就刪", not os.path.exists(fn))
 
-F.deck_slot = lambda png, name: None
+F.deck_slot = BL.deck_slot = lambda png, name: None
 PNG2 = os.path.join(FX, "training", "demo", "iphone8", "121814.png")      # 真實：四張卡都在原位，不知道輪到誰
-old_turn, F.NO_TURN_S = F.NO_TURN_S, 0.001
+old_turn, F.NO_TURN_S, BL.NO_TURN_S = BL.NO_TURN_S, 0.001, 0.001
 dev = FakeDev([ev("11_team")] + [demo("121757")] * 9 + [demo("121902"), demo("121912"), ev("33_home")])
 dev.last_png = PNG2
 F.play_stage(dev, {"target": ROA}, "", screens=E, timeout_s=900, stopped_fn=lambda: False, log_fn=lambda m: None, semi_fn=lambda info: None)
 check("半自動：認不出輪到誰也不拉、也不會自己停", len(dev.drags) == 0, dev.drags)
-F.NO_TURN_S = old_turn
+F.NO_TURN_S = BL.NO_TURN_S = old_turn
 cands = F.semi_candidates({1: (0.2, 0.6), 2: (0.6, 0.6), 3: (0.2, 0.3)}, 1, 0.5, [{"x": 0.2, "y": 0.9}, {"x": 0.9, "y": 0.1, "boss": True}], {"deg": 33.4})
 check("候選路線：每一條都有目標（路線、隊友、敵人），方向對、不重複",
       [(c["id"], c["deg"]) for c in cands][:3] == [("route", 33), ("ally2", 0), ("ally3", 90)] and ("foe1", 270) in [(c["id"], c["deg"]) for c in cands]

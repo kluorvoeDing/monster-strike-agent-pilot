@@ -1062,7 +1062,7 @@ class _Dv:
 
 check("上一場的檔名和接回用的不同（不會被當成接回）", _FT.last_eyes_file(_Dv(), {"key": "A"}).endswith("_last.pkl")
       and _FT.last_eyes_file(_Dv(), {"key": "A"}) != _FT.eyes_file(_Dv(), {"key": "A"}) and _FT.last_eyes_file(_Dv(), {}) == "")
-_src = open(os.path.join(ROOT, "farm_training.py"), encoding="utf-8").read()
+_src = open(os.path.join(ROOT, "ms", "battle", "loop.py"), encoding="utf-8").read()   # 主迴圈 2026-12-07 從 farm_training.py 搬到這裡
 check("打完才把接回用的檔改名留給下一場；開新的一場先刪接回用的檔再讀上一場的",
       "os.replace(eyes_file(dev, mem_acc), last_eyes_file(dev, mem_acc))" in _src
       and _src.index("os.remove(eyes_file(dev, mem_acc))      # 開新的一場") < _src.index("eyes.carry(last_eyes_file(dev, mem_acc))"))

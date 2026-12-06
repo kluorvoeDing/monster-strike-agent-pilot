@@ -29,7 +29,7 @@ import account_runner as R  # noqa: E402
 import battle_review  # noqa: E402
 import event_screens as E  # noqa: E402
 import library_screens as L  # noqa: E402
-import farm_training as F  # noqa: E402   只借主迴圈 F.play_stage（綁著訓練冒險的狀態與測試，還沒搬）
+from ms.battle import loop as F  # noqa: E402   單人主迴圈 F.play_stage（2026-12-07 從 farm_training 搬出；不再載入 farm_training）
 from ms.battle.loop import RoundFailed  # noqa: E402
 from account_runner import jload, jsave  # noqa: E402
 from bond_devices import GAME_RECTS, MSCTL_DIR, PROFILES  # noqa: E402
