@@ -1,0 +1,673 @@
+"""
+用 Gemini 離線自動標註戰鬥畫面（8 類）→ YOLO 資料集。只讀 ml_work/、只寫 ml_work/，不碰手機。
+**label 會花 API 費用**；convert、audit 不花錢。
+
+前置：python3 tools/vision/build_dataset.py（產生 ml_work/images/<stem>.jpg 和 meta.json）。
+送給 API 的是 ml_work/images/ 裡寬 750 的圖（不是來源原圖），所以 box_2d 和 YOLO 標註都對得上同一張圖。
+
+子命令：
+  label    呼叫 API：每張快取到 ml_work/labels_raw/<stem>.json（同模型、同 prompt 版本已存在就跳過，可續跑；--force 重標）
+           python3 tools/vision/auto_label_gemini.py label --limit 1 --stems <stem>
+           python3 tools/vision/auto_label_gemini.py label --match 'terrain__|board__' --limit 10
+           python3 tools/vision/auto_label_gemini.py label                       # 全部（會花錢）
+  convert  labels_raw → ml_work/dataset/{images,labels}/{train,val} ＋ data.yaml（group split 85/15）
+           python3 tools/vision/auto_label_gemini.py convert [--val 0.15] [--seed 0]
+  audit    把框畫回原圖做聯絡表（預設 ml_work/audit_pilot.jpg）
+           python3 tools/vision/auto_label_gemini.py audit [--out PATH] [--limit N] [--stems a,b] [--match RE]
+
+金鑰從 .env 的 GEMINI_API_KEY 讀，任何輸出（含例外訊息、快取檔）都不會出現金鑰原文。
+"""
+import argparse
+import json
+import os
+import random
+import re
+import shutil
+import sys
+import threading
+import time
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Any, Dict, List, Optional, Tuple
+
+HERE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+WORK = os.path.join(HERE, "ml_work")
+IMG_DIR = os.path.join(WORK, "images")
+RAW_DIR = os.path.join(WORK, "labels_raw")
+DS_DIR = os.path.join(WORK, "dataset")
+META = os.path.join(WORK, "meta.json")
+ENV = os.path.join(HERE, ".env")
+
+CLASSES = ["boss", "enemy", "weakpoint", "move_panel", "warp", "block", "mine", "gravity"]   # 順序固定，不可變動
+DEFAULT_MODEL = "gemini-2.5-flash"
+PROMPT_VERSION = 3
+MIN_PX = 3            # 框的寬或高小於這麼多像素（750 寬圖上）就丟掉
+# gravity 後處理（postfilter）：框內接橢圓的外圈（0.55～0.97 半徑）洋紅色像素佔比超過這個就丟。
+# 2026-12-07 先導量到：真的重力護罩（獸族，白色泡泡）≤0.026；無陷阱書庫關的粉紅圓 0.127～0.242。
+GRAVITY_MAGENTA_MAX = 0.08
+# block 後處理：框中間 2/3 裡「亮又鮮豔」（max>170 且 max-min>70）的像素佔比超過這個就丟（發光圖案的地板，不是方塊）。
+# 2026-12-07 先導量到：roa 的弱點板 0.245～0.281（v1、v3 都被標成 block）；訓練冒險的真方塊 0.0。
+BLOCK_VIVID_MAX = 0.12
+
+# v2（2026-12-07 先導 10 張驗收後）：v1 在 roa 把發光的弱點板標成 block、把圓形瞄準圈標成 weakpoint、
+# 把粉紅半透明圓（無陷阱書庫關也有）標成 gravity、BOSS 框吞掉旁邊有自己小血條的小怪、把沒有大血條的小怪標成 boss。
+# v3：v2 仍把粉紅圓標成 gravity → NEVER 清單再寫一次；另加 postfilter 擋（convert／audit 用，不改 labels_raw）。
+PROMPT = """You are labeling object-detection training data for the mobile game Monster Strike (モンスト).
+The image is ONE in-battle gameplay screenshot (portrait, cropped to the game area, 750 px wide).
+The battlefield is the large area in the middle; the bottom panel (orange/gold, character cards, HP bar) and the
+top HUD are NOT part of the battlefield.
+
+Detect every visible instance of these 8 classes ON THE BATTLEFIELD and return a tight box for each:
+
+- boss: the large BOSS / mid-boss creature body itself (only the body; NOT its big HP bar at the top of the screen,
+  NOT any UI text such as "BOSS"). A boss exists only when the top of the screen shows the big wide boss HP bar
+  (marked "BOSS" or "ENEMY"). A boss NEVER has a small HP bar of its own under it.
+- enemy: an ordinary (non-boss) enemy monster body. Ordinary enemies have a small HP bar (short rounded bar, often
+  with an element icon at its left end) right under their feet; box only the body, NOT that small HP bar.
+  EVERY monster with its own small HP bar is a separate `enemy`, even if it is large, stands right next to or
+  overlaps the boss, sits inside the same barrier circle as the boss, or is covered by damage numbers/effects.
+  Use exactly one `enemy` box per small HP bar: never merge two neighbouring enemies into one box, and never
+  include such enemies inside the boss box.
+- weakpoint: a weak-point marker on a boss or enemy: a bright yellow / orange glowing TRIANGLE or arrowhead
+  (looks like ▷ ◁ △ ▽, often with a small blue/white core). Box only the triangle.
+  NOT a weakpoint: round crosshair / lock-on / aiming reticles (circular rings with small arrows), yellow
+  number circles, glowing yellow orbs.
+- move_panel: a dark-grey square floor plate (may be rotated) with bright orange arrow / chevron marks on it
+  (e.g. ◀◀◀); balls passing over it are pushed in the arrow direction.
+- warp: a purple / pink swirling vortex hole (warp / teleport hole).
+- block: a raised solid 3D cube of terrain (dark-grey metal or stone, often studded / pyramid-faced) that balls
+  bounce off. NOT a block: flat floor tiles or plates that show a glowing emblem or icon (triangle, swirl, shield,
+  sword, etc.) or have a beam of light rising from them — those are power-up floor panels, do not label them at
+  all. Round metal discs (transfer-wall exits) are not blocks either.
+- mine: a small glowing red / orange mine object that shows a countdown number. Yellow glowing orbs or yellow
+  number circles (photons, counters) are NOT mines.
+- gravity: a gravity barrier: a semi-transparent pale white / light-green glassy BUBBLE around an enemy or boss,
+  usually with crackling electric sparks on its rim. Box the whole circle.
+  NOT gravity: flat pink / magenta / red translucent circles on the floor around enemies — do not label those.
+
+NEVER label any of the following:
+- the player's 4 balls / characters (round character portraits, usually with a "1st", "2nd", "3rd", "4th" or
+  "1P", "2P", "3P", "4P" tag above them) — these are NOT enemies;
+- the character cards, HP bar, item counters or buttons in the bottom panel;
+- the top HUD, the big BOSS / ENEMY HP bar, the stage counter;
+- small HP bars under enemies, damage numbers, combo/"Hits" text, attack-turn numbers, effect text, sparkles,
+  coins, items, hearts, lasers and other visual effects;
+- pink / magenta / red translucent circles around enemies (they are NOT gravity barriers, even when every enemy
+  has one); only the pale white / light-green glassy bubble is `gravity`.
+
+Rules:
+- box_2d is [ymin, xmin, ymax, xmax] normalized to 0-1000 relative to the whole image.
+- One entry per object instance. Do not return duplicate boxes for the same object.
+- Only label what you can actually see. If a class is not present, do not output it.
+  If nothing is present, return an empty array [].
+"""
+
+
+# ---------------- 金鑰與 .env（不印、不寫） ----------------
+def read_env() -> Dict[str, str]:
+    out: Dict[str, str] = {}
+    if not os.path.exists(ENV):
+        return out
+    for line in open(ENV, encoding="utf-8"):
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k = k.strip()
+        if k.startswith("export "):
+            k = k[7:].strip()
+        out[k] = v.strip().strip('"').strip("'")
+    return out
+
+
+_SECRETS: List[str] = []
+
+
+def mask(s: Any) -> str:
+    s = str(s)
+    for sec in _SECRETS:
+        if sec:
+            s = s.replace(sec, "***")
+    s = re.sub(r"AIza[0-9A-Za-z_\-]{20,}", "***", s)          # 保險：任何像 Google API key 的字串
+    s = re.sub(r"(key=)[^&\s'\"]+", r"\1***", s)
+    return s
+
+
+def log(*a: Any) -> None:
+    print(mask(" ".join(str(x) for x in a)), flush=True)
+
+
+# ---------------- 共用 ----------------
+def load_meta() -> Dict[str, Any]:
+    if not os.path.exists(META):
+        sys.exit("找不到 ml_work/meta.json：先跑 python3 tools/vision/build_dataset.py")
+    with open(META, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def select(stems: List[str], args: Any) -> List[str]:
+    if getattr(args, "stems", None):
+        want = [s.strip() for s in args.stems.split(",") if s.strip()]
+        missing = [s for s in want if s not in stems]
+        if missing:
+            sys.exit(f"meta.json 裡沒有這些 stem：{missing[:5]}")
+        stems = want
+    if getattr(args, "match", None):
+        rx = re.compile(args.match)
+        stems = [s for s in stems if rx.search(s)]
+    return stems
+
+
+def group_of(stem: str, meta_img: Optional[Dict[str, Any]]) -> str:
+    if meta_img and meta_img.get("split_group"):
+        return meta_img["split_group"]
+    return "__".join(stem.split("__")[:2])
+
+
+def validate(objs: Any) -> Tuple[List[Dict[str, Any]], int]:
+    """API 回傳 → 合法物件（label 在 8 類、4 個 0～1000 整數、min<max）；回 (物件, 丟掉幾個)。"""
+    good, bad = [], 0
+    if not isinstance(objs, list):
+        return [], 1
+    for o in objs:
+        try:
+            lab = o["label"]
+            b = [int(round(float(v))) for v in o["box_2d"]]
+        except (KeyError, TypeError, ValueError):
+            bad += 1
+            continue
+        if lab not in CLASSES or len(b) != 4:
+            bad += 1
+            continue
+        y0, x0, y1, x1 = [min(1000, max(0, v)) for v in b]
+        if y1 <= y0 or x1 <= x0:
+            bad += 1
+            continue
+        good.append({"label": lab, "box_2d": [y0, x0, y1, x1]})
+    return good, bad
+
+
+def gravity_magenta(img: Any, box: List[int]) -> float:
+    """gravity 框內接橢圓外圈（半徑 0.55～0.97）洋紅色像素的比例。img：RGB 的 PIL 圖或陣列。"""
+    import numpy as np
+    a = np.asarray(img, dtype=np.int16)
+    h, w = a.shape[:2]
+    y0, x0, y1, x1 = box
+    X0, X1 = max(0, int(x0 / 1000 * w)), min(w, int(np.ceil(x1 / 1000 * w)))
+    Y0, Y1 = max(0, int(y0 / 1000 * h)), min(h, int(np.ceil(y1 / 1000 * h)))
+    if X1 - X0 < 4 or Y1 - Y0 < 4:
+        return 0.0
+    cx, cy = (x0 + x1) / 2000 * w, (y0 + y1) / 2000 * h
+    rx, ry = max(1.0, (x1 - x0) / 2000 * w), max(1.0, (y1 - y0) / 2000 * h)
+    yy, xx = np.mgrid[Y0:Y1, X0:X1]
+    d = np.sqrt(((xx + 0.5 - cx) / rx) ** 2 + ((yy + 0.5 - cy) / ry) ** 2)
+    m = (d > 0.55) & (d < 0.97)
+    if not m.any():
+        return 0.0
+    p = a[Y0:Y1, X0:X1][m]
+    r, g, b = p[:, 0], p[:, 1], p[:, 2]
+    return float(((r - g > 50) & (b - g > 25)).mean())
+
+
+def block_vivid(img: Any, box: List[int]) -> float:
+    """block 框中間 2/3 裡亮又鮮豔的像素比例（發光圖案、光柱）。"""
+    import numpy as np
+    a = np.asarray(img, dtype=np.int16)
+    h, w = a.shape[:2]
+    y0, x0, y1, x1 = box
+    X0, X1, Y0, Y1 = int(x0 / 1000 * w), int(x1 / 1000 * w), int(y0 / 1000 * h), int(y1 / 1000 * h)
+    dx, dy = (X1 - X0) // 6, (Y1 - Y0) // 6
+    p = a[Y0 + dy:Y1 - dy, X0 + dx:X1 - dx].reshape(-1, 3)
+    if not len(p):
+        return 0.0
+    mx, mn = p.max(1), p.min(1)
+    return float(((mx > 170) & (mx - mn > 70)).mean())
+
+
+def postfilter(objs: List[Dict[str, Any]], img_path: str) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Gemini 改不掉的系統性誤標，在轉 YOLO 前丟掉（labels_raw 保留原樣）。回 (留下, 丟掉＋原因)。
+    兩條，都只看框內顏色、和裝置尺寸無關：粉紅／洋紅的圓被標成 gravity（GRAVITY_MAGENTA_MAX）；
+    發光圖案的地板（roa 弱點板）被標成 block（BLOCK_VIVID_MAX，prompt v2/v3 只修好一半，重跑會再出現）。"""
+    if not any(o["label"] in ("gravity", "block") for o in objs):
+        return objs, []
+    from PIL import Image
+    with Image.open(img_path) as im:
+        img = im.convert("RGB")
+    keep, drop = [], []
+    for o in objs:
+        if o["label"] == "gravity":
+            v = gravity_magenta(img, o["box_2d"])
+            if v > GRAVITY_MAGENTA_MAX:
+                drop.append(dict(o, why=f"gravity 外圈洋紅 {v:.2f}"))
+                continue
+        elif o["label"] == "block":
+            v = block_vivid(img, o["box_2d"])
+            if v > BLOCK_VIVID_MAX:
+                drop.append(dict(o, why=f"block 發光圖案 {v:.2f}"))
+                continue
+        keep.append(o)
+    return keep, drop
+
+
+def atomic_json(path: str, obj: Any) -> None:
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(obj, fh, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+
+
+# ---------------- label ----------------
+def cache_ok(stem: str, model: str) -> bool:
+    """快取要同一個模型、同一版 prompt 才算（換模型全量重跑時，不能默默沿用別的模型標的）。"""
+    p = os.path.join(RAW_DIR, stem + ".json")
+    try:
+        with open(p, encoding="utf-8") as fh:
+            rec = json.load(fh)
+    except (OSError, ValueError):
+        return False
+    return rec.get("model") == model and rec.get("prompt_version") == PROMPT_VERSION
+
+
+class Fatal(Exception):
+    pass
+
+
+def response_schema(types: Any) -> Any:
+    return types.Schema(
+        type=types.Type.ARRAY,
+        items=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "label": types.Schema(type=types.Type.STRING, enum=list(CLASSES)),
+                "box_2d": types.Schema(type=types.Type.ARRAY, items=types.Schema(type=types.Type.INTEGER),
+                                       min_items=4, max_items=4),
+            },
+            required=["label", "box_2d"],
+            property_ordering=["label", "box_2d"],
+        ),
+    )
+
+
+def cmd_label(args: Any) -> None:
+    env = read_env()
+    key = os.environ.get("GEMINI_API_KEY") or env.get("GEMINI_API_KEY")
+    if not key:
+        sys.exit(".env 沒有 GEMINI_API_KEY")
+    _SECRETS.append(key)
+    model = args.model or os.environ.get("GEMINI_VISION_MODEL") or env.get("GEMINI_VISION_MODEL") or DEFAULT_MODEL
+
+    from google import genai
+    from google.genai import errors, types
+
+    meta = load_meta()
+    stems = select([i["stem"] for i in meta["images"]], args)
+    os.makedirs(RAW_DIR, exist_ok=True)
+    todo = [s for s in stems if args.force or not cache_ok(s, model)]
+    cached = len(stems) - len(todo)
+    if args.limit:
+        todo = todo[:args.limit]
+    log(f"模型 {model}　選到 {len(stems)} 張　已有快取 {cached}　這次要送 {len(todo)} 張　workers {args.workers}")
+    if not todo:
+        return
+
+    client = genai.Client(api_key=key, http_options=types.HttpOptions(timeout=args.timeout * 1000))
+    cfg_kw: Dict[str, Any] = dict(
+        system_instruction=None,
+        response_mime_type="application/json",
+        response_schema=response_schema(types),
+        temperature=args.temperature,
+        max_output_tokens=8192,
+    )
+    # 省錢：Gemini 2.x 用 thinking_budget=0 關掉 thinking；3 以後用 thinking_level（預設 minimal）
+    level = args.thinking_level or (None if re.match(r"(models/)?gemini-[12]", model) else "minimal")
+    if level and level != "none":
+        cfg_kw["thinking_config"] = types.ThinkingConfig(thinking_level=level.upper())
+    elif args.thinking_budget >= 0 and level != "none":
+        cfg_kw["thinking_config"] = types.ThinkingConfig(thinking_budget=args.thinking_budget)
+    if args.media_resolution:
+        cfg_kw["media_resolution"] = getattr(types.MediaResolution, "MEDIA_RESOLUTION_" + args.media_resolution.upper())
+    cfg = types.GenerateContentConfig(**cfg_kw)
+    stop = threading.Event()
+    usage = Counter()
+    lock = threading.Lock()
+
+    def one(stem: str) -> str:
+        if stop.is_set():
+            return "skipped"
+        path = os.path.join(IMG_DIR, stem + ".jpg")
+        with open(path, "rb") as fh:
+            data = fh.read()
+        parts = [types.Part.from_bytes(data=data, mime_type="image/jpeg"), PROMPT]
+        last = ""
+        for attempt in range(args.retries + 1):
+            if stop.is_set():
+                return "skipped"
+            t0 = time.time()
+            try:
+                resp = client.models.generate_content(model=model, contents=parts, config=cfg)
+            except errors.APIError as e:
+                code = getattr(e, "code", None)
+                last = f"HTTP {code}: {mask(e)}"
+                if code in (429, 500, 502, 503, 504) or code is None:
+                    pass
+                else:                                  # 400／401／403／404：金鑰、權限、參數錯，重試沒用 → 全部停
+                    stop.set()
+                    raise Fatal(last)
+            except Exception as e:  # noqa: BLE001     逾時、連線中斷
+                last = f"{type(e).__name__}: {mask(e)}"
+            else:
+                text = resp.text or ""
+                try:
+                    objs = json.loads(text)
+                except ValueError:
+                    last = f"JSON 解析失敗（前 200 字）：{mask(text[:200])}"
+                    objs = None
+                if objs is not None:
+                    good, bad = validate(objs)
+                    um = getattr(resp, "usage_metadata", None)
+                    u = {k: getattr(um, k, None) for k in ("prompt_token_count", "candidates_token_count",
+                                                          "thoughts_token_count", "total_token_count")} if um else {}
+                    with lock:
+                        for k, v in u.items():
+                            usage[k] += v or 0
+                    rec = {"stem": stem, "model": model, "prompt_version": PROMPT_VERSION,
+                           "image": f"images/{stem}.jpg", "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                           "latency_s": round(time.time() - t0, 2), "usage": u, "n_invalid": bad,
+                           "objects": good, "raw_text": text}
+                    atomic_json(os.path.join(RAW_DIR, stem + ".json"), rec)
+                    return f"ok {len(good)} 個框" + (f"（丟 {bad} 個不合法）" if bad else "")
+            if attempt < args.retries:
+                delay = min(64.0, 2.0 ** attempt) + random.uniform(0, 1.0)
+                log(f"  {stem} 第 {attempt + 1} 次失敗，{delay:.1f}s 後重試：{last}")
+                time.sleep(delay)
+        return f"fail {last}"
+
+    done = fail = 0
+    fatal = None
+    with ThreadPoolExecutor(max_workers=args.workers) as ex:
+        futs = {ex.submit(one, s): s for s in todo}
+        for fu in as_completed(futs):
+            s = futs[fu]
+            try:
+                r = fu.result()
+            except Fatal as e:
+                fatal = str(e)
+                r = f"FATAL {e}"
+            except Exception as e:  # noqa: BLE001
+                r = f"fail {type(e).__name__}: {mask(e)}"
+            if r.startswith("ok"):
+                done += 1
+            elif r != "skipped":
+                fail += 1
+            log(f"[{done + fail}/{len(todo)}] {s}: {r}")
+    log(f"完成 {done}　失敗 {fail}　token：{dict(usage)}")
+    if fatal:
+        log(f"!! 不可重試的錯誤，已停止全部 worker：{fatal}")
+        sys.exit(2)
+
+
+# ---------------- convert ----------------
+def yolo_lines(objs: List[Dict[str, Any]], W: int, H: int) -> Tuple[List[str], Counter, int]:
+    lines, cnt, drop = [], Counter(), 0
+    for o in objs:
+        if o.get("label") not in CLASSES:
+            drop += 1
+            continue
+        y0, x0, y1, x1 = [min(1000.0, max(0.0, float(v))) for v in o["box_2d"]]
+        if (x1 - x0) / 1000 * W < MIN_PX or (y1 - y0) / 1000 * H < MIN_PX:
+            drop += 1
+            continue
+        c = CLASSES.index(o["label"])
+        cx, cy, w, h = (x0 + x1) / 2000, (y0 + y1) / 2000, (x1 - x0) / 1000, (y1 - y0) / 1000
+        lines.append(f"{c} {cx:.6f} {cy:.6f} {w:.6f} {h:.6f}")
+        cnt[c] += 1
+    return lines, cnt, drop
+
+
+def split_groups(groups: Dict[str, Dict[str, Any]], frac: float, seed: int) -> Tuple[set, List[str]]:
+    """貪婪選 val 的 group：先讓每個類別（由少到多）在 val 至少有一組，再用固定種子補到約 frac 的圖數。
+    只出現在單一 group 的類別留在 train。"""
+    total = sum(g["n"] for g in groups.values())
+    target = frac * total
+    rng = random.Random(seed)
+    names = sorted(groups)
+    rng.shuffle(names)
+    val: set = set()
+    warns: List[str] = []
+    n_val = 0
+    cls_total = Counter()
+    cls_groups: Dict[int, List[str]] = defaultdict(list)
+    for g in names:
+        for c, k in groups[g]["cls"].items():
+            cls_total[c] += k
+            cls_groups[c].append(g)
+    if len(groups) < 2:
+        return val, ["group 少於 2 個，val 會是空的"]
+    for c in sorted(cls_total, key=lambda c: cls_total[c]):
+        if any(c in groups[g]["cls"] for g in val):
+            continue
+        if len(cls_groups[c]) < 2:
+            warns.append(f"類別 {CLASSES[c]} 只出現在 1 個 group（{cls_groups[c][0]}），留在 train")
+            continue
+        # 選含這個類別、圖數最少的 group，但不能拿走這類別大部分的框
+        cand = sorted((g for g in cls_groups[c] if g not in val), key=lambda g: (groups[g]["n"], g))
+        for g in cand:
+            if groups[g]["cls"][c] <= 0.5 * cls_total[c] and n_val + groups[g]["n"] <= target * 1.3:
+                val.add(g)
+                n_val += groups[g]["n"]
+                break
+        else:
+            warns.append(f"類別 {CLASSES[c]} 找不到適合放進 val 的 group")
+    for g in names:
+        if n_val >= target:
+            break
+        if g in val:
+            continue
+        if n_val + groups[g]["n"] > target * 1.15:
+            continue
+        val.add(g)
+        n_val += groups[g]["n"]
+    if len(val) == len(groups):          # 不能全部進 val
+        val.discard(max(val, key=lambda g: groups[g]["n"]))
+    return val, warns
+
+
+def cmd_convert(args: Any) -> None:
+    from PIL import Image
+    meta = load_meta()
+    by_stem = {i["stem"]: i for i in meta["images"]}
+    raws = sorted(f[:-5] for f in os.listdir(RAW_DIR) if f.endswith(".json")) if os.path.isdir(RAW_DIR) else []
+    items = []
+    bad_files = 0
+    for stem in raws:
+        img = os.path.join(IMG_DIR, stem + ".jpg")
+        if not os.path.exists(img):
+            continue
+        try:
+            with open(os.path.join(RAW_DIR, stem + ".json"), encoding="utf-8") as fh:
+                rec = json.load(fh)
+        except ValueError:
+            bad_files += 1
+            continue
+        mi = by_stem.get(stem)
+        if mi and mi.get("out_size"):
+            W, H = mi["out_size"]
+        else:
+            with Image.open(img) as im:
+                W, H = im.size
+        objs, _ = validate(rec.get("objects", []))
+        objs, pf = postfilter(objs, img)
+        lines, cnt, drop = yolo_lines(objs, W, H)
+        items.append({"stem": stem, "img": img, "lines": lines, "cls": cnt, "drop": drop, "pf": len(pf),
+                      "group": group_of(stem, mi)})
+    if not items:
+        sys.exit("labels_raw 沒有可用的標註（先跑 label）")
+    groups: Dict[str, Dict[str, Any]] = {}
+    for it in items:
+        g = groups.setdefault(it["group"], {"n": 0, "cls": Counter()})
+        g["n"] += 1
+        g["cls"].update(it["cls"])
+    val, warns = split_groups(groups, args.val, args.seed)
+
+    for sub in ("images", "labels"):
+        p = os.path.join(DS_DIR, sub)
+        if os.path.isdir(p):
+            shutil.rmtree(p)
+        for sp in ("train", "val"):
+            os.makedirs(os.path.join(p, sp), exist_ok=True)
+    stat = {"train": Counter(), "val": Counter()}
+    nimg = Counter()
+    empty = Counter()
+    dropped = 0
+    pf_total = sum(it["pf"] for it in items)
+    split_rec = {}
+    for it in items:
+        sp = "val" if it["group"] in val else "train"
+        shutil.copyfile(it["img"], os.path.join(DS_DIR, "images", sp, it["stem"] + ".jpg"))
+        with open(os.path.join(DS_DIR, "labels", sp, it["stem"] + ".txt"), "w") as fh:
+            fh.write("\n".join(it["lines"]) + ("\n" if it["lines"] else ""))
+        stat[sp].update(it["cls"])
+        nimg[sp] += 1
+        empty[sp] += 0 if it["lines"] else 1
+        dropped += it["drop"]
+        split_rec[it["stem"]] = {"split": sp, "group": it["group"]}
+    names = "\n".join(f"  {i}: {n}" for i, n in enumerate(CLASSES))
+    with open(os.path.join(DS_DIR, "data.yaml"), "w", encoding="utf-8") as fh:
+        fh.write(f'path: "{DS_DIR}"\ntrain: images/train\nval: images/val\nnc: {len(CLASSES)}\nnames:\n{names}\n')
+    atomic_json(os.path.join(DS_DIR, "split.json"), {"val_frac": args.val, "seed": args.seed,
+                                                    "val_groups": sorted(val), "images": split_rec})
+    print(f"圖：train {nimg['train']}　val {nimg['val']}（{nimg['val'] / max(1, len(items)):.1%}）"
+          f"　group：train {len(groups) - len(val)}　val {len(val)}　空標註圖 train {empty['train']} / val {empty['val']}"
+          f"　丟掉退化框 {dropped}　後處理丟掉 {pf_total}" + (f"　壞快取檔 {bad_files}" if bad_files else ""))
+    print(f"{'類別':<12}{'train':>7}{'val':>7}")
+    for i, n in enumerate(CLASSES):
+        print(f"{i} {n:<10}{stat['train'][i]:>7}{stat['val'][i]:>7}")
+    for w in warns:
+        print("!!", w)
+    if not nimg["val"]:
+        print("!! val 是空的（標註圖太少或只有一個 group），訓練前要先多標一些")
+    print(f"輸出：{DS_DIR}/data.yaml")
+
+
+# ---------------- audit ----------------
+COLORS = {"boss": (255, 40, 40), "enemy": (255, 150, 0), "weakpoint": (255, 255, 0), "move_panel": (0, 200, 255),
+          "warp": (200, 60, 255), "block": (160, 160, 160), "mine": (255, 0, 150), "gravity": (0, 255, 90)}
+
+
+def font(size: int) -> Any:
+    from PIL import ImageFont
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def cmd_audit(args: Any) -> None:
+    from PIL import Image, ImageDraw
+    meta = load_meta()
+    have = {f[:-5] for f in os.listdir(RAW_DIR) if f.endswith(".json") and not f.endswith(".tmp")} if os.path.isdir(RAW_DIR) else set()
+    stems = select([i["stem"] for i in meta["images"] if i["stem"] in have], args)
+    stems = [s for s in stems if s in have]
+    if args.limit:
+        stems = stems[:args.limit]
+    if not stems:
+        sys.exit("沒有已標註的圖可畫（先跑 label）")
+    tw = args.tile_width
+    tiles = []
+    f_box, f_title = font(14), font(13)
+    for s in stems:
+        im = Image.open(os.path.join(IMG_DIR, s + ".jpg")).convert("RGB")
+        W, H = im.size
+        with open(os.path.join(RAW_DIR, s + ".json"), encoding="utf-8") as fh:
+            rec = json.load(fh)
+        objs, bad = validate(rec.get("objects", []))
+        objs, pf = postfilter(objs, os.path.join(IMG_DIR, s + ".jpg"))
+        k = tw / W
+        im = im.resize((tw, round(H * k)), Image.LANCZOS)
+        dr = ImageDraw.Draw(im)
+        for o in pf:                                   # 後處理丟掉的：灰框＋「x」，看得到丟了什麼
+            y0, x0, y1, x1 = o["box_2d"]
+            box = (x0 / 1000 * tw, y0 / 1000 * im.height, x1 / 1000 * tw, y1 / 1000 * im.height)
+            dr.rectangle(box, outline=(110, 110, 110), width=1)
+            dr.text((box[0] + 2, box[1] + 1), "x " + o["label"], fill=(150, 150, 150), font=f_box)
+        for o in objs:
+            y0, x0, y1, x1 = o["box_2d"]
+            box = (x0 / 1000 * tw, y0 / 1000 * im.height, x1 / 1000 * tw, y1 / 1000 * im.height)
+            col = COLORS[o["label"]]
+            dr.rectangle(box, outline=col, width=2)
+            tx, ty = box[0] + 1, max(0, box[1] - 15)
+            dr.rectangle((tx - 1, ty, tx + 7 * len(o["label"]) + 4, ty + 15), fill=(0, 0, 0))
+            dr.text((tx + 1, ty), o["label"], fill=col, font=f_box)
+        cnt = Counter(o["label"] for o in objs)
+        title = (s + "\n" + " ".join(f"{k2}:{v}" for k2, v in sorted(cnt.items())) + (f" invalid:{bad}" if bad else "")
+                 + (f" 後處理丟:{len(pf)}" if pf else ""))
+        tiles.append((im, title))
+    cols = max(1, min(args.cols, len(tiles)))
+    th = max(t[0].height for t in tiles) + 34
+    rows = (len(tiles) + cols - 1) // cols
+    pos, x, y = [], 6, 6
+    for i, n in enumerate(CLASSES):                 # 圖例放不下一排就換行
+        wd = 22 + 9 * len(f"{i} {n}")
+        if x + wd > cols * tw and x > 6:
+            x, y = 6, y + 20
+        pos.append((x, y, i, n))
+        x += wd
+    legend_h = y + 22
+    S = Image.new("RGB", (cols * tw, legend_h + rows * th), (20, 20, 20))
+    dr = ImageDraw.Draw(S)
+    for x, y, i, n in pos:
+        dr.rectangle((x, y, x + 14, y + 14), fill=COLORS[n])
+        dr.text((x + 18, y), f"{i} {n}", fill=(255, 255, 255), font=f_box)
+    for i, (im, title) in enumerate(tiles):
+        x0, y0 = (i % cols) * tw, legend_h + (i // cols) * th
+        S.paste(im, (x0, y0))
+        dr.multiline_text((x0 + 3, y0 + im.height + 1), title, fill=(255, 255, 0), font=f_title, spacing=2)
+    out = args.out or os.path.join(WORK, "audit_pilot.jpg")
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+    S.save(out, quality=88)
+    print(f"{len(tiles)} 張 → {out}")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("label", help="呼叫 Gemini 標註（花錢）")
+    p.add_argument("--limit", type=int, default=0, help="這次最多送幾張（扣掉已快取的之後）")
+    p.add_argument("--stems", help="逗號分隔的 stem")
+    p.add_argument("--match", help="stem 的 regex")
+    p.add_argument("--force", action="store_true", help="已有快取也重標")
+    p.add_argument("--workers", type=int, default=8)
+    p.add_argument("--model", help=f"預設 .env 的 GEMINI_VISION_MODEL，再沒有就 {DEFAULT_MODEL}")
+    p.add_argument("--thinking-budget", type=int, default=0, help="2.5 flash 用 0 關掉 thinking 省錢；-1＝不設定（模型預設）")
+    p.add_argument("--thinking-level", help="minimal/low/medium/high/none；不給時 gemini-2.x 送 thinking_budget，其他模型用 minimal")
+    p.add_argument("--temperature", type=float, default=0.2)
+    p.add_argument("--media-resolution", choices=["low", "medium", "high"], help="不給就用模型預設")
+    p.add_argument("--retries", type=int, default=6)
+    p.add_argument("--timeout", type=int, default=120, help="每次請求逾時秒數")
+    p.set_defaults(fn=cmd_label)
+    p = sub.add_parser("convert", help="labels_raw → YOLO 資料集＋group split")
+    p.add_argument("--val", type=float, default=0.15)
+    p.add_argument("--seed", type=int, default=0)
+    p.set_defaults(fn=cmd_convert)
+    p = sub.add_parser("audit", help="把框畫回原圖")
+    p.add_argument("--out")
+    p.add_argument("--limit", type=int, default=0)
+    p.add_argument("--stems")
+    p.add_argument("--match")
+    p.add_argument("--cols", type=int, default=5)
+    p.add_argument("--tile-width", type=int, default=375)
+    p.set_defaults(fn=cmd_audit)
+    args = ap.parse_args()
+    try:
+        args.fn(args)
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except SystemExit:
+        raise
+    except Exception as e:  # noqa: BLE001     例外訊息也先遮金鑰
+        print(f"錯誤：{type(e).__name__}: {mask(e)}", file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

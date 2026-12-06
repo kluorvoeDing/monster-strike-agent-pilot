@@ -87,3 +87,20 @@
 - **SS**：只在有 BOSS 字樣、該格 OK 亮、裝置量過位置（`PROFILES[...]["ss"]`，目前只有主手機）才放；還沒實測。
 - **收工檢討**（`battle_review`）：至少 10 發、敵人變多比例 ≤10% 才列效果；不能拿來說哪種打法比較好。
 - 換預設打法前，要同關、同隊、同台數交錯比較；有過關不代表比較好。
+
+## 5. ONNX 盤面偵測（2026-12-07，`ms/battle/detector.py`）
+
+- **模型**：`assets/vision/board_v1.onnx`（YOLO11n，約 10.7 MB）＋`board_v1.json`（類別、前處理、門檻、指標）。執行期只用 onnxruntime、numpy、PIL。
+- **8 類（順序固定）**：`boss enemy weakpoint move_panel warp block mine gravity`。輸出座標是 0～1 遊戲座標（x、w 除以 750 寬；y、h 除以圖高）。
+- **前處理**：先 `view.load` 成寬 750 的遊戲圖，再 letterbox 到 640（長邊等比縮、灰 114 補邊），和訓練完全一樣，不能直接丟原始截圖。
+- **開關**：環境變數 `MS_USE_ONNX`（預設 1；`0` 關掉，每次呼叫都重讀）。`view.targets()` 只在「該關沒有 BOSS 樣板檔」時才加入 ONNX BOSS，有樣板的關卡行為不變。
+  - 採用：信心 ≥0.50 直接用；0.30～0.50 要有上方紫色大血條；框裡有小血條的不算。碰撞半寬 ＝ `ONNX_BOSS_K`（0.55）×（框半寬＋框半高）／2。
+- **耗時**：主環境單幀 detect 中位數約 21 ms（100 次，含前處理與 NMS，M4、onnxruntime CPU 4 執行緒）。
+- **驗證基線**（val 93 張，總 mAP50 0.840）：每類為 mAP50／Recall／val 框數。
+  - boss 0.963／0.938／64、enemy 0.972／0.930／257、weakpoint 0.932／0.824／72、move_panel 1.000／1.000／3、
+    warp 0.966／0.960／50、block 0.934／0.911／36、mine 0.256／0.000／18、gravity 0.693／0.692／26。
+- **已知限制**：
+  - `mine` 實質失效，預設不輸出（要看得給 `include_unreliable=True`）；`move_panel` val 只有 3 框、`gravity` 只有 0.69，下游用之前自己再確認。
+  - 標註是 Gemini 自動標註，沒有人工逐框校正；指標是對自動標註的一致度，不等於真實準度。
+  - BOSS 框是整張立繪，碰撞半寬用係數 0.55 估，誤差約 29 u。
+- **重訓**：`python3 tools/vision/build_dataset.py` → `python3 tools/vision/auto_label_gemini.py label`（花 API 費用）→ `python3 tools/vision/auto_label_gemini.py convert` → `.venv-ml/bin/python tools/vision/train_yolo.py`。`.venv-ml/`、`ml_work/`、`.env` 都不進版控。

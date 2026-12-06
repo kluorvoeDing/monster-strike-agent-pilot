@@ -3,7 +3,8 @@
 
 - 敵人：用小血條的外框找（黑框、上下兩條灰白線，中間是血量）。這個外框和屬性、關卡背景無關。
   舊的 ms_pilot.core.vision.detect_enemies 還要求血條左邊是火屬性圖示，換一關就全部找不到。
-- BOSS 的血條在畫面最上面，身體附近沒有小血條：用每一關的位置樣板找（find_boss）；沒做樣板的關卡找不到 BOSS。
+- BOSS 的血條在畫面最上面，身體附近沒有小血條：用每一關的位置樣板找（find_boss）；沒做樣板的關卡在 targets 裡改用
+  ONNX 盤面偵測（detect_board／onnx_bosses，ms/battle/detector.py；MS_USE_ONNX=0 關掉就找不到 BOSS）。
 - 球：1st～4th 標籤。會不會標是每個帳號自己的遊戲設定，單人也一樣（2026-12-01 更正：原本寫「單人沒有標籤」是錯的）；
   沒有標的帳號用球自己的樣子找（ball_tracker.py）。先用樣板比對（see_balls），四種裝置都驗證過：
   2026-11-30 有標的 333 個全部對上（最低 0.88），沒標的最高 0.54；OCR 在 29 張戰鬥圖只讀到 47 個，樣板讀到 109 個。不用 1P～4P：那是玩家編號，
@@ -100,10 +101,95 @@ BODY_DY, BODY_R = 74, 55
 
 
 def targets(png: str, rect: Tuple[float, float, float, float], stage: str) -> List[Dict[str, Any]]:
-    """這張畫面的小怪＋BOSS（boss=True），給選路線用。"""
+    """這張畫面的小怪＋BOSS（boss=True），給選路線用。
+    小怪一律用血條（bar_frames）；BOSS 有手做樣板的關卡（assets/boss/<關卡>.npz）只用樣板，行為和以前一樣。
+    **沒有樣板的關卡**（包括 stage=""）才用 ONNX 偵測（onnx_bosses；MS_USE_ONNX=0 關掉），回來的 BOSS 帶 src="onnx"、conf。"""
     a = load(png, rect)
-    b = find_boss(a, stage)
-    return enemies_in(a) + ([dict(b, boss=True)] if b else [])
+    es = enemies_in(a)
+    if has_boss_templates(stage):
+        b = find_boss(a, stage)
+        return es + ([dict(b, boss=True)] if b else [])
+    return es + onnx_bosses(a, es)
+
+
+def detect_board(a: Any, conf: Any = None) -> Any:
+    """通用盤面偵測（ms/battle/detector.py，board_v1.onnx）。a：load() 的陣列。
+    回 BoardDetections：by_class["boss"／"enemy"／...] = [{x, y, x0, y0, x1, y1, w, h, conf}]，座標慣例同本檔
+    （x、w 除以寬，y、h 除以高）。MS_USE_ONNX=0、模型不存在或載入失敗時回空結果（ok=False），不丟例外。
+    conf：{類別: 門檻} 覆寫 board_v1.json 的預設門檻。"""
+    from ms.battle import detector as DT
+    return DT.detect(a, conf)
+
+
+# ---------- 沒有樣板的關卡：用 ONNX 找 BOSS（2026-12-07） ----------
+# 採用條件（board_v1.json 的 boss 預設門檻 0.766 是 val F1 最佳點；這裡另外用較低的底線取候選，再分兩段）：
+# - 信心 >= ONNX_BOSS_MIN：直接採用。
+# - ONNX_BOSS_FLOOR <= 信心 < ONNX_BOSS_MIN：要畫面上方有紫色大血條（top_bar）才採用。
+#   依據：2026-12-07 用 589 張 iPhone 7／8 出手前截圖（書庫、訓練）：有 >=0.766 BOSS 框的 382 張有 381 張看得到紫色血條，
+#   ONNX 什麼 BOSS 都沒找到的 187 張有 186 張看不到。紫色血條在「ENEMY」波也會出現（那時場上是中頭目，模型也標成 boss），
+#   所以它是「場上有大隻的」的證據，不是「這一波是 BOSS 戰」的證據；只拿來撐低信心的框，不單獨成立。
+#   val（93 張）0.30～0.50 的 BOSS 框 2 個都是誤認（特效、紅色徽章），0.50～0.766 3 個對 1 個；樣本很少，只能當參考。
+# - 框裡（水平中間、下半部到框下緣再往下 ONNX_BAR_DY）有小血條的不算：那是已經用血條找到的大隻小怪（龍騎士、蝸牛等）。
+#   2026-12-07 同一批 589 張：這條拿掉 20 個框（其中 >=0.766 的 8 個），20 個逐張看圖都是腳下有小血條的小怪，沒有真 BOSS。
+ONNX_BOSS_MIN = 0.50
+ONNX_BOSS_FLOOR = 0.30
+ONNX_BOSS_MAX = 3                # 一張最多幾隻（信心高到低）
+ONNX_BAR_DX, ONNX_BAR_DY = 0.30, 0.03     # 血條離框中心的水平距離（框寬的比例）、框下緣往下多少（畫面高的比例）
+# ONNX 的 BOSS 框是整張立繪，物理碰撞範圍小得多。碰撞框半寬＝ONNX_BOSS_K ×（框半寬＋框半高）／2（u），中心＝框中心。
+# 校準（2026-12-07，一次性分析腳本沒進版控；資料都是真實紀錄）：
+# - 羅亞（assets/boss/roa.npz 的 hit＝錄影量過的碰撞框，半寬 108.5、半高 105 u）：tools/fixtures/terrain/roa_{left,top,bottom}.jpg
+#   3 張（同一隻 BOSS，N≈1）ONNX 框半寬 184～186 u → 半寬比 0.582～0.590；半高比 0.576～0.723（中位 0.599）；
+#   框中心比碰撞框中心偏右 10～12 u、y 差 -34～+3 u（中位 -9）。
+# - 書庫無陷阱（iPhone 8，tools/hitbox_points.collect 的反彈點，317 發錄影）：撞到「不是小怪、也不是隊友」的反彈點、
+#   最靠近 ONNX BOSS 框（>=0.50）而且面對得上的 33 點（17 場、多隻不同 BOSS）：（球心到框中心距離－球半徑 40）／框半寬或半高
+#   中位數 0.586（左右面 11 點中位 0.446、上下面 22 點中位 0.633），四分位 0.38～0.74。取 0.58 時平均絕對誤差 28.8 u、
+#   取 0.55 時 28.8 u（實際比預測大，中位 5 u）。
+# 兩組中位數都約 0.585；誤差很大（約 29 u，比 planner.NOISE 的位置誤差 14 u 大一倍），所以取稍小的 0.55
+# （寧可少算碰到，也不要規劃出擦不到的路線）。kemono 的 r 是目測，沒拿來校準。
+ONNX_BOSS_K = 0.55
+
+
+def top_bar(a: Any) -> bool:
+    """畫面上方（高度 3%～20%）有沒有紫色的 BOSS／ENEMY 大血條外框：某一列有 >=30% 是紫色。
+    2026-12-07 量：iPhone 7／8 在 7.8%（589 張出手前截圖）；main16pm 的遊戲畫面上下有黑邊，在 16% 左右（只到 14% 時全部漏掉）。
+    訓練資料的 750 寬裁圖：main16pm reizetsu 有 BOSS 標註 42/42 張是 True、沒標註 2/23；羈絆 有標註 5/8、沒標註 0/28；
+    iPad 有標註 7/10、沒標註 1/41。iPhone 7／8 的結果和只看 3%～14% 時完全一樣。"""
+    import numpy as np
+    h = a.shape[0]
+    t = np.asarray(a[int(0.03 * h): int(0.20 * h)], dtype=np.int32)
+    if not t.size:
+        return False
+    p = (t[..., 0] - t[..., 1] > 40) & (t[..., 2] - t[..., 1] > 60) & (t[..., 2] > 120)
+    return bool(p.mean(axis=1).max() >= 0.30)
+
+
+def onnx_bosses(a: Any, es: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """沒有樣板的關卡：ONNX 找到的 BOSS → 和 find_boss 相容的 dict（boss=True、x、y、r），多帶 src="onnx"、conf、
+    box=[x0, y0, x1, y1]。沒有 hit／base（沒量過，planner.box_of 會套 scale 穩健倍數）、沒有 bar_x（hitbox_points、
+    enemy_contacts 靠這個略過 BOSS）。es：同一張圖的 enemies_in（去掉已經用血條找到的大隻小怪）。
+    MS_USE_ONNX=0 或模型不能用就回 []。"""
+    det = detect_board(a, {"boss": ONNX_BOSS_FLOOR})
+    if not det.ok:
+        return []
+    h, w = a.shape[:2]
+    bar = None
+    out: List[Dict[str, Any]] = []
+    for b in det.by_class.get("boss", []):
+        if len(out) >= ONNX_BOSS_MAX:
+            break
+        if b["conf"] < ONNX_BOSS_MIN:
+            if bar is None:
+                bar = top_bar(a)
+            if not bar:
+                continue
+        if any(abs(e["bar_x"] - b["x"]) < ONNX_BAR_DX * b["w"] and b["y"] <= e["bar_y"] <= b["y1"] + ONNX_BAR_DY
+               for e in es if "bar_x" in e):
+            continue
+        r = ONNX_BOSS_K * (b["w"] * w + b["h"] * h) / 4 / w
+        out.append({"name": "onnx", "x": float(b["x"]), "y": float(b["y"]), "r": round(float(r), 4),
+                    "score": float(b["conf"]), "conf": float(b["conf"]), "src": "onnx",
+                    "box": [float(b["x0"]), float(b["y0"]), float(b["x1"]), float(b["y1"])], "boss": True})
+    return out
 
 
 def enemies(png: str, rect: Tuple[float, float, float, float]) -> List[Dict[str, float]]:
@@ -143,10 +229,8 @@ def ncc(p: Any, t: Any) -> float:
     return float((p * t).sum() / np.sqrt((p * p).sum() * (t * t).sum() + 1e-6))
 
 
-def find_boss(a: Any, stage: str) -> Any:
-    """這一關的 BOSS 現在在哪：{name, x, y, r, score}；沒有樣板或都不像就回 None。
-    量過碰撞範圍的多回 base（平常的位置）、hit（中心偏右、偏下、半寬、半高，單位 u）：BOSS 會上下晃，
-    碰撞範圍跟著晃，但撞到時晃到哪裡沒辦法先知道，所以用平常的位置（2026-12-01 羅亞影片）。"""
+def _boss_templates(stage: str) -> Dict[str, Any]:
+    """這一關的 BOSS 樣板（第一次讀檔後快取）；沒有就是空的。"""
     import numpy as np
     with _tpl_lock:
         if stage not in _boss:
@@ -158,7 +242,19 @@ def find_boss(a: Any, stage: str) -> Any:
                                    [float(v) for v in z["h_" + k[2:]]] if "h_" + k[2:] in z.files else None)
                            for k in z.files if k.startswith("t_")}
             _boss[stage] = got
-        tpl = _boss[stage]
+        return _boss[stage]
+
+
+def has_boss_templates(stage: str) -> bool:
+    """這一關有沒有手做的 BOSS 樣板（有的話 targets 只用樣板，不跑 ONNX）。"""
+    return bool(_boss_templates(stage))
+
+
+def find_boss(a: Any, stage: str) -> Any:
+    """這一關的 BOSS 現在在哪：{name, x, y, r, score}；沒有樣板或都不像就回 None。
+    量過碰撞範圍的多回 base（平常的位置）、hit（中心偏右、偏下、半寬、半高，單位 u）：BOSS 會上下晃，
+    碰撞範圍跟著晃，但撞到時晃到哪裡沒辦法先知道，所以用平常的位置（2026-12-01 羅亞影片）。"""
+    tpl = _boss_templates(stage)
     if not tpl:
         return None
     h, w = a.shape[:2]

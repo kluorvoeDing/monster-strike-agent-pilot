@@ -1,0 +1,240 @@
+"""
+戰鬥盤面物件偵測（2026-12-07，board_v1.onnx：YOLO11n，8 類）。只讀圖，不碰手機。
+
+執行期只用 onnxruntime、numpy、PIL（不 import torch／ultralytics）。模型、說明檔不存在或 onnxruntime 載入失敗時
+一律回空結果（BoardDetections.ok=False），不丟例外——呼叫端照舊走手做的判斷。
+
+輸入：`ms.battle.view.load(png, rect)` 的陣列（寬 750 的遊戲畫面，int16 或 uint8，RGB）。訓練圖就是這個陣列存成
+JPEG，再 letterbox（等比縮到長邊 640、灰 114 置中補邊）。這裡的前處理必須和訓練一模一樣（assets/vision/board_v1.json
+的 crop_spec），所以**不要**直接把原始截圖丟進來。
+
+座標慣例（和 view.enemies_in／find_boss 一樣，遊戲座標 0～1）：
+- x、x0、x1、w 除以遊戲圖的「寬」（750）；
+- y、y0、y1、h 除以遊戲圖的「高」（750x1334 → 1334；main16pm 1630；iPad 1282）。
+  所以 w 和 h 的分母不同，正方形的東西 w != h；要換成 u（寬 750 的像素）用 x*750、y*750/aspect（planner.to_u）。
+每個框：{x, y（框中心）, x0, y0, x1, y1, w, h, conf}，數值都是 Python float。
+
+類別（順序固定）：boss enemy weakpoint move_panel warp block mine gravity。
+- mine（地雷）**預設不輸出**：val 召回率 0（R=0），Gemini 自動標註多半是誤標，模型實質失效（board_v1.json 的
+  unreliable_classes）。要看原始輸出得自己給 include_unreliable=True，結果放在 BoardDetections.unreliable，不混進 by_class。
+- move_panel 的 val 只有 3 個框，指標不可信；gravity 的 mAP50 只有 0.69。下游用之前自己再確認。
+
+開關：環境變數 MS_USE_ONNX（預設 "1"；"0" 關掉）。**每次呼叫都重讀**，方便 A/B。關掉時 detect 回空結果、
+view.targets 走舊行為。
+"""
+import json
+import os
+import threading
+from typing import Any, Dict, List, Optional
+
+from ms import ROOT
+
+MODEL_PATH = os.path.join(ROOT, "assets", "vision", "board_v1.onnx")
+INFO_PATH = os.path.join(ROOT, "assets", "vision", "board_v1.json")
+CLASSES = ("boss", "enemy", "weakpoint", "move_panel", "warp", "block", "mine", "gravity")
+# 不可靠、預設不輸出的類別（原因同 board_v1.json 的 unreliable_classes）
+UNRELIABLE = frozenset({"mine"})
+IMGSZ = 640
+PAD = 114
+# onnxruntime 執行緒數：M4 有 4 顆效能核。2026-12-07 主環境量（roa_left.jpg，整個 detect 含前處理與 NMS，100 次中位數）：
+# 預設（全部 10 核）28.9 ms、2 執行緒 24.8、4 執行緒 22.1、6 執行緒 32.3、8 執行緒 36.8（多了會排到效率核被拖慢）。
+# 其中推論約 18.5 ms、PIL 縮放 2.8 ms、其他 <1 ms。關掉 spinning 或記憶體 arena 都比較慢（20.6／20.5 ms 推論）。
+# CoreML EP（onnxruntime 內建，不用新套件）推論 4.4 ms，但輸出和 CPU 不一樣（框座標最多差 9 px、分數差 0.009，像是 fp16），
+# 門檻附近的框會進進出出，所以不用；要用得先另外驗過整個 val。
+THREADS = 4
+
+
+def enabled() -> bool:
+    """MS_USE_ONNX 不是 "0" 就開（每次呼叫都讀，A/B 不用重開程式）。"""
+    return os.environ.get("MS_USE_ONNX", "1").strip() != "0"
+
+
+class BoardDetections:
+    """一張畫面的偵測結果。by_class[類別名] = [{x, y, x0, y0, x1, y1, w, h, conf}, ...]（信心高到低）。
+    ok=False：沒跑（開關關掉、模型不存在、載入或推論失敗），每一類都是空的；why 說明原因。"""
+
+    __slots__ = ("by_class", "ok", "why", "unreliable", "ms")
+
+    def __init__(self, by_class: Optional[Dict[str, List[Dict[str, float]]]] = None, ok: bool = False,
+                 why: str = "", unreliable: Optional[Dict[str, List[Dict[str, float]]]] = None, ms: float = 0.0):
+        self.by_class = {c: [] for c in CLASSES if c not in UNRELIABLE}
+        self.by_class.update(by_class or {})
+        self.ok, self.why, self.ms = ok, why, ms
+        self.unreliable = unreliable or {}
+
+    def __getitem__(self, cls: str) -> List[Dict[str, float]]:
+        return self.by_class.get(cls, [])
+
+    def __getattr__(self, cls: str) -> List[Dict[str, float]]:
+        if cls in CLASSES:
+            return self.by_class.get(cls, [])
+        raise AttributeError(cls)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {"ok": self.ok, "why": self.why, **{c: list(v) for c, v in self.by_class.items()}}
+
+    def __repr__(self) -> str:
+        n = ", ".join(f"{c}={len(v)}" for c, v in self.by_class.items() if v)
+        return f"BoardDetections(ok={self.ok}, {n or self.why or '空'})"
+
+
+def _nms(boxes: Any, scores: Any, cls: Any, iou_thr: float) -> List[int]:
+    """分類別貪婪 NMS（純 NumPy）。boxes：(N,4) xyxy。回傳保留的索引（各類別內信心高到低）。"""
+    import numpy as np
+    keep: List[int] = []
+    for c in np.unique(cls):
+        idx = np.flatnonzero(cls == c)
+        idx = idx[np.argsort(-scores[idx], kind="stable")]
+        while idx.size:
+            i = int(idx[0])
+            keep.append(i)
+            if idx.size == 1:
+                break
+            rest = idx[1:]
+            xx1 = np.maximum(boxes[i, 0], boxes[rest, 0])
+            yy1 = np.maximum(boxes[i, 1], boxes[rest, 1])
+            xx2 = np.minimum(boxes[i, 2], boxes[rest, 2])
+            yy2 = np.minimum(boxes[i, 3], boxes[rest, 3])
+            inter = np.clip(xx2 - xx1, 0, None) * np.clip(yy2 - yy1, 0, None)
+            a = (boxes[i, 2] - boxes[i, 0]) * (boxes[i, 3] - boxes[i, 1])
+            b = (boxes[rest, 2] - boxes[rest, 0]) * (boxes[rest, 3] - boxes[rest, 1])
+            idx = rest[inter / (a + b - inter + 1e-9) <= iou_thr]
+    return keep
+
+
+class BoardDetector:
+    """board_v1.onnx 的包裝：第一次 detect 才載入模型（加鎖，多台裝置的執行緒可以同時呼叫）。
+    conf：各類門檻覆寫 {類別: 門檻}；沒給的類別用 board_v1.json 的 conf_threshold.per_class（val F1 最佳點）。"""
+
+    def __init__(self, model_path: str = MODEL_PATH, info_path: str = INFO_PATH, threads: int = THREADS):
+        self.model_path, self.info_path, self.threads = model_path, info_path, threads
+        self._lock = threading.Lock()
+        self._sess: Any = None
+        self._in_name = ""
+        self._buf: Any = None
+        self._why = ""              # 載入失敗的原因（失敗一次就不再試，免得每一幀都重讀檔）
+        self.conf: Dict[str, float] = {}
+        self.iou = 0.5
+
+    # ---------- 載入 ----------
+    def _load(self) -> bool:
+        if self._sess is not None:
+            return True
+        if self._why:
+            return False
+        with self._lock:
+            if self._sess is not None or self._why:
+                return self._sess is not None
+            try:
+                if not os.path.exists(self.model_path):
+                    raise FileNotFoundError(f"沒有模型檔 {os.path.basename(self.model_path)}")
+                with open(self.info_path, encoding="utf-8") as fh:
+                    info = json.load(fh)
+                if tuple(info.get("classes", ())) != CLASSES or int(info.get("imgsz", IMGSZ)) != IMGSZ:
+                    raise ValueError("board json 的類別順序或 imgsz 和程式不一樣")
+                th = info.get("conf_threshold", {})
+                per = th.get("per_class", {})
+                self.conf = {c: float(per.get(c, th.get("default", 0.4))) for c in CLASSES}
+                self.iou = float(info.get("iou_nms", 0.5))
+                import numpy as np
+                import onnxruntime as ort
+                so = ort.SessionOptions()
+                so.intra_op_num_threads = self.threads
+                so.inter_op_num_threads = 1
+                so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+                so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+                so.log_severity_level = 3
+                sess = ort.InferenceSession(self.model_path, sess_options=so, providers=["CPUExecutionProvider"])
+                self._in_name = sess.get_inputs()[0].name
+                self._buf = np.full((1, 3, IMGSZ, IMGSZ), PAD / 255.0, dtype=np.float32)
+                self._sess = sess
+            except Exception as e:          # 沒裝 onnxruntime、檔案壞掉……：退回空結果
+                self._why = f"{type(e).__name__}: {e}"
+                return False
+        return True
+
+    # ---------- 偵測 ----------
+    def detect(self, a: Any, conf: Optional[Dict[str, float]] = None, include_unreliable: bool = False) -> BoardDetections:
+        """a：view.load 的陣列（H×W×3，RGB，寬 750）。回傳 BoardDetections；任何失敗都回 ok=False 的空結果。"""
+        import time
+        if not enabled():
+            return BoardDetections(why="MS_USE_ONNX=0")
+        if not self._load():
+            return BoardDetections(why=self._why)
+        t0 = time.perf_counter()
+        try:
+            got, bad = self._run(a, conf or {}, include_unreliable)
+        except Exception as e:
+            return BoardDetections(why=f"{type(e).__name__}: {e}")
+        return BoardDetections(got, ok=True, unreliable=bad, ms=round((time.perf_counter() - t0) * 1000, 1))
+
+    def _run(self, a: Any, conf: Dict[str, float], include_unreliable: bool):
+        import numpy as np
+        from PIL import Image
+        h, w = int(a.shape[0]), int(a.shape[1])
+        if a.ndim != 3 or a.shape[2] != 3 or h < 8 or w < 8:
+            raise ValueError(f"圖的形狀不對 {a.shape}")
+        # letterbox：和 ultralytics LetterBox 一樣（長邊 640、等比、置中補 114）。訓練時圖是 view.load 存的 JPEG；
+        # 這裡直接用同一個陣列（clip 到 0～255 轉 uint8，等於訓練存檔前那一步）。
+        r = IMGSZ / max(w, h)
+        nw, nh = round(w * r), round(h * r)
+        px, py = (IMGSZ - nw) // 2, (IMGSZ - nh) // 2
+        u8 = a if a.dtype == np.uint8 else np.clip(a, 0, 255).astype(np.uint8)
+        im = np.asarray(Image.fromarray(u8, "RGB").resize((nw, nh), Image.BILINEAR), dtype=np.float32)
+        with self._lock:             # 輸入緩衝共用：同時兩幀要排隊（onnxruntime 本身也是吃滿 4 顆核，並行沒有比較快）
+            buf = self._buf
+            buf[0, :, py:py + nh, px:px + nw] = im.transpose(2, 0, 1)
+            buf[0, :, py:py + nh, px:px + nw] *= 1.0 / 255.0
+            out = self._sess.run(None, {self._in_name: buf})[0][0]      # (4+nc, 8400)
+        sc = out[4:]
+        best = sc.max(0)
+        thr = {c: float(conf.get(c, self.conf[c])) for c in CLASSES}
+        cand = np.flatnonzero(best >= min(thr.values()))
+        res: Dict[str, List[Dict[str, float]]] = {c: [] for c in CLASSES if c not in UNRELIABLE}
+        bad: Dict[str, List[Dict[str, float]]] = {}
+        if not cand.size:
+            return res, bad
+        cls = sc[:, cand].argmax(0)
+        score = best[cand]
+        ok = score >= np.array([thr[c] for c in CLASSES], dtype=np.float32)[cls]
+        cand, cls, score = cand[ok], cls[ok], score[ok]
+        if not cand.size:
+            return res, bad
+        cx, cy, bw, bh = out[0, cand], out[1, cand], out[2, cand], out[3, cand]
+        xyxy = np.stack([cx - bw / 2, cy - bh / 2, cx + bw / 2, cy + bh / 2], 1)
+        for i in _nms(xyxy, score, cls, self.iou):
+            name = CLASSES[int(cls[i])]
+            if name in UNRELIABLE and not include_unreliable:
+                continue
+            x0 = max(0.0, (float(xyxy[i, 0]) - px) / r / w)
+            x1 = min(1.0, (float(xyxy[i, 2]) - px) / r / w)
+            y0 = max(0.0, (float(xyxy[i, 1]) - py) / r / h)
+            y1 = min(1.0, (float(xyxy[i, 3]) - py) / r / h)
+            if x1 <= x0 or y1 <= y0:
+                continue
+            d = {"x": round((x0 + x1) / 2, 4), "y": round((y0 + y1) / 2, 4), "x0": round(x0, 4), "y0": round(y0, 4),
+                 "x1": round(x1, 4), "y1": round(y1, 4), "w": round(x1 - x0, 4), "h": round(y1 - y0, 4),
+                 "conf": round(float(score[i]), 3)}
+            (bad.setdefault(name, []) if name in UNRELIABLE else res[name]).append(d)
+        for v in list(res.values()) + list(bad.values()):
+            v.sort(key=lambda d: -d["conf"])
+        return res, bad
+
+
+_default: Optional[BoardDetector] = None
+_default_lock = threading.Lock()
+
+
+def default() -> BoardDetector:
+    """共用的偵測器（整個程式只載入一次模型）。"""
+    global _default
+    if _default is None:
+        with _default_lock:
+            if _default is None:
+                _default = BoardDetector()
+    return _default
+
+
+def detect(a: Any, conf: Optional[Dict[str, float]] = None, include_unreliable: bool = False) -> BoardDetections:
+    """用共用的偵測器看一張 view.load 的陣列。MS_USE_ONNX=0 時回空結果。"""
+    return default().detect(a, conf, include_unreliable)

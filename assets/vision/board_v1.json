@@ -1,0 +1,213 @@
+{
+ "name": "board_v1",
+ "classes": [
+  "boss",
+  "enemy",
+  "weakpoint",
+  "move_panel",
+  "warp",
+  "block",
+  "mine",
+  "gravity"
+ ],
+ "imgsz": 640,
+ "crop_spec": {
+  "out_width": 750,
+  "method": "ms.battle.view.load：PIL 開圖 convert('RGB') → crop(round(x0*W), round(y0*H), round(x1*W), round(y1*H)) → 寬不是 750 才 resize((750, round(h*750/w)), LANCZOS)；view.load 回傳 int16，存檔前 clip 0～255 轉 uint8",
+  "saved_as": "JPEG quality 95（RGB）",
+  "train": {
+   "imgsz": 640,
+   "letterbox": true,
+   "pad_value": 114,
+   "note": "長邊縮到 640、等比、短邊補灰 114（ultralytics 預設）；推論端同樣先 view.load 再 letterbox"
+  },
+  "box_coords": "YOLO 標註以 750 寬輸出圖為準（0～1 正規化）；要回遊戲座標直接用 0～1 值（遊戲座標＝裁切後畫面）",
+  "sizes": {
+   "750x1334": {
+    "profile": "iphone8/iphone7",
+    "rect": [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ],
+    "crop_px": [
+     0,
+     0,
+     750,
+     1334
+    ],
+    "out_size": [
+     750,
+     1334
+    ]
+   },
+   "552x1200": {
+    "profile": "main16pm",
+    "rect": [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ],
+    "crop_px": [
+     0,
+     0,
+     552,
+     1200
+    ],
+    "out_size": [
+     750,
+     1630
+    ]
+   },
+   "1200x838": {
+    "profile": "ipad",
+    "rect": [
+     0.3025,
+     0.0334,
+     0.6975,
+     1.0
+    ],
+    "crop_px": [
+     363,
+     28,
+     837,
+     838
+    ],
+    "out_size": [
+     750,
+     1282
+    ]
+   }
+  },
+  "other_sizes": "略過（計數在 stats.skipped_size）",
+  "letterbox": "等比縮放（長邊到 640）後以灰 114 置中補邊成 640x640；輸出框座標為 640 letterbox 像素，回原圖要先扣補邊再除縮放比"
+ },
+ "input": {
+  "name": "images",
+  "shape": [
+   1,
+   3,
+   640,
+   640
+  ],
+  "dtype": "float32",
+  "color": "RGB",
+  "scale": "/255（0～1）",
+  "layout": "NCHW"
+ },
+ "output": {
+  "name": "output0",
+  "shape": [
+   1,
+   12,
+   8400
+  ],
+  "format": "(1, 4+nc, 8400)：前 4 列是 cx, cy, w, h（640 letterbox 像素），後 nc 列是各類別分數（已 sigmoid，沒有 objectness）；未做 NMS，推論端自行 conf 篩選＋NMS"
+ },
+ "conf_threshold": {
+  "default": 0.398,
+  "per_class": {
+   "boss": 0.766,
+   "enemy": 0.398,
+   "weakpoint": 0.261,
+   "move_panel": 0.945,
+   "warp": 0.704,
+   "block": 0.365,
+   "mine": 0.055,
+   "gravity": 0.589
+  },
+  "note": "取自 val 的 F1 最佳點；val 沒有樣本的類別用 0.25。val 樣本少，僅供參考"
+ },
+ "iou_nms": 0.5,
+ "trained": "2026-12-07",
+ "base_model": "yolo11n.pt",
+ "device": "mps",
+ "epochs_planned": 60,
+ "train_seconds": 838.9,
+ "onnx_opset": 17,
+ "split_seed": 16,
+ "dataset": {
+  "train_images": 467,
+  "val_images": 93
+ },
+ "metrics": {
+  "mAP50": 0.8396,
+  "mAP50-95": 0.6363,
+  "val_images": 93,
+  "per_class": {
+   "boss": {
+    "instances": 64,
+    "precision": 0.8744,
+    "recall": 0.9375,
+    "mAP50": 0.963,
+    "mAP50-95": 0.7591
+   },
+   "enemy": {
+    "instances": 257,
+    "precision": 0.9297,
+    "recall": 0.93,
+    "mAP50": 0.9723,
+    "mAP50-95": 0.721
+   },
+   "weakpoint": {
+    "instances": 72,
+    "precision": 1.0,
+    "recall": 0.824,
+    "mAP50": 0.9322,
+    "mAP50-95": 0.5111
+   },
+   "move_panel": {
+    "instances": 3,
+    "precision": 0.8371,
+    "recall": 1.0,
+    "mAP50": 1.0,
+    "mAP50-95": 0.8112
+   },
+   "warp": {
+    "instances": 50,
+    "precision": 0.9483,
+    "recall": 0.96,
+    "mAP50": 0.9663,
+    "mAP50-95": 0.7881
+   },
+   "block": {
+    "instances": 36,
+    "precision": 0.9162,
+    "recall": 0.9113,
+    "mAP50": 0.9337,
+    "mAP50-95": 0.8187
+   },
+   "mine": {
+    "instances": 18,
+    "precision": 1.0,
+    "recall": 0.0,
+    "mAP50": 0.2562,
+    "mAP50-95": 0.0943
+   },
+   "gravity": {
+    "instances": 26,
+    "precision": 0.8757,
+    "recall": 0.6923,
+    "mAP50": 0.6931,
+    "mAP50-95": 0.5867
+   }
+  }
+ },
+ "label_source": {
+  "tool": "Gemini 自動標註（tools/vision/auto_label_gemini.py）",
+  "model": "gemini-3.5-flash",
+  "prompt_version": 3,
+  "note": "標註未經人工逐框校正，指標是對自動標註的一致度"
+ },
+ "unreliable_classes": {
+  "mine": "val 召回率 0（R=0，18 框全漏；主環境 0.055 門檻重算 R 0.28／P 0.29），Gemini 自動標註多為誤標，模型實質失效。ms/battle/detector.py 預設不輸出這一類（要看得給 include_unreliable=True，結果另外放在 unreliable）。"
+ },
+ "runtime": {
+  "module": "ms/battle/detector.py（BoardDetector／detect）＋ ms/battle/view.py（detect_board、targets 沒有 BOSS 樣板的關卡才用）",
+  "switch": "環境變數 MS_USE_ONNX（預設 1；0 關掉，每次呼叫都重讀）",
+  "deps": "onnxruntime、numpy、PIL（不用 torch／ultralytics）",
+  "coords": "輸出 0～1 遊戲座標：x、x0、x1、w 除以 750 寬遊戲圖的寬；y、y0、y1、h 除以它的高"
+ }
+}

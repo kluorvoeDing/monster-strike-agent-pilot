@@ -52,3 +52,7 @@ team_shots/
 
 # Build output (regenerate with app/build.sh)
 app/build/
+
+# ML training sandbox (isolated venv + working data)
+.venv-ml/
+ml_work/
