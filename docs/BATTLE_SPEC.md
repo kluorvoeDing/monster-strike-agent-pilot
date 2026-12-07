@@ -84,7 +84,17 @@
   - 都找不到就撞最近隊友，日誌寫 fallback。
 - **球型**：讀關卡檔 `ball_types`（看影片確認過的）；有寫 `team` 時鍵是「帳號/隊伍」（例 `A28/隊伍3`）。單人第 4 顆幫手讀 `training_screens.helper_kind`；讀不到當不知道。
   - `team` 是整個關卡檔一個值：A28 全反射＝隊伍3、A01 全反射＝隊伍1、兩帳號全貫通＝隊伍2，換帳號要跟著改。
-- **SS**：只在有 BOSS 字樣、該格 OK 亮、裝置量過位置（`PROFILES[...]["ss"]`，目前只有主手機）才放；還沒實測。
+- **SS**：只在 BOSS 戰、該格 OK 亮、裝置量過位置（`PROFILES[*]["ss"]`）才放；連線不放。
+  - 來源：main16pm 是 farm_373 實測值；iPhone 7／8、iPad 是 2026-12-07 由 fixture 的 OCR 量的（見 `devices.py` 註解）。iPhone 7 只有 1 張實圖，沿用 iPhone 8 的值。三台的點擊位置尚未實機驗證。
+  - `x_tol`：OK 框中心離該格 x 的容許距離，預設 0.10；新三台取 0.035，擋掉 x≈0.50 的對話框 OK。
+  - BOSS 戰判定 `loop.ss_boss`：畫面 OCR 有 "BOSS"，或這一發是 smart 且它看的盤面 targets 有 `boss=True`（含 ONNX 找到的書庫／活動 BOSS）。
+- **敵人攻擊倒數**（`ms/battle/countdown.py`）：`attach_countdowns(a, targets)` 就地寫入每隻敵人的 `cd`（認不出是 None）、`cds`、`urgent`（cd==1）。
+  - 顏色：紅＝1、黃＝2、青＝3 以上（兩位數只收 10～19）。只在 iPhone 7／8 驗證過；測試 `tools/test_countdown.py`，圖在 `tools/fixtures/countdown/`。
+  - `plan_smart` 對倒數 1 的非 BOSS 怪呼叫 `smart.mark_threats` 設 `weight=2.5`（`THREAT_W`），`planner.plan` 把 `e["weight"]` 乘進該敵人的權重；不影響撞兩隊友那層。
+  - 已知限制：數字被球或畫面邊緣擋住就看不到（cd 可能是較大的值）；血條被蓋住的小怪沒有 cd；兩位數的 1 被擋住時 13 會讀成 3。
+- **連線 smart**：`farm_coop.py` 傳 `smart=`（`SM.plan_smart(dev, tgt, turn, balls, "", "")`），account、helper 為空字串，球型走關卡 `route.kinds[turn-1]`；連線不放 SS。
+- **關卡優先序**：`smart_rules.priority`（`auto`／`mobs_first`／`boss_first`／`panels_first`）；沒寫時 `smart.stage_priority` 從 `guide.rules` 原句推導（先踩弱點板→panels_first、清完小怪再→mobs_first、先打 BOSS→boss_first；指定 BOSS 階段、實測紀錄的句子不用，互相衝突回 auto）。權重常數（`THREAT_W`、`MOBS_FIRST_BOSS_W`、`BOSS_FIRST_W`）都是暫定值，沒有實測。
+- **反射球起點在框內**（ONNX 框估大、球貼著 BOSS）：`planner._simulate`、`trace`、`_first_enemy` 一致——方向往外就忽略該框直到離開，往內就當場以最近框邊反彈並算一次命中。
 - **收工檢討**（`battle_review`）：至少 10 發、敵人變多比例 ≤10% 才列效果；不能拿來說哪種打法比較好。
 - 換預設打法前，要同關、同隊、同台數交錯比較；有過關不代表比較好。
 

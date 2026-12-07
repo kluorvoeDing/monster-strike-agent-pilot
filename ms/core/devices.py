@@ -31,11 +31,25 @@ SHOT_DIR = os.path.join(HERE, ".debug_captures", "bond")
 #   deck_y      「輪到誰」的偵測帶（輪到的卡會浮起來蓋住橘色條）
 #   field       球心到得了的範圍（x0, x1, y0, y1）。量過的裝置才有，沒有就不能自動選路線（量法：tools/score_route.py --fit）
 #   settle      點完之後等幾秒再看畫面（iphone-use 裝置截圖太密會發燙，不能縮短）
+#   ss          SS 卡片上「OK」的 y 範圍、要點的 y、四格的 x（OCR 框中心＝msctl/src/ocr.swift 的 midX/midY，遊戲座標）。
+#               iPhone 7／8、iPad 是 2026-12-07 由 fixture 的 OCR 量的（x、tap_y＝濾掉對話框 OK 後的中位數；
+#               ok_y＝實測範圍外留約 0.005，下緣收窄到避開同一高度、x＝0.50 的對話框 OK）。點的位置還沒實機點過
+#               x_tol＝OK 框中心離該格 x 多遠內才算（可省略，預設 0.10）。iPhone 7／8、iPad 取 0.035：fixtures＋recordings 68 個
+#               戰鬥 OK 對 profile x 的最大偏差 0.0107（bond/20261104-224806/iphone8/160 第 1 格），其餘格 ≤0.0063；
+#               x≈0.50 的對話框 OK 離最近一格（第 3 格）0.0717～0.072，0.10 只靠 ok_y 擋（ipad 011／012、gacha_signin/raw/125936、
+#               recordings/gacha_plan_demo/iphone8/135115 的 y 都離 ok_y 邊緣 ≤0.003）。0.035 對實測偏差留 0.024、對對話框留 0.037
 PROFILES = {
     "iphone8": dict(rect=(0.0, 0.0, 1.0, 1.0), aspect=750 / 1334, portrait_y=(0.775, 0.86), name_y=(0.855, 0.90),
-                    deck_y=(0.778, 0.780, 0.782), settle=0.6, field=(0.04667, 0.95333, 0.12766, 0.708)),
+                    deck_y=(0.778, 0.780, 0.782), settle=0.6, field=(0.04667, 0.95333, 0.12766, 0.708),
+                    # 21 張 32 個 OK：bond/20261104-224806/iphone8/151、152、154～165、167、168、bond/live1204/iphone8_2p_top、
+                    # coop/iphone8_battle_ss_ready、training/demo/iphone8/121848|121850|121904；y 0.7976～0.8066
+                    # （下緣 0.793 避開 gacha_signin/raw/125936 的對話框 OK y＝0.7916）
+                    ss=dict(ok_y=(0.793, 0.811), tap_y=0.805, x=(0.0533, 0.2400, 0.4280, 0.6153), x_tol=0.035)),
     "iphone7": dict(rect=(0.0, 0.0, 1.0, 1.0), aspect=750 / 1334, portrait_y=(0.775, 0.86), name_y=(0.855, 0.90),
                     deck_y=(0.778, 0.780, 0.782), settle=0.6, field=(0.04667, 0.95333, 0.12766, 0.708),
+                    # SS：僅 1 張實圖（training/live1119/iphone7_continue_orbs，4 個 OK，y 0.8051～0.8066、x 和 iPhone 8 差 <0.005），
+                    # 與 iPhone 8 同版面（750x1334），沿用 iPhone 8 的值（含 x_tol）
+                    ss=dict(ok_y=(0.793, 0.811), tap_y=0.805, x=(0.0533, 0.2400, 0.4280, 0.6153), x_tol=0.035),
                     # 追憶書庫列表與橫幅（2026-12-02 A28 錄的 tools/fixtures/library_jb7）：一列 5 個圖示的 x、第一列在難度標頭下多少、
                     # 列距、橫幅關卡名稱的 y 範圍、「詳情」在難度列下多少
                     library=dict(grid_x=(0.131, 0.312, 0.493, 0.675, 0.856), first_dy=0.081, row_dy=0.10,
@@ -63,7 +77,10 @@ PROFILES = {
                                   diff_dd=(0.50, 0.635), reward_dd=(0.79, 0.635), decide=(0.743, 0.764),
                                   back=(0.08, 0.22))),   # 書庫：farm_library 量過的值
     "ipad": dict(rect=(0.3025, 0.0334, 0.6975, 1.0), aspect=474 / 810, portrait_y=(0.775, 0.86), name_y=(0.855, 0.90),
-                 deck_y=(0.769, 0.770, 0.771), settle=1.5),             # 1200x838 截圖中間 474x810 的直條
+                 deck_y=(0.769, 0.770, 0.771), settle=1.5,              # 1200x838 截圖中間 474x810 的直條
+                 # SS：17 張 32 個 OK（已用 rect 換成遊戲座標）：bond/20261104-224806/ipad/130～135、137～142、144～146、coop/ipad_battle_ss_ready、
+                 # training/demo/ipad/121804；y 0.7889～0.8012（下緣 0.787 避開同一資料夾 011／012 的對話框 OK y＝0.784～0.7864）
+                 ss=dict(ok_y=(0.787, 0.806), tap_y=0.800, x=(0.0549, 0.2363, 0.4262, 0.6160), x_tol=0.035)),
 }
 GAME_RECTS = {k: v["rect"] for k, v in PROFILES.items()}
 

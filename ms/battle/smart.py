@@ -23,6 +23,8 @@ plan 來的路線（clear_balance／pierce_*／bounce_pin／unknown_balance）�
 標稱線一致性：選中的方向零誤差重跑（nominal，路程＝畫出的線長），必須真的碰到 why 主張的目標——BOSS 戰的 unknown_balance／pierce_boss
 碰 BOSS、bounce_pin 碰卡點那隻 BOSS、pierce_weakpoint 球心進弱點 WP_R、clear_balance 碰任一敵人；球型未知時貫通、反射兩條都要碰到。
 不成立就換下一個候選（誤差平均夠、但畫出的那條線打不到的方向不用）；結果多一個 nominal 欄位，why 寫明標稱線碰幾下。
+攻擊倒數（plan_smart）：倒數 1 的非 BOSS 敵人在 plan 的層加權（THREAT_W），層的順序不變；why 寫「優先處理倒數 1 威脅怪」和標稱線碰到幾隻。
+關卡優先序（stage_priority → decide 的 priority）：auto／mobs_first／boss_first／panels_first，見 PRIORITIES 那段。
 門檻都是暫定值（沒有實測），集中在下面。
 """
 import json
@@ -55,6 +57,77 @@ NOMINAL_SLACK_U = 1.0
 MODES = ("combo", "clear_balance", "pierce_weakpoint", "pierce_boss", "bounce_pin", "unknown_balance")
 KIND_ZH = {"pierce": "貫通", "bounce": "反射", "": "球型未知"}
 TIER_ZH = {"short": "路線開頭", "long": "貫通延長到 1200u", "bounce": "碰敵人反彈後"}
+
+# ---------- 攻擊倒數（countdown.py，2026-12-07；只在 iPhone 7／8 驗證過，別台認不出就是 None、不加權） ----------
+# 倒數 1（下回合就攻擊）的非 BOSS 敵人：planner.plan 的威脅權重（e["weight"]，乘在 FOCUS 的 enemy 上）。暫定值，沒有實測。
+# 只影響 plan 來的層（清怪／BOSS 線的排序）；撞兩個隊友（combo）那層不看敵人權重，層的順序也不變。
+THREAT_W = 2.5
+
+# ---------- 關卡攻略優先序（stage["smart_rules"]["priority"]，或從 stage["guide"]["rules"] 保守推導；2026-12-07） ----------
+# auto：照上面的情境（預設；不認得的值也當 auto）。都用既有的 mode 和 planner 的權重（FOCUS × e["weight"]）實作，不另寫選線：
+# - mobs_first：BOSS 戰而且場上還有小怪 → 先撞兩個隊友，再「清小怪」（clear_balance；BOSS 權重 × MOBS_FIRST_BOSS_W，
+#   門檻多一條平均碰小怪 ≥ CLEAR_HITS_MIN、標稱線要碰到小怪），都不行才照原本的 BOSS 戰情境。
+# - boss_first：有 BOSS 時 BOSS 權重 × BOSS_FIRST_W；球型未知時先找打 BOSS 的線（unknown_balance）再找友情（原本反過來）。
+# - panels_first：有亮著的弱點板時，plan 的層排在撞兩個隊友前面（plan 本身踩板前打敵人只算 planner.DRY 倍，會偏好先踩板的線）。
+PRIORITIES = ("auto", "mobs_first", "boss_first", "panels_first")
+PRIORITY_ZH = {"auto": "自動", "mobs_first": "先清小怪", "boss_first": "先打 BOSS", "panels_first": "先踩弱點板"}
+MOBS_FIRST_BOSS_W = 0.25    # 先清小怪：BOSS 的權重乘這個（balance 的 boss 2.0 × 0.25＝0.5，低於小怪的 1.0）。暫定
+BOSS_FIRST_W = 2.0          # 先打 BOSS：BOSS 的權重乘這個。暫定
+# 攻略原句 → 優先序（比對前去掉空白、轉大寫；一句只取第一個對上的）。只收「沒有條件」的明確說法，目前 stages/*.json 的真實句子：
+# roa「先踩弱點板，再打弱點。」、maou「清完小怪再集中打 BOSS。」、kemono「每一關先用友情技清小怪和小頭目。」。
+GUIDE_RULES = (
+    (r"先踩.{0,4}弱點板|踩完弱點板再", "panels_first"),
+    (r"清完小怪再|小怪清完再|先.{0,6}清小怪", "mobs_first"),
+    (r"(先|優先|直接)(集中)?打BOSS|BOSS優先", "boss_first"),
+)
+# 帶條件、判斷不了的句子整句不用：指定 BOSS 階段（maou「BOSS3 不用管小怪，直接打 BOSS。」、fushi「BOSS1、BOSS2 用友情技削血。」）、
+# 實測紀錄（kemono「實測（…）…先照攻略用友情技。」）。指定怪名的（maou「先打倒魔導師，解除箭頭反轉。」）上面的式子本來就對不上。
+GUIDE_SKIP = r"BOSS\d|實測"
+
+
+def stage_priority(stage: Optional[Dict[str, Any]]) -> Tuple[str, str]:
+    """關卡 → (優先序, 來源說明)。純函式。
+    stage["smart_rules"]["priority"] 有寫就用（不認得的值當 auto，來源寫明）；沒寫就看 stage["guide"]["rules"] 的原句（GUIDE_RULES），
+    同一關推出互相衝突的優先序回 auto；什麼都沒有回 ("auto", "")。"""
+    import re
+    stage = stage if isinstance(stage, dict) else {}
+    sr = stage.get("smart_rules")
+    if isinstance(sr, dict) and "priority" in sr:
+        p = sr.get("priority")
+        if p in PRIORITIES:
+            return p, f"關卡設定 smart_rules.priority＝{p}"
+        return "auto", f"關卡設定 smart_rules.priority＝{p!r} 不認得，當 auto"
+    rules = (stage.get("guide") or {}).get("rules") if isinstance(stage.get("guide"), dict) else None
+    got: List[Tuple[str, str]] = []
+    for s in rules if isinstance(rules, list) else ():
+        t = re.sub(r"\s+", "", str(s)).upper()
+        if not t or re.search(GUIDE_SKIP, t):
+            continue
+        for pat, p in GUIDE_RULES:
+            if re.search(pat, t):
+                got.append((p, str(s).strip()))
+                break
+    ps = {p for p, _ in got}
+    if len(ps) == 1:
+        return got[0][0], "攻略規則" + "、".join(f"「{s}」" for _, s in got)
+    if len(ps) > 1:
+        return "auto", "攻略規則互相衝突（" + "、".join(f"「{s}」→{PRIORITY_ZH[p]}" for p, s in got) + "），當 auto"
+    return "auto", ""
+
+
+def mark_threats(targets: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """countdown.attach_countdowns 之後：urgent（倒數 1）的非 BOSS 敵人就地設 weight＝THREAT_W（已經有更高的合法 weight 不蓋掉；
+    不是數字、NaN、<= 0 的舊值換掉）。BOSS、不 urgent 的不動（不加 weight 鍵）。回傳同一個 list。"""
+    for e in targets or ():
+        if not isinstance(e, dict) or e.get("urgent") is not True or e.get("boss"):
+            continue
+        try:
+            cur = float(e.get("weight", 0.0))
+        except (TypeError, ValueError):
+            cur = 0.0
+        if not (math.isfinite(cur) and cur >= THREAT_W):
+            e["weight"] = THREAT_W
+    return targets
 
 
 def det_conf() -> Dict[str, float]:
@@ -155,14 +228,16 @@ def nominal(start: Tuple[float, float], deg: float, targets: List[Dict[str, Any]
     return {"hits": int(sum(per)), "boss": int(sum(h for h, b in zip(per, isb) if b)), "wp": int(round(float(r[7][0]))), "per": per}
 
 
-CLAIM_ZH = {"boss": "BOSS", "pin": "卡點的那隻 BOSS", "wp": "弱點", "enemy": "敵人"}
+CLAIM_ZH = {"boss": "BOSS", "pin": "卡點的那隻 BOSS", "wp": "弱點", "enemy": "敵人", "mob": "小怪"}
 
 
 def nom_count(nom: Dict[str, Any], claim: str, p: Dict[str, Any]) -> int:
-    """nominal() 的結果裡，why 主張的目標被碰幾下（claim 見 decide 的 first_ok）。"""
+    """nominal() 的結果裡，why 主張的目標被碰幾下（claim 見 decide 的 first_ok；mob＝碰非 BOSS 敵人的次數，關卡規則先清小怪用）。"""
     if claim == "pin":
         b = int(p.get("best_boss", -1))
         return nom["per"][b] if 0 <= b < len(nom["per"]) else 0
+    if claim == "mob":
+        return int(nom["hits"]) - int(nom["boss"])
     return int(nom[{"boss": "boss", "wp": "wp", "enemy": "hits"}[claim]])
 
 
@@ -212,13 +287,17 @@ def _stats(p: Dict[str, Any]) -> str:
 
 
 def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: str, skills: Sequence[str], me: int,
-           balls: Dict[int, Any], field: Sequence[float], aspect: float) -> Tuple[Optional[Dict[str, Any]], str]:
+           balls: Dict[int, Any], field: Sequence[float], aspect: float, priority: str = "auto",
+           rule_src: str = "") -> Tuple[Optional[Dict[str, Any]], str]:
     """拿到盤面之後的純決策。
     targets：view.targets 格式（遊戲座標，BOSS 有 boss=True）；land：terrain.find_universal 的結果（像素＝u）；
     kind：pierce／bounce／""（不知道）；skills：tactics.ball_kind 的能力；me：第幾顆；balls：{第幾顆: (x, y, …)}（遊戲座標、球心）；
     field：裝置量過的牆（devices.PROFILES[...]["field"]）；aspect：遊戲畫面寬/高。
+    priority／rule_src：關卡攻略優先序和來源（stage_priority；預設 auto＝和沒有這兩個參數時逐字相同）。
+    targets 裡的 urgent（倒數 1，countdown.attach_countdowns）／weight（mark_threats）照原樣傳給 planner.plan，why 會寫明。
     回 ({deg, mode, why, path, kind, me, targets, target, others, …}, "")，或 (None, 為什麼沒有穩健的路線)。
     plan 來的模式另外帶 planner.plan(robust=True) 的 p25_hits／p25_boss／p25_score／best_boss／best_boss_hits（球型未知再加 by_kind）。"""
+    from ms.battle import planner as RP
     land = land or {}
     if me not in balls:
         return None, "這一回合還沒看到自己的球"
@@ -234,10 +313,38 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
     tried: List[str] = []           # 沒採用的層和原因，寫進 why
     note = _land_note(land, skills)
     head = f"{'BOSS 戰' if boss else '小怪波'}（{KIND_ZH[kind]}）"
+    # 關卡優先序：這一發適不適用（不適用＝照 auto 走，why 寫明）
+    pri = priority if priority in PRIORITIES else "auto"
+    mobs = any(not e.get("boss") for e in targets)
+    lit = any(isinstance(q, dict) and q.get("lit", True) for q in land.get("panels") or ())
+    act = pri if ((pri == "mobs_first" and boss and mobs) or (pri == "boss_first" and boss) or (pri == "panels_first" and lit)) else "auto"
+    pt = targets                    # 給 planner.plan 的敵人（權重）；auto 就是 targets 本身
+    if act in ("mobs_first", "boss_first"):
+        mul = MOBS_FIRST_BOSS_W if act == "mobs_first" else BOSS_FIRST_W
+        pt = [dict(e, weight=RP._threat(e) * mul) if e.get("boss") else e for e in targets]
+    if pri != "auto":
+        head += f"［關卡優先序：{PRIORITY_ZH[pri]}（{rule_src or '呼叫端指定'}）" + ("" if act != "auto" else "，這一發不適用（" + (
+            "沒看到亮著的弱點板" if pri == "panels_first" else "沒有 BOSS" if not boss else "場上沒有小怪") + "），照自動") + "］"
+    urg = [i for i, e in enumerate(targets) if e.get("urgent") is True and not e.get("boss")]
+    if urg:
+        ws = sorted({RP._threat(targets[i]) for i in urg})
+        head += (f"［優先處理倒數 1 威脅怪 {len(urg)} 隻：模擬選線時權重 ×" + "／".join(f"{w:g}" for w in ws) + "］")
+
+    def threat_text(mode: str, p: Dict[str, Any]) -> str:
+        """有倒數 1 威脅怪時，這一發實際對牠們做了什麼（不誇大：combo 不看權重；plan 的層看標稱線有沒有碰到）。"""
+        if not urg:
+            return ""
+        if mode == "combo":
+            return "（這一發撞兩個隊友，撞隊友那層不看威脅權重）"
+        bk = (p.get("nominal") or {}).get("by_kind") or {}
+        got = {k: sum(1 for i in urg if i < len(v["per"]) and v["per"][i] >= 1) for k, v in bk.items()}
+        if not got:
+            return ""
+        return "；標稱線碰到倒數 1 威脅怪 " + "／".join((f"{KIND_ZH[k]} " if len(got) > 1 else "") + f"{c} 隻" for k, c in got.items())
 
     def done(mode: str, p: Dict[str, Any], why: str, path: List[Tuple[float, float]], target: Any = None,
              others: Sequence[Dict[str, Any]] = ()) -> Tuple[Optional[Dict[str, Any]], str]:
-        text = f"{head}：{'；'.join(tried) + '；' if tried else ''}{why}{nom_text(p)}" + (f"（{note}）" if note else "")
+        text = f"{head}：{'；'.join(tried) + '；' if tried else ''}{why}{nom_text(p)}{threat_text(mode, p)}" + (f"（{note}）" if note else "")
         out = dict(p, mode=mode, why=text, path=path, kind=kind or "unknown", me=me, targets=targets, target=target,
                    others=list(others), wps=list(wps), hits=p.get("hits", 0.0), boss=p.get("boss", 0.0))
         if not math.isfinite(out["deg"]):
@@ -248,7 +355,12 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
             return None, f"結果轉不成紀錄（{e}）"
         return out, ""
 
+    combo_tried: List[bool] = []    # 撞兩個隊友只算一次（先清小怪已經找過，後面的層不重找、不重寫原因）
+
     def try_combo(prefix: str) -> Optional[Tuple[Optional[Dict[str, Any]], str]]:
+        if combo_tried:
+            return None
+        combo_tried.append(True)
         c = _combo(start, allies_d, targets, kind, aspect, field, land, skills)
         if not c:
             tried.append("撞兩個隊友找不到前後 1 度都穩的方向" if len(allies_d) >= 2 else "看到的隊友不到 2 顆，不能撞兩個")
@@ -263,7 +375,7 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
     def first_ok(ok: List[Dict[str, Any]], claim: str) -> Tuple[Optional[Dict[str, Any]], List[Tuple[float, float]], List[Dict[str, Any]]]:
         """門檻都過的候選裡，第一個「畫出的路線不退化、標稱線也真的碰到 why 主張的目標」的 → (候選＋nominal 欄位, path, 其他過門檻的)。
         球型未知時貫通、反射兩條線都要不退化、標稱線都要碰到（不知道實際是哪一種）；path 畫的是反射的。
-        claim：boss（碰到任一 BOSS）／pin（碰到 best_boss 那一隻）／wp（貫通球心進到弱點 WP_R）／enemy（碰到任一敵人）。"""
+        claim：boss（碰到任一 BOSS）／pin（碰到 best_boss 那一隻）／wp（貫通球心進到弱點 WP_R）／enemy（碰到任一敵人）／mob（碰到非 BOSS 敵人）。"""
         bad: List[str] = []
         miss: List[str] = []
         for p in ok:
@@ -300,30 +412,66 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
             return True
         return all(v[key] >= mn and v["reach"] >= reach for v in bk.values())
 
+    def layer(kd: str, focus: str, gate: Any, claim: str, tg: Optional[List[Dict[str, Any]]] = None):
+        """plan 來的一層：planner.plan（敵人用 tg，預設 pt）→ 門檻 gate → first_ok(claim)。回 (p, path, others, ps, ok)。
+        有倒數 1 威脅怪加權、但加權後沒有任何線能用時，拿掉威脅怪的 weight 再找一次（加權只用來排先後，不能讓原本有的穩健線消失：
+        小怪加權會把打 BOSS 的候選擠出 PLAN_TOP）；找到時 why 寫明。沒有加權時只跑一次，和原本一樣。"""
+        tg = pt if tg is None else tg
+        ps = _plan(start, allies, tg, kd, aspect, focus, field, land, skills) if targets else []
+        ok = [q for q in ps if gate(q)]
+        p, path, others = first_ok(ok, claim)
+        if p or not targets:
+            return p, path, others, ps, ok
+        tg0 = [{k: v for k, v in e.items() if k != "weight"} if (e.get("urgent") is True and not e.get("boss") and "weight" in e) else e for e in tg]
+        if all(a is b for a, b in zip(tg, tg0)):
+            return p, path, others, ps, ok
+        ps0 = _plan(start, allies, tg0, kd, aspect, focus, field, land, skills)
+        ok0 = [q for q in ps0 if gate(q)]
+        p0, path0, others0 = first_ok(ok0, claim)
+        if p0:
+            tried.append("倒數 1 威脅怪加權後沒有能用的線，這一層改用不加權的選線")
+            return p0, path0, others0, ps0, ok0
+        return p, path, others, ps, ok
+
     unknown_note = "（球型未知：貫通、反射各自都過門檻，兩種的標稱線也都要碰到目標；畫的是反射的路線）" if not kind else ""
 
     # ---------- 小怪波 ----------
     if not boss:
-        got = try_combo("小怪清場：")
+        def clear() -> Optional[Tuple[Optional[Dict[str, Any]], str]]:
+            p, path, others, ps, ok = layer(kind, "balance", lambda q: q["reach"] >= CLEAR_REACH_MIN and q["hits"] >= CLEAR_HITS_MIN
+                                            and q.get("p25_hits", 0.0) >= CLEAR_P25_HITS_MIN
+                                            and both_kinds(q, "hits", CLEAR_HITS_MIN, CLEAR_REACH_MIN), "enemy")
+            if p:
+                return done("clear_balance", p, f"清怪＋帶隊友的穩健線 {fmt(p)}{unknown_note}"
+                            f"（門檻：碰敵人 ≥{CLEAR_HITS_MIN:g} 次、機率 ≥{CLEAR_REACH_MIN:.0%}、最差四分之一 ≥{CLEAR_P25_HITS_MIN:g} 次）",
+                            path, others=others)
+            tried.append("清怪線不夠穩" + (f"（最好的 {fmt(ps[0])}）" if ps else "（畫面上沒有敵人）" if not targets else "（算不出路線）"))
+            return None
+
+        for step in ((clear, lambda: try_combo("小怪清場：")) if act == "panels_first" else (lambda: try_combo("小怪清場："), clear)):
+            got = step()
+            if got:
+                return got
+        return None, head + "：" + "；".join(tried)
+
+    # ---------- BOSS 戰＋關卡規則先清小怪：撞兩個隊友 → 清小怪（BOSS 降權、要碰到小怪）→ 都不行照下面的 BOSS 戰情境 ----------
+    if act == "mobs_first":
+        got = try_combo("關卡規則先清小怪：")
         if got:
             return got
-        ps = _plan(start, allies, targets, kind, aspect, "balance", field, land, skills) if targets else []
-        ok = [p for p in ps if p["reach"] >= CLEAR_REACH_MIN and p["hits"] >= CLEAR_HITS_MIN
-              and p.get("p25_hits", 0.0) >= CLEAR_P25_HITS_MIN and both_kinds(p, "hits", CLEAR_HITS_MIN, CLEAR_REACH_MIN)]
-        p, path, others = first_ok(ok, "enemy")
+        p, path, others, ps, ok = layer(kind, "balance", lambda q: q["reach"] >= CLEAR_REACH_MIN and q["hits"] - q["boss"] >= CLEAR_HITS_MIN
+                                        and q.get("p25_hits", 0.0) >= CLEAR_P25_HITS_MIN
+                                        and both_kinds(q, "hits", CLEAR_HITS_MIN, CLEAR_REACH_MIN), "mob")
         if p:
-            return done("clear_balance", p, f"清怪＋帶隊友的穩健線 {fmt(p)}{unknown_note}"
-                        f"（門檻：碰敵人 ≥{CLEAR_HITS_MIN:g} 次、機率 ≥{CLEAR_REACH_MIN:.0%}、最差四分之一 ≥{CLEAR_P25_HITS_MIN:g} 次）",
-                        path, others=others)
-        tried.append("清怪線不夠穩" + (f"（最好的 {fmt(ps[0])}）" if ps else "（畫面上沒有敵人）" if not targets else "（算不出路線）"))
-        return None, head + "：" + "；".join(tried)
+            return done("clear_balance", p, f"關卡規則先清小怪：清小怪＋帶隊友的穩健線 {fmt(p)}{unknown_note}"
+                        f"（BOSS 權重 ×{MOBS_FIRST_BOSS_W:g}；門檻：碰小怪 ≥{CLEAR_HITS_MIN:g} 次、機率 ≥{CLEAR_REACH_MIN:.0%}、"
+                        f"最差四分之一碰敵人 ≥{CLEAR_P25_HITS_MIN:g} 次）", path, others=others)
+        tried.append("先清小怪的線不夠穩" + (f"（最好的 {fmt(ps[0])}）" if ps else "") + "，改照 BOSS 戰")
 
     # ---------- BOSS 戰＋貫通 ----------
     if kind == "pierce":
         if wps:
-            ps = _plan(start, allies, targets, kind, aspect, "weakpoint", field, land, skills)
-            ok = [p for p in ps if p.get("wp_hits", 0.0) >= WP_PIERCE_MIN]
-            p, path, others = first_ok(ok, "wp")
+            p, path, others, ps, ok = layer(kind, "weakpoint", lambda q: q.get("wp_hits", 0.0) >= WP_PIERCE_MIN, "wp")
             if p:
                 return done("pierce_weakpoint", p, f"貫通穿弱點（看到弱點 {len(wps)} 個）{fmt(p)}（門檻：刷弱點 ≥{WP_PIERCE_MIN:g} 次）",
                             path, others=others)
@@ -331,9 +479,7 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
                          f"穿弱點線刷不夠（最好 {max((p.get('wp_hits', 0.0) for p in ps), default=0.0):.2f} 次＜{WP_PIERCE_MIN:g}）")
         else:
             tried.append("沒看到弱點")
-        ps = _plan(start, allies, targets, kind, aspect, "balance", field, land, skills)
-        ok = [p for p in ps if p["boss"] >= BOSS_HITS_MIN and p["reach"] >= BOSS_REACH_MIN]
-        p, path, others = first_ok(ok, "boss")
+        p, path, others, ps, ok = layer(kind, "balance", lambda q: q["boss"] >= BOSS_HITS_MIN and q["reach"] >= BOSS_REACH_MIN, "boss")
         if p:
             return done("pierce_boss", p, f"貫通打 BOSS 本體＋帶隊友 {fmt(p)}"
                         f"（門檻：BOSS ≥{BOSS_HITS_MIN:g} 次、機率 ≥{BOSS_REACH_MIN:.0%}）", path, others=others)
@@ -343,11 +489,9 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
 
     # ---------- BOSS 戰＋反射 ----------
     if kind == "bounce":
-        ps = _plan(start, allies, targets, kind, aspect, "pin", field, land, skills)
-        ok = [p for p in ps if p["reach"] >= PIN_REACH_MIN and p["boss"] >= PIN_BOSS_MIN
-              and p.get("p25_boss", 0.0) >= PIN_P25_BOSS_MIN and p.get("best_boss", -1) >= 0
-              and (p["best_boss_hits"] >= PIN_HITS_MIN or p.get("wp_hits", 0.0) >= PIN_WP_MIN)]
-        p, path, others = first_ok(ok, "pin")
+        p, path, others, ps, ok = layer(kind, "pin", lambda q: q["reach"] >= PIN_REACH_MIN and q["boss"] >= PIN_BOSS_MIN
+                                        and q.get("p25_boss", 0.0) >= PIN_P25_BOSS_MIN and q.get("best_boss", -1) >= 0
+                                        and (q["best_boss_hits"] >= PIN_HITS_MIN or q.get("wp_hits", 0.0) >= PIN_WP_MIN), "pin")
         if p:
             tgt = targets[p["best_boss"]]
             return done("bounce_pin", p, f"反射卡點（連打 BOSS，最多的那隻 {p['best_boss_hits']:.1f} 次）{fmt(p)}"
@@ -358,18 +502,22 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
         got = try_combo("改")
         return got if got else (None, head + "：" + "；".join(tried))
 
-    # ---------- BOSS 戰＋球型未知：先撞兩個隊友，找不到才找兩種球型都過門檻的線 ----------
-    got = try_combo("球型未知先找友情：")
-    if got:
-        return got
-    ps = _plan(start, allies, targets, "", aspect, "balance", field, land, skills)
-    ok = [p for p in ps if p["boss"] >= BOSS_HITS_MIN and p["reach"] >= BOSS_REACH_MIN
-          and both_kinds(p, "boss", BOSS_HITS_MIN, BOSS_REACH_MIN)]
-    p, path, others = first_ok(ok, "boss")
+    # ---------- BOSS 戰＋球型未知：先撞兩個隊友，找不到才找兩種球型都過門檻的線（先打 BOSS／先踩板時反過來） ----------
+    combo_first = act not in ("boss_first", "panels_first")
+    if combo_first:
+        got = try_combo("球型未知先找友情：")
+        if got:
+            return got
+    p, path, others, ps, ok = layer("", "balance", lambda q: q["boss"] >= BOSS_HITS_MIN and q["reach"] >= BOSS_REACH_MIN
+                                    and both_kinds(q, "boss", BOSS_HITS_MIN, BOSS_REACH_MIN), "boss")
     if p:
         return done("unknown_balance", p, f"貫通、反射都打得到 BOSS 的線 {fmt(p)}{unknown_note}"
                     f"（門檻：BOSS ≥{BOSS_HITS_MIN:g} 次、機率 ≥{BOSS_REACH_MIN:.0%}，兩種球型各自都要過）", path, others=others)
     tried.append("兩種球型都打得到 BOSS 的線找不到" + (f"（最好的 {fmt(ps[0])}）" if ps else ""))
+    if not combo_first:
+        got = try_combo("改")
+        if got:
+            return got
     return None, head + "：" + "；".join(tried)
 
 
@@ -384,7 +532,9 @@ def decide_image(a: Any, stage: str, me: int, balls: Dict[int, Any], kind: str =
 def plan_smart(dev: Any, stage: Dict[str, Any], me: int, balls: Dict[int, Any], account: str = "",
                helper: str = "") -> Tuple[Optional[Dict[str, Any]], str]:
     """智慧戰術：回 ({deg, mode, why, path, …}, "")；沒有穩健的路線回 (None, 原因)，tactics.choose 會走安全退路。
-    只用在量過牆的裝置（devices 的 field）。單人主迴圈（loop.py）用。"""
+    只用在量過牆的裝置（devices 的 field）。單人主迴圈（loop.py）、連線（farm_coop.py）用。
+    敵人另外寫入攻擊倒數（countdown.attach_countdowns 的 cd／cds／urgent；失敗不影響決策），倒數 1 的非 BOSS 敵人 weight＝THREAT_W
+    （mark_threats）；關卡優先序看 stage_priority(stage)。回傳的 targets 保留 cd／urgent（抽檢圖、出手紀錄用）。"""
     from ms.battle import view as V
     from ms.battle import tactics as TC
     field = dev.profile.get("field")
@@ -393,8 +543,15 @@ def plan_smart(dev: Any, stage: Dict[str, Any], me: int, balls: Dict[int, Any], 
     if me not in balls:
         return None, "這一回合還沒看到自己的球"
     try:
-        targets, land = scene(V.load(dev.last_png, dev.rect), stage.get("id", ""), balls=balls)
+        a = V.load(dev.last_png, dev.rect)
+        targets, land = scene(a, stage.get("id", ""), balls=balls)
+        try:
+            from ms.battle import countdown as CD
+            mark_threats(CD.attach_countdowns(a, targets))
+        except Exception:            # 倒數認不出不能擋出手：照沒有倒數決策（attach_countdowns 本身也吞例外）
+            pass
         kind, skills = TC.ball_kind(stage, me, account, helper)
-        return decide(targets, land, kind, skills, me, balls, field, dev.aspect())
+        pri, src = stage_priority(stage)
+        return decide(targets, land, kind, skills, me, balls, field, dev.aspect(), priority=pri, rule_src=src)
     except Exception as e:
         return None, f"計算失敗（{type(e).__name__}: {e}）"

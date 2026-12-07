@@ -184,7 +184,9 @@ TEST_MAP = {
     'ms/battle/tactics.py': ['test_battle_rules.py', 'test_event_nav.py', 'test_training_nav.py', 'test_smart_tactics.py'],
     'ms/battle/terrain.py': ['test_route.py', 'test_smart_tactics.py', 'test_smart_live_1207.py'],
     # 2026-12-07 智慧戰術（aim="smart"）：smart.py（測試本身改了走「測試本身」分支）
-    'ms/battle/smart.py': ['test_smart_tactics.py', 'test_smart_live_1207.py'],
+    'ms/battle/smart.py': ['test_smart_tactics.py', 'test_smart_live_1207.py', 'test_countdown.py'],
+    # 2026-12-08 敵人攻擊倒數（countdown.py；測試本身改了走「測試本身」分支）
+    'ms/battle/countdown.py': ['test_countdown.py'],
     'ms/battle/tracker.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_route.py'],
     'ms/battle/turn.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_training_nav.py'],
     'ms/battle/view.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_bond_nav.py', 'test_route.py',

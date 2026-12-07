@@ -40,6 +40,7 @@ import farm_event as FE  # noqa: E402
 from ms.battle import loop as F  # noqa: E402   共用戰鬥 helper（RoundFailed、deck_slot、AIM_FRESH_S、pull_deg；原本借 farm_training）
 import shot_log  # noqa: E402
 import tactics as TC  # noqa: E402
+from ms.battle import smart as SM  # noqa: E402
 import battle_eyes as BE  # noqa: E402
 from battle_eyes import battle_no  # noqa: E402
 from account_runner import jload  # noqa: E402
@@ -537,8 +538,16 @@ def _play_round(dev: Any, acc: Dict[str, Any], key: str, mem: Dict[str, Any], re
                     balls = turn_balls(dev.name, eyes, seen_now, t_cap)
                 except Exception as e:
                     log(f"[{dev.name}] 放大辨識失敗：{e}")
+            if tgt["aim"] == "smart" and now - last_shot < gap:
+                # 智慧戰術每次決策要跑 ONNX＋規劃：還沒到出手間隔就先不算（不然每圈空轉重算）；其他 aim 照舊每圈都選
+                if not dev.cheap_look:
+                    time.sleep(0.4)
+                continue
             pick, why = TC.choose(turn, balls, tgt["aim"], dev.aspect(), lambda: V.targets(dev.last_png, dev.rect, tgt.get("id", "")),
-                                  int(tgt.get("aim_slot") or 3), tgt.get("lucifer_slots") or (), lambda: route_shot(dev, tgt, turn, balls))
+                                  int(tgt.get("aim_slot") or 3), tgt.get("lucifer_slots") or (), lambda: route_shot(dev, tgt, turn, balls),
+                                  # 智慧戰術：account 傳空字串。ball_types 是「帳號單人隊伍第幾格」的球型，連線的 turn 是房間第幾顆，
+                                  # 兩者對不上；空字串時 ball_kind 退回關卡 route.kinds[turn-1]，和連線 route 模式一樣。連線沒有幫手
+                                  smart=lambda: SM.plan_smart(dev, tgt, turn, balls, "", ""))
             if not pick:
                 if why != mem.get("no_basis_why"):
                     mem["no_basis_why"] = why
@@ -548,7 +557,7 @@ def _play_round(dev: Any, acc: Dict[str, Any], key: str, mem: Dict[str, Any], re
                 mem.pop("no_basis_why", None)
                 route = pick["route"]
                 p_, q_ = F.pull_deg(pick["deg"], dev.aspect())
-                text = pick["why"] + (f" {RP.describe(route)}" if route else "") + (f"（{pick['fallback']}）" if pick["fallback"] else "")
+                text = pick["why"] + (f" {RP.describe(route)}" if route and pick["kind"] != "smart" else "") + (f"（{pick['fallback']}）" if pick["fallback"] else "")   # smart 的 why 已含說明，它的 route 格式 describe 讀不了
                 rec.fire(turn, p_, q_, int(tgt["shot_ms"]), text, balls, turn, balls, True,
                          {"battle": battle_no(items), "aim": tgt["aim"], "kind": pick["kind"], "target": pick["target"],
                           "fallback": pick["fallback"], "route": route, "turn_how": eyes.how,

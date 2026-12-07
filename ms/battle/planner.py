@@ -75,6 +75,19 @@ def _gap(d: Any, h: Any) -> Any:
     return np.hypot(*np.moveaxis(np.maximum(q, 0), -1, 0)) + np.minimum(q.max(-1), 0) - BALL_R
 
 
+def _out_normal(d: Any, h: Any) -> Any:
+    """球心在框裡（d：球心－框中心，h：(半寬, 半高)，可以是 (..., 2) 的陣列）時「最近的框邊往外」的單位法向量。
+    球心在內框外（圓角那一圈或側面外）：同撞框反彈的法向（d - clip(d, -h, h)，側面就是正橫或正直）；
+    球心在內框裡：取陷得最淺的那一軸（h - |d| 最小），往 d 的方向（d＝0 時往正方向）。"""
+    import numpy as np
+    d, h = np.asarray(d, float), np.asarray(h, float)
+    q = d - np.clip(d, -h, h)
+    m = np.linalg.norm(q, axis=-1, keepdims=True)
+    ax = np.argmin(h - np.abs(d), axis=-1)
+    e = np.stack([ax == 0, ax == 1], -1) * np.where(np.take_along_axis(d, ax[..., None], -1) < 0, -1.0, 1.0)
+    return np.where(m > 1e-9, q / np.maximum(m, 1e-9), e)
+
+
 def _enter(d: Any, v: Any, h: Any) -> Any:
     """從外面沿 v 前進，多遠碰到圓角矩形；碰不到是 inf。已經貼著邊又往裡走是 0。"""
     import numpy as np
@@ -185,6 +198,24 @@ def _simulate(start, degs, per, boxes, kind, box, path_u, rng, noise, allies, bl
     inside = np.zeros((n, k), bool)          # 貫通：還在敵人裡面，不能重複算
     if k:
         inside = _gap(p[:, None, :] - C, R) < 0
+    if kind == "bounce" and ke:
+        # 反射球起點就在敵人框裡（ONNX 框估大、球貼著 BOSS 停下）：只看「沒加誤差」的框判斷哪幾個重疊（沒重疊的盤面一行都不跑，結果逐位元不變）。
+        # 每條線依出射方向分：往最近框邊的外側（離開）照舊忽略到離開；往框內就當場以最近的框邊反彈、算一次命中（實機會當場彈回，
+        # 不會穿過去）。trace 用同一個 _out_normal、同樣照框的順序一個一個處理。只因為誤差才重疊的線照舊（忽略到離開）。
+        sg = np.flatnonzero(_gap(np.array(start, float)[None] - c[:ke], cr[:ke]) < 0)
+        for j in sg:
+            nv = _out_normal(p - C[:, j], R[:, j])
+            dot = (v * nv).sum(1)
+            back = inside[:, j] & (dot < 0) & (left > 1e-6)
+            if not back.any():
+                continue
+            v[back] -= 2 * dot[back, None] * nv[back]
+            hits[back, j] += 1
+            whits[back, j] += DRY if len(pn) else 1.0      # 起點還沒踩到任何弱點板
+            first[back] = 0.0
+            if side_wp and bm[j]:
+                near_wp = (((p[:, None, :] - wv[None, :, :2]) ** 2).sum(2) <= (wv[None, :, 2] + BALL_R) ** 2).any(1)
+                wph += (back & near_wp).astype(float)
     x0, x1, y0, y1 = box
     idx = np.arange(n)
     for _ in range(80):
@@ -338,12 +369,27 @@ def trace(start: Tuple[float, float], deg: float, enemies: List[Dict[str, float]
     gates = gates_of(land, skills)
     gv = [] if "gravity" in skills else _circles(gravities, None)
     es = ([box_of(e, aspect, box_scale) for e in enemies] if kind == "bounce" else []) + blocks
+    # 起點已經在框裡（ONNX 框估大、反射球貼著 BOSS 停下）：那幾個框先不算，球第一次離開（離邊 > 1u）後恢復成正常反彈體。
+    # 和 _simulate 的 inside 同一個判斷（起點 _gap < 0、段尾 _gap > 1 清掉），畫的線＝模擬計分的線。
+    # 原本只靠每段的 _gap >= -0.5：起點在框內 0～0.5u 時 _enter 回 0、原地來回反彈，整條線縮成一點（smart.degenerate 判退化）。
+    skip = {j for j, b in enumerate(es) if float(_gap(np.array([px - b[0], py - b[1]]), np.array(b[2:]))) < 0}
+    if kind == "bounce":
+        # 反射球、起點在敵人框裡而且方向「往框內」：當場以最近的框邊反彈（同 _simulate；實機會當場彈回，不會穿過去）。
+        # 往外（離開）的照舊忽略到離開；反彈後這個框也照舊忽略到離開。方塊（j >= 敵人數）不動。
+        for j in sorted(j for j in skip if j < len(enemies)):
+            b = es[j]
+            nx, ny = (float(x) for x in _out_normal(np.array([px - b[0], py - b[1]]), np.array(b[2:])))
+            dot = vx * nx + vy * ny
+            if dot < 0:
+                vx, vy = vx - 2 * dot * nx, vy - 2 * dot * ny
     pts, left, n = [(px, py)], path_u, 0
     while left > 1 and n < max_hits:
         tx = (x1 - px) / vx if vx > 1e-9 else (x0 - px) / vx if vx < -1e-9 else math.inf
         ty = (y1 - py) / vy if vy > 1e-9 else (y0 - py) / vy if vy < -1e-9 else math.inf
         t, hit = min(max(tx, 0), max(ty, 0), left), None
-        for b in es:
+        for j, b in enumerate(es):
+            if j in skip:
+                continue
             d, h = np.array([px - b[0], py - b[1]]), np.array(b[2:])
             te = float(_enter(d, np.array([vx, vy]), h)) if float(_gap(d, h)) >= -0.5 else math.inf
             if te < t:
@@ -372,6 +418,8 @@ def trace(start: Tuple[float, float], deg: float, enemies: List[Dict[str, float]
         else:
             px, py, left, n = px + vx * t, py + vy * t, left - t, n + 1
         pts.append((px, py))
+        if skip:                                     # 已經離開的起點框恢復成反彈體（同 _simulate：離邊 > 1u）
+            skip = {j for j in skip if float(_gap(np.array([px - es[j][0], py - es[j][1]]), np.array(es[j][2:]))) <= 1.0}
         if hit:
             nx, ny = (a - max(-h, min(h, a)) for a, h in ((px - hit[0], hit[2]), (py - hit[1], hit[3])))
             m = math.hypot(nx, ny) or 1.0
@@ -389,6 +437,15 @@ def trace(start: Tuple[float, float], deg: float, enemies: List[Dict[str, float]
     return [(round(x / W, 4), round(y * aspect / W, 4)) for x, y in pts]
 
 
+def _threat(e: Dict[str, Any]) -> float:
+    """敵人自己的威脅權重 e["weight"]（預設 1.0）。不能轉成數字、NaN／inf、<= 0 一律當 1.0（不忽略這隻敵人）。"""
+    try:
+        v = float(e.get("weight", 1.0))
+    except (TypeError, ValueError):
+        return 1.0
+    return v if math.isfinite(v) and v > 0 else 1.0
+
+
 def plan(me: Tuple[float, float], allies: List[Tuple[float, float]], enemies: List[Dict[str, Any]], kind: str,
          aspect: float, focus: str = "balance", samples: int = 50, seed: int = 7, top: int = 3,
          field: Sequence[float] = FIELD, path_u: Optional[float] = None, noise: Optional[Dict[str, float]] = None,
@@ -402,6 +459,9 @@ def plan(me: Tuple[float, float], allies: List[Tuple[float, float]], enemies: Li
     有弱點時每個結果多一個 wp_hits（平均弱點命中次數）；FOCUS 有 "wp" 權重（weakpoint、pin）才會影響分數。
     反射球的 wp_hits 另外算「撞 BOSS 時球心離弱點 <= WP_R + BALL_R」（見 _simulate 的 bosses）；貫通球不變。
     沒有錄影校準 hit 的 ONNX BOSS（loose_box）半徑誤差用 noise["r_onnx"]（預設 NOISE 的 25u），其他敵人用 noise["r"]。
+    敵人 dict 可帶 "weight"（威脅權重，預設 1.0）：乘在這隻敵人的打法權重（FOCUS 的 enemy／boss）上，所以 score、排序、p25_score 都吃得到；
+    不能轉成數字、NaN／inf、<= 0 一律當 1.0（_threat）。hits、best、best_hits、boss、best_boss、p25_hits／p25_boss 是碰撞「次數」，不加權。
+    沒有人帶 weight（或全是 1.0）時結果逐位元不變。
     robust=True（預設關，舊呼叫的輸出完全不變）時每個結果多幾個欄位，都只做加法、不影響排序：
     - p25_hits／p25_boss／p25_score：誤差模擬的 25 百分位（每一條的碰敵人總次數／碰 BOSS 次數／未扣穩定度的單條分數）。
       樣本＝這個方向前 1 度、自己 2 份、後 1 度（和排序用的 1:2:1 加權一致），也就是「差 1 度、敵人位置差一點，四條裡最差那條附近」。
@@ -417,7 +477,7 @@ def plan(me: Tuple[float, float], allies: List[Tuple[float, float]], enemies: Li
     boxes = [box_of(e, aspect) for e in enemies]
     isb = np.array([bool(e.get("boss")) for e in enemies])
     loose = np.array([loose_box(e) for e in enemies], bool)
-    ew = np.where(isb, w["boss"], w["enemy"])
+    ew = np.where(isb, w["boss"], w["enemy"]) * np.array([_threat(e) for e in enemies], float)
     al = [to_u(*a, aspect) for a in allies]
     if not all(math.isfinite(v) for v in (sx, sy, *(x for c in boxes for x in c), *(x for a in al for x in a))):
         return []
@@ -585,14 +645,27 @@ def _seg_d(p: Tuple[float, float], a: Tuple[float, float], b: Tuple[float, float
 
 
 def _first_enemy(pts: List[Tuple[float, float]], boxes: List[Tuple[float, float, float, float]]) -> float:
-    """沿著路線走，第一次碰到敵人框（加球半徑）時走了多遠；沒碰到回 inf。"""
+    """沿著路線走，第一次碰到敵人框（加球半徑）時走了多遠；沒碰到回 inf。
+    起點已經在框裡的那幾個框：方向往外（離開）先不算，路線第一次走出去之後才算（和 trace／_simulate 的起點框一樣；原本一律回 0，反射球短層永遠找不到）；
+    方向往框內（_out_normal，同 trace／_simulate）回 0：反射球會當場彈回。只有 combo_at 的反射／球型未知在用。"""
     acc = 0.0
+    inn = lambda x, y, c: abs(x - c[0]) <= c[2] + BALL_R and abs(y - c[1]) <= c[3] + BALL_R
+    skip = {j for j, c in enumerate(boxes) if inn(pts[0][0], pts[0][1], c)} if pts else set()
+    if skip:
+        import numpy as np
+        v = next(((b[0] - pts[0][0], b[1] - pts[0][1]) for b in pts[1:] if math.dist(b, pts[0]) > 1e-9), None)
+        for j in skip:
+            c = boxes[j]
+            if v and float(np.dot(_out_normal(np.array([pts[0][0] - c[0], pts[0][1] - c[1]]), np.array(c[2:])), v)) < 0:
+                return 0.0
     for a, b in zip(pts, pts[1:]):
         d = math.dist(a, b)
         k = max(1, int(d // 5))
         for i in range(k + 1):
             x, y = a[0] + (b[0] - a[0]) * i / k, a[1] + (b[1] - a[1]) * i / k
-            if any(abs(x - c[0]) <= c[2] + BALL_R and abs(y - c[1]) <= c[3] + BALL_R for c in boxes):
+            if skip:
+                skip = {j for j in skip if inn(x, y, boxes[j])}
+            if any(inn(x, y, c) for j, c in enumerate(boxes) if j not in skip):
                 return acc + d * i / k
         acc += d
     return math.inf

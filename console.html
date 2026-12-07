@@ -1665,7 +1665,7 @@ function paintTactics() {
     return b;
   }));
   $('evTogNote').textContent = coopOn() ? '連線時腳本不調道具（照房主遊戲裡現在的選擇）；體力罐照上面的開關' : batDev === 'main16pm' ? '' : '道具只有主手機會調（其他台照遊戲裡現在的選擇）';
-  $('evSSNote').textContent = coopOn() ? '連線時不會放 SS' : batDev === 'main16pm' ? 'BOSS 戰、SS 好了才放' : '這台還沒量過 SS 的位置，開了也不會放';
+  $('evSSNote').textContent = coopOn() ? '連線時不會放 SS' : batDev === 'main16pm' ? 'BOSS 戰、SS 好了才放' : ['iphone8', 'iphone7', 'ipad'].includes(batDev) ? 'BOSS 戰、SS 好了才放；這台的 SS 位置是量測值，點擊位置還沒實機點過' : '這台還沒量過 SS 的位置，開了也不會放';
 }
 document.querySelectorAll('#aimSeg button').forEach(b => b.onclick = () => setAim({aim: b.dataset.a}));
 document.querySelectorAll('#routeFocus button').forEach(b => b.onclick = () => setAim({route: {focus: b.dataset.f, kinds: (uni().route || {}).kinds || ['', '', '', '']}}));

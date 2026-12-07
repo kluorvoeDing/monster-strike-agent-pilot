@@ -43,6 +43,8 @@ def check(name, ok, info=""):
 
 
 def stage_of(sid):
+    if not sid:                 # 不指定關卡（走 ONNX 的 smart_1207 圖）
+        return {"id": ""}
     return dict(json.load(open(os.path.join(ROOT, "stages", sid + ".json"), encoding="utf-8")), id=sid)
 
 
@@ -501,6 +503,268 @@ check("獨立幾何的函式自測（合成）：穿過矩形＝0、離 30u＝30
       seg_rect_dist((0, 0), (200, 0), (100, 0, 20, 20)) == 0.0 and abs(seg_rect_dist((0, 50), (200, 50), (100, 0, 20, 20)) - 30.0) < 1e-9
       and abs(seg_rect_dist((0, 0), (0, 100), (50, 150, 30, 30)) - math.hypot(20, 20)) < 1e-9,
       (seg_rect_dist((0, 0), (200, 0), (100, 0, 20, 20)), seg_rect_dist((0, 50), (200, 50), (100, 0, 20, 20)), seg_rect_dist((0, 0), (0, 100), (50, 150, 30, 30))))
+
+# ================================================================ 2026-12-07 Wave 2：倒數威脅、起點重疊框、關卡優先序、全自動 SS
+from ms.battle import countdown as CD  # noqa: E402
+from ms.battle import loop as LP  # noqa: E402
+from ms.screens import common as SC  # noqa: E402
+import copy  # noqa: E402
+
+# ---------------------------------------------------------------- ① 倒數 1 威脅怪
+# 合成盤面（註明：真實 fixture 沒有「只有 1 顆隊友、三隻小怪分開站」又能固定比較的例子）：自己 (0.5, 0.66)、隊友只有 1 顆（不能撞兩個，
+# 一定走 clear_balance），三隻小怪左上、右上、正上。貫通球：哪一隻帶 urgent＋weight，選出的線的標稱線就要碰到那一隻。
+TB = {1: (0.5, 0.66), 2: (0.9, 0.68)}
+
+
+def threat_board(urg=()):
+    es = [{"x": 0.2, "y": 0.28, "r": 0.06}, {"x": 0.8, "y": 0.28, "r": 0.06}, {"x": 0.5, "y": 0.25, "r": 0.06}]
+    for i in urg:
+        es[i].update(cd=1, cds=[1], urgent=True, weight=SM.THREAT_W)
+    return es
+
+
+t_none, _ = SM.decide(threat_board(), {}, "pierce", (), 1, TB, FIELD, ASP)
+check("威脅（合成）：沒有倒數 1 時是 clear_balance、why 不提威脅怪", t_none is not None and t_none["mode"] == "clear_balance"
+      and "倒數 1" not in t_none["why"], t_none and (t_none["mode"], t_none["why"][:80]))
+t_deg = {}
+for u in (0, 1, 2):
+    b_, w_ = SM.decide(threat_board((u,)), {}, "pierce", (), 1, TB, FIELD, ASP)
+    per = b_ and b_["nominal"]["by_kind"]["pierce"]["per"]
+    t_deg[u] = b_ and b_["deg"]
+    check(f"威脅（合成）：第 {u} 隻倒數 1（weight {SM.THREAT_W:g}）→ 選的線標稱碰到牠、why 寫「優先處理倒數 1 威脅怪」和碰到幾隻",
+          b_ is not None and b_["mode"] == "clear_balance" and per[u] >= 1 and "優先處理倒數 1 威脅怪" in b_["why"]
+          and "標稱線碰到倒數 1 威脅怪 1 隻" in b_["why"], b_ and (b_["deg"], per, b_["why"][:120]))
+    check(f"　回傳的 targets 保留 cd／urgent（第 {u} 隻）", b_ is not None and b_["targets"][u]["cd"] == 1 and b_["targets"][u]["urgent"] is True)
+check("威脅（合成）：倒數 1 的是左邊或右邊時，選的方向不同（權重真的改變選線）", t_deg[0] != t_deg[1] and None not in t_deg.values(), t_deg)
+# urgent 但沒有 weight：plan 不加權（decide 不自己設 weight，mark_threats 才設）；why 照實寫權重 ×1
+b_, _ = SM.decide([dict(e, weight=1.0) if e.get("urgent") else e for e in threat_board((0,))], {}, "pierce", (), 1, TB, FIELD, ASP)
+check("威脅：urgent 但 weight 1.0 → why 寫權重 ×1（不誇大）", b_ is not None and "權重 ×1］" in b_["why"], b_ and b_["why"][:80])
+# mark_threats
+mt = SM.mark_threats([{"urgent": True}, {"urgent": True, "weight": 3.0}, {"urgent": True, "weight": 1.0}, {"urgent": True, "weight": "x"},
+                      {"urgent": True, "weight": float("nan")}, {"urgent": True, "boss": True}, {"urgent": False}, {"cd": None}, {"urgent": 1}])
+check("mark_threats：urgent 小怪設 2.5、已有更高的 3.0 保留、1.0／非數字／NaN 換成 2.5；BOSS、不 urgent、urgent 不是 True 的都不加 weight 鍵",
+      [e.get("weight", "無") for e in mt] == [2.5, 3.0, 2.5, 2.5, 2.5, "無", "無", "無", "無"], [e.get("weight", "無") for e in mt])
+# combo 選中時不宣稱瞄了威脅怪
+kn_u = [dict(t, cd=1, cds=[1], urgent=True, weight=SM.THREAT_W) for t in kn.targets]
+b_, _ = SM.decide(kn_u, kn.land, "pierce", (), 1, kn.balls, FIELD, kn.aspect)
+b0_, _ = kn.decide(1, "pierce")
+check("威脅（kemono_none 真實圖，全部小怪倒數 1）：層的順序不變，照樣先撞兩個隊友（同方向），why 寫明撞隊友那層不看威脅權重",
+      b_ is not None and b_["mode"] == "combo" and b_["deg"] == b0_["deg"] and "優先處理倒數 1 威脅怪 8 隻" in b_["why"]
+      and "撞隊友那層不看威脅權重" in b_["why"], b_ and (b_["mode"], b_["deg"], b_["why"][:100]))
+
+
+# 真實圖走 attach_countdowns＋plan_smart：weight 真的傳到 planner.plan 用的那份敵人 dict
+class SmartDev:
+    profile = {"field": FIELD}
+    rect = FULL
+
+    def __init__(self, png, aspect):
+        self.last_png, self._a = png, aspect
+
+    def aspect(self):
+        return self._a
+
+
+_plan_seen = []
+_plan_orig = RP.plan
+
+
+def _plan_spy(me, allies, enemies, *a, **kw):
+    _plan_seen.append([dict(e) for e in enemies])
+    return _plan_orig(me, allies, enemies, *a, **kw)
+
+
+for rel, sid, me_, kd_ in (("smart_1207/200037_007_before.jpg", "", 2, "bounce"), ("board/kemono_boss1.jpg", "kemono", 2, "bounce")):
+    bd = Board(rel, sid)
+    a_cd = CD.attach_countdowns(bd.a, copy.deepcopy(bd.targets))
+    n_urg = sum(1 for t in a_cd if t["urgent"] and not t.get("boss"))
+    stg_ = {"id": sid, "route": {"kinds": [kd_] * 4}}          # 球型強制指定（不看帳號）；沒有 guide／smart_rules＝auto
+    RP.plan, _plan_seen[:] = _plan_spy, []
+    try:
+        got_, why_ = SM.plan_smart(SmartDev(os.path.join(FX, rel), bd.aspect), stg_, me_, bd.balls)
+    finally:
+        RP.plan = _plan_orig
+    name = f"{os.path.basename(rel)} 第 {me_} 顆（{kd_}）"
+    check(f"plan_smart 真實圖 {name}：attach_countdowns 認到倒數 1 的小怪 {n_urg} 隻（≥1）", n_urg >= 1, [(t.get("boss"), t["cd"]) for t in a_cd])
+    # 第一次呼叫是加權的那份（之後可能是「加權後沒有能用的線」改用不加權的重找，見 smart.decide 的 layer）
+    ok_w = bool(_plan_seen) and all((e.get("weight") == SM.THREAT_W) == bool(e.get("urgent") and not e.get("boss")) for e in _plan_seen[0]) \
+        and sum(1 for e in _plan_seen[0] if e.get("weight") == SM.THREAT_W) == n_urg and all("weight" not in e for es in _plan_seen for e in es if e.get("boss"))
+    check(f"　planner.plan 第一次收到的敵人（共 {len(_plan_seen)} 次呼叫）：倒數 1 小怪 weight＝{SM.THREAT_W:g}、其他小怪沒有、BOSS 都沒有 weight 鍵", ok_w,
+          [[(e.get("boss"), e.get("cd"), e.get("weight")) for e in es] for es in _plan_seen[:1]])
+    if got_:
+        check(f"　回傳 targets 每隻都有 cd／cds／urgent、why 寫「優先處理倒數 1 威脅怪」", all({"cd", "cds", "urgent"} <= set(t) for t in got_["targets"])
+              and "優先處理倒數 1 威脅怪" in got_["why"] and jsonable(got_), got_["why"][:120])
+    else:
+        check(f"　無解時原因也寫「優先處理倒數 1 威脅怪」", "優先處理倒數 1 威脅怪" in why_, why_[:160])
+# 加權擠掉原本的穩健線時退回不加權（roa_left 真實圖：倒數 1 小怪 2 隻；第 2 顆強制反射，不加權是 bounce_pin）
+rl_w = SM.mark_threats(CD.attach_countdowns(bosses[1].a, copy.deepcopy(bosses[1].targets)))
+fb_w, fb_why = SM.decide(rl_w, bosses[1].land, "bounce", (), 2, bosses[1].balls, FIELD, bosses[1].aspect)
+fb_0, _ = bosses[1].decide(2, "bounce")
+check("威脅加權後沒有能用的卡點線（小怪加權把 BOSS 候選擠出 PLAN_TOP）：退回不加權重找，結果和不加權相同、why 寫明",
+      fb_0 is not None and fb_0["mode"] == "bounce_pin" and fb_w is not None and (fb_w["mode"], fb_w["deg"]) == (fb_0["mode"], fb_0["deg"])
+      and "倒數 1 威脅怪加權後沒有能用的線" in fb_w["why"], (fb_0 and (fb_0["mode"], fb_0["deg"]), fb_w and (fb_w["mode"], fb_w["deg"]), (fb_w or {}).get("why", fb_why)[:200]))
+# attach_countdowns 壞掉：plan_smart 照沒有倒數的結果
+bd = Board("smart_1207/200037_007_before.jpg", "")
+_acd = CD.attach_countdowns
+CD.attach_countdowns = lambda a, t: (_ for _ in ()).throw(RuntimeError("壞掉"))
+try:
+    g_bad, w_bad = SM.plan_smart(SmartDev(os.path.join(FX, bd.rel), bd.aspect), {"id": "", "route": {"kinds": ["pierce"] * 4}}, 1, bd.balls)
+finally:
+    CD.attach_countdowns = _acd
+g_ref, w_ref = SM.decide(bd.targets, bd.land, "pierce", (), 1, bd.balls, FIELD, bd.aspect)
+check("attach_countdowns 丟例外：plan_smart 不失敗，結果和沒有倒數的 decide 一樣（deg／mode）",
+      (g_bad and (g_bad["mode"], g_bad["deg"])) == (g_ref and (g_ref["mode"], g_ref["deg"])) and "計算失敗" not in (w_bad or ""), (g_bad and g_bad["mode"], w_bad, g_ref and g_ref["mode"]))
+
+# ---------------------------------------------------------------- ② 反射球起點在 BOSS 框內不再退化／穿過去
+OV_BOSS = {"x": 0.5, "y": 0.35, "r": 0.12, "boss": True}
+OV_ME = (0.5, 0.4472)          # 在 BOSS 框底邊內（gap ≈ -0.335u）
+ob = RP.box_of(OV_BOSS, ASP)
+ou = RP.to_u(*OV_ME, ASP)
+check("重疊（合成）前提：起點在 BOSS 框裡（_gap < 0）", float(RP._gap(np.array([ou[0] - ob[0], ou[1] - ob[1]]), np.array(ob[2:]))) < 0)
+up = RP.trace(OV_ME, 90, [OV_BOSS], "bounce", ASP)
+boss_top = (ob[1] - ob[3] - RP.BALL_R) * ASP / 750        # 框上緣（球心碰得到的位置），遊戲座標
+check("重疊：往框內（90° 朝上）打，線長 > 0、smart.degenerate 回空、不會有點跑到 BOSS 上面（不再穿過去）",
+      SM.path_len(up, ASP) > 0 and SM.degenerate(up, ASP) == "" and all(y > OV_ME[1] - 1e-3 for _, y in up), up)
+check("　90° 和 270°（離開）走的是同一條往下的線（當場彈回）", up == RP.trace(OV_ME, 270, [OV_BOSS], "bounce", ASP), (up, RP.trace(OV_ME, 270, [OV_BOSS], "bounce", ASP)))
+r90 = RP._simulate(ou, np.array([90.0]), 1, [ob], "bounce", RP.bounds(ASP, RP.FIELD), SM.path_len(up, ASP), np.random.default_rng(0), NZ0, [])
+check("　_simulate 同一個方向：當場算一次命中（first＝0）、停的位置在 BOSS 下面、和 trace 畫的終點一樣",
+      r90[0][0][0] >= 1 and r90[3][0] == 0.0 and abs(r90[2][0][1] * ASP / 750 - up[-1][1]) < 2e-3, (r90[0], r90[2], r90[3], up[-1]))
+pu = RP.trace(OV_ME, 90, [OV_BOSS], "pierce", ASP)
+check("　貫通球不變：90° 直接穿過 BOSS 到上牆", pu[1][1] < boss_top, pu)
+lv = RP.trace(OV_ME, 270, [OV_BOSS], "bounce", ASP)
+check("　往外（270°）照舊：第一段直接往下牆", lv[1][1] > 0.7, lv)
+check("　_first_enemy（combo_at 反射／球型未知用）：往框內回 0、往外不是 0",
+      RP._first_enemy([ou, (ou[0], ou[1] - 300)], [ob]) == 0.0 and RP._first_enemy([ou, (ou[0], ou[1] + 300)], [ob]) > 0, (RP._first_enemy([ou, (ou[0], ou[1] - 300)], [ob]), RP._first_enemy([ou, (ou[0], ou[1] + 300)], [ob])))
+check("　_out_normal：框內深處取陷得最淺的軸、框外圓角取徑向",
+      np.allclose(RP._out_normal(np.array([0.0, 129.0]), np.array([86.4, 90.0])), [0, 1]) and np.allclose(RP._out_normal(np.array([-80.0, 0.0]), np.array([86.4, 90.0])), [-1, 0])
+      and np.allclose(RP._out_normal(np.array([100.0, 100.0]), np.array([90.0, 90.0])), [2 ** -0.5, 2 ** -0.5]))
+ob_res, ob_why = SM.decide([OV_BOSS], {}, "bounce", (), 1, {1: OV_ME, 2: (0.2, 0.62)}, FIELD, ASP)
+check("　smart.decide（反射、起點在 BOSS 框裡）：選出的線不退化，而且沒有點跑到 BOSS 上面", ob_res is None or (SM.degenerate(ob_res["path"], ASP) == ""
+      and all(y > OV_ME[1] - 1e-3 for _, y in ob_res["path"])), ob_res and (ob_res["mode"], ob_res["deg"], ob_res["path"]))
+
+# ---------------------------------------------------------------- ③ 關卡優先序
+SP = SM.stage_priority
+check("stage_priority：真實 roa → panels_first（來源是原句「先踩弱點板，再打弱點。」）", SP(stage_of("roa")) == ("panels_first", "攻略規則「先踩弱點板，再打弱點。」"), SP(stage_of("roa")))
+check("stage_priority：真實 maou → mobs_first（只用「清完小怪再集中打 BOSS。」；BOSS3、魔導師兩句帶條件不用）",
+      SP(stage_of("maou")) == ("mobs_first", "攻略規則「清完小怪再集中打 BOSS。」"), SP(stage_of("maou")))
+check("stage_priority：真實 kemono → mobs_first（「每一關先用友情技清小怪和小頭目。」；實測那句不用）",
+      SP(stage_of("kemono")) == ("mobs_first", "攻略規則「每一關先用友情技清小怪和小頭目。」"), SP(stage_of("kemono")))
+check("stage_priority：真實 fushi（BOSS1、BOSS2／BOSS3 都是指定階段）、lib_notrap（沒有 guide）→ auto、來源空",
+      SP(stage_of("fushi")) == ("auto", "") and SP(stage_of("lib_notrap")) == ("auto", ""), (SP(stage_of("fushi")), SP(stage_of("lib_notrap"))))
+check("stage_priority：smart_rules 優先於 guide；不認得的值當 auto 並寫明；沒有 priority 鍵才看 guide",
+      SP(dict(stage_of("roa"), smart_rules={"priority": "boss_first"}))[0] == "boss_first"
+      and SP({"smart_rules": {"priority": "rotate"}})[0] == "auto" and "不認得" in SP({"smart_rules": {"priority": "rotate"}})[1]
+      and SP(dict(stage_of("roa"), smart_rules={}))[0] == "panels_first" and SP({"smart_rules": "boss_first"}) == ("auto", ""))
+check("stage_priority：同一關推出衝突（先踩板＋先清小怪）→ auto 並寫衝突；只有 BOSS3 那句 → auto；空的／壞的 stage 不丟例外",
+      SP({"guide": {"rules": ["先踩弱點板，再打弱點。", "清完小怪再集中打 BOSS。"]}})[0] == "auto" and "衝突" in SP({"guide": {"rules": ["先踩弱點板，再打弱點。", "清完小怪再集中打 BOSS。"]}})[1]
+      and SP({"guide": {"rules": ["BOSS3 不用管小怪，直接打 BOSS。"]}}) == ("auto", "") and SP({}) == ("auto", "") and SP(None) == ("auto", "")
+      and SP({"guide": {"rules": "先踩弱點板"}}) == ("auto", "") and SP({"guide": ["x"]}) == ("auto", ""))
+check("stage_priority：直接打 BOSS（沒指定階段）→ boss_first", SP({"guide": {"rules": ["直接打 BOSS。"]}})[0] == "boss_first")
+
+
+def dump(r):
+    return json.dumps(r, sort_keys=True, ensure_ascii=False, default=str)
+
+
+# auto＝沒設定：逐字相同
+same = []
+for bd, me_, kd_ in ((vb, 3, ""), (vb, 2, "bounce"), (kn, 1, "pierce"), (bosses[1], 1, "pierce")):
+    same.append(dump(bd.decide(me_, kd_)) == dump(SM.decide(bd.targets, bd.land, kd_, (), me_, bd.balls, FIELD, bd.aspect, priority="auto", rule_src="")))
+check("priority＝auto（沒有 smart_rules、沒有 guide 關鍵字）：4 個案例整個結果 JSON 和不給參數逐字相同", all(same), same)
+# boss_first：球型未知的 BOSS 戰原本先撞兩個隊友（vb 第 3 顆是 combo），改成先找打 BOSS 的線
+b_auto, _ = vb.decide(3, "")
+b_bf, w_bf = SM.decide(vb.targets, vb.land, "", (), 3, vb.balls, FIELD, vb.aspect, priority="boss_first", rule_src="測試")
+check("boss_first（lib_boss_val_004909_003 第 3 顆，球型未知）：auto 是 combo，先打 BOSS 改成 unknown_balance、why 寫關卡優先序",
+      b_auto["mode"] == "combo" and b_bf is not None and b_bf["mode"] == "unknown_balance" and "關卡優先序：先打 BOSS（測試）" in b_bf["why"],
+      (b_auto["mode"], b_bf and b_bf["mode"], (b_bf or {}).get("why", w_bf)[:120]))
+ka_ = kn.decide(1, "pierce")[0]
+best_auto_kn = (ka_["mode"], ka_["deg"])
+b_bf2, _ = SM.decide(kn.targets, kn.land, "pierce", (), 1, kn.balls, FIELD, kn.aspect, priority="boss_first", rule_src="測試")
+check("boss_first 在小怪波：不適用，選線照自動（同方向同 mode），why 寫「這一發不適用（沒有 BOSS）」",
+      b_bf2["mode"] == best_auto_kn[0] and b_bf2["deg"] == best_auto_kn[1] and "這一發不適用（沒有 BOSS）" in b_bf2["why"], (b_bf2["mode"], b_bf2["why"][:100]))
+# mobs_first：BOSS 戰有小怪 → 先撞兩個隊友／清小怪（BOSS 降權、標稱線要碰到小怪）
+b_m, w_m = SM.decide(vb.targets, vb.land, "bounce", (), 2, vb.balls, FIELD, vb.aspect, priority="mobs_first", rule_src="測試")
+b_ma, _ = vb.decide(2, "bounce")
+mob_nom = b_m and b_m.get("nominal") and SM.nom_count(b_m["nominal"]["by_kind"]["bounce"], "mob", b_m)
+check("mobs_first（lib_boss_val_004909_003 第 2 顆反射）：auto 是 bounce_pin，先清小怪改成 combo 或 clear_balance（標稱線碰到小怪）、why 寫關卡規則",
+      b_ma["mode"] == "bounce_pin" and b_m is not None and (b_m["mode"] == "combo" or (b_m["mode"] == "clear_balance" and b_m["nominal"]["claim"] == "mob" and mob_nom >= 1))
+      and "關卡優先序：先清小怪（測試）" in b_m["why"] and "關卡規則先清小怪" in b_m["why"],
+      (b_ma["mode"], b_m and b_m["mode"], mob_nom, (b_m or {}).get("why", w_m)[:160]))
+b_m0, _ = SM.decide([t for t in vb.targets if t.get("boss")], vb.land, "bounce", (), 2, vb.balls, FIELD, vb.aspect, priority="mobs_first", rule_src="測試")
+b_a0, _ = SM.decide([t for t in vb.targets if t.get("boss")], vb.land, "bounce", (), 2, vb.balls, FIELD, vb.aspect)
+check("mobs_first 但場上只剩 BOSS：不適用，選線和 auto 相同、why 寫「場上沒有小怪」",
+      (b_m0 and (b_m0["mode"], b_m0["deg"])) == (b_a0 and (b_a0["mode"], b_a0["deg"])) and b_m0 is not None and "場上沒有小怪" in b_m0["why"], (b_m0 and b_m0["mode"], b_a0 and b_a0["mode"]))
+# panels_first：真實 roa_left（亮著的弱點板 1 塊）小怪波版本 → plan 的層排在撞兩個隊友前面
+rl = bosses[1]
+check("roa_left（真實圖）前提：有亮著的弱點板", any(q.get("lit") for q in rl.land["panels"]), rl.land["panels"])
+mobs_rl = [t for t in rl.targets if not t.get("boss")]         # 拿掉 BOSS 當小怪波（註明：只改 targets，land 是真實的）
+p_auto, _ = SM.decide(mobs_rl, rl.land, "pierce", (), 1, rl.balls, FIELD, rl.aspect)
+p_pf, w_pf = SM.decide(mobs_rl, rl.land, "pierce", (), 1, rl.balls, FIELD, rl.aspect, priority="panels_first", rule_src="攻略規則「先踩弱點板，再打弱點。」")
+check("panels_first（roa_left 小怪、亮板）：auto 先撞兩個隊友（combo），先踩板改成 clear_balance、why 寫採用的攻略原句",
+      p_auto is not None and p_auto["mode"] == "combo" and p_pf is not None and p_pf["mode"] == "clear_balance" and "先踩弱點板，再打弱點。" in p_pf["why"],
+      (p_auto and p_auto["mode"], p_pf and p_pf["mode"], (p_pf or {}).get("why", w_pf)[:120]))
+p_nl, _ = SM.decide(mobs_rl, dict(rl.land, panels=[dict(q, lit=False) for q in rl.land["panels"]]), "pierce", (), 1, rl.balls, FIELD, rl.aspect, priority="panels_first", rule_src="x")
+check("panels_first 但弱點板都暗著：不適用，和 auto 同方向同 mode、why 寫「沒看到亮著的弱點板」",
+      p_nl is not None and (p_nl["mode"], p_nl["deg"]) == (p_auto["mode"], p_auto["deg"]) and "沒看到亮著的弱點板" in p_nl["why"], p_nl and (p_nl["mode"], p_nl["why"][:80]))
+# plan_smart 讀 stage：smart_rules 會傳到 decide
+_dec_seen = {}
+_dec_orig = SM.decide
+SM.decide = lambda *a, **kw: (_dec_seen.update(kw), (None, "spy"))[1]
+try:
+    SM.plan_smart(SmartDev(os.path.join(FX, kn.rel), kn.aspect), dict(stage_of("kemono"), smart_rules={"priority": "boss_first"}), 1, kn.balls)
+    k1 = dict(_dec_seen)
+    _dec_seen.clear()
+    SM.plan_smart(SmartDev(os.path.join(FX, kn.rel), kn.aspect), stage_of("kemono"), 1, kn.balls)
+    k2 = dict(_dec_seen)
+    _dec_seen.clear()
+    SM.plan_smart(SmartDev(os.path.join(FX, kn.rel), kn.aspect), {"id": "kemono"}, 1, kn.balls)
+    k3 = dict(_dec_seen)
+finally:
+    SM.decide = _dec_orig
+check("plan_smart：smart_rules／guide 推導的優先序傳進 decide（boss_first、kemono guide→mobs_first、什麼都沒有→auto 空來源）",
+      k1.get("priority") == "boss_first" and k2.get("priority") == "mobs_first" and k3 == {"priority": "auto", "rule_src": ""}, (k1, k2, k3))
+
+# ---------------------------------------------------------------- ⑤ 全自動 SS：loop.ss_boss 真值表、devices.ss 結構、真實 OK 燈
+it_boss = [{"text": "BOSS", "x": 0.5, "y": 0.1}]
+it_none = [{"text": "BATTLE", "x": 0.05, "y": 0.9}]
+pk_sb = {"kind": "smart", "route": {"targets": [{"boss": False}, {"boss": True}]}}
+pk_sn = {"kind": "smart", "route": {"targets": [{"boss": False}]}}
+pk_ab = {"kind": "ally", "route": {"targets": [{"boss": True}]}}
+TT = [("OCR 有 BOSS、pick 是最近隊友", it_boss, {"kind": "ally", "route": None}, True), ("OCR 沒有、smart＋boss target", it_none, pk_sb, True),
+      ("OCR 沒有、smart 沒有 boss target", it_none, pk_sn, False), ("OCR 沒有、非 smart 有 boss target", it_none, pk_ab, False),
+      ("空輸入", [], {}, False), ("pick 是 None", [], None, False), ("smart 但 boss＝1（不是 True）", it_none, {"kind": "smart", "route": {"targets": [{"boss": 1}]}}, False),
+      ("smart 的 route 不是 dict", it_none, {"kind": "smart", "route": [1]}, False)]
+for name, it_, pk_, want in TT:
+    check(f"loop.ss_boss：{name} → {want}", LP.ss_boss(it_, pk_) is want, LP.ss_boss(it_, pk_))
+for dv in ("iphone7", "iphone8", "ipad", "main16pm"):
+    s_ = PROFILES[dv].get("ss")
+    ok_ = isinstance(s_, dict) and len(s_.get("x", ())) == 4 and all(a < b for a, b in zip(s_["x"], s_["x"][1:])) and s_["ok_y"][0] < s_["tap_y"] < s_["ok_y"][1]
+    check(f"devices.PROFILES[{dv}]['ss']：4 個 x 遞增、ok_y[0] < tap_y < ok_y[1]", ok_, s_)
+
+
+def ss_lamps(items, ss):
+    """loop.py 全自動 SS 同一條判斷式（_play_stage）：每一格的 OK 燈有沒有亮。"""
+    return [any(SC.norm(i["text"]).upper() == "OK" and ss["ok_y"][0] <= i["y"] <= ss["ok_y"][1]
+                and abs(i["x"] - ss["x"][slot - 1]) < ss.get("x_tol", 0.10) for i in items) for slot in (1, 2, 3, 4)]
+
+
+def ss_items(rel, dev):
+    """vision.json → 遊戲座標（同 tools/test_bond_nav.py 的 load()：用 rect 換算、rect 外的字丟掉）。"""
+    it = json.load(open(os.path.join(FX, rel), encoding="utf-8"))
+    it = it if isinstance(it, list) else it["items"]
+    x0, y0, x1, y1 = PROFILES[dev]["rect"]
+    return [dict(i, x=(i["x"] - x0) / (x1 - x0), y=(i["y"] - y0) / (y1 - y0)) for i in it if x0 <= i["x"] <= x1]
+
+
+_lp_src = open(os.path.join(ROOT, "ms", "battle", "loop.py"), encoding="utf-8").read()
+check("ss_lamps 和 loop.py 是同一條判斷式（loop.py 原文還在；改了要一起改這裡）",
+      'S.norm(i["text"]).upper() == "OK" and ss["ok_y"][0] <= i["y"] <= ss["ok_y"][1]' in _lp_src
+      and 'and abs(i["x"] - ss["x"][slot - 1]) < ss.get("x_tol", 0.10) for i in items)' in _lp_src)
+l8 = ss_lamps(ss_items("coop/iphone8_battle_ss_ready.vision.json", "iphone8"), PROFILES["iphone8"]["ss"])
+check("真實 iphone8_battle_ss_ready：第 1、3、4 格 OK 亮（第 2 格 OCR 讀成「OK®」不算、第 5 個 x 0.84 的 OK 不屬於任何格）", l8 == [True, False, True, True], l8)
+lp = ss_lamps(ss_items("coop/ipad_battle_ss_ready.vision.json", "ipad"), PROFILES["ipad"]["ss"])
+check("真實 ipad_battle_ss_ready（rect 換算後）：四格 OK 都亮", lp == [True, True, True, True], lp)
+check("　沒換算（直接用 iPad 原始座標）時對不上（換算確實必要）", ss_lamps(ss_items("coop/ipad_battle_ss_ready.vision.json", "iphone8"), PROFILES["ipad"]["ss"]) != lp)
 
 # ---------------------------------------------------------------- 全部結果都能轉成嚴格 JSON
 check(f"{len(results)} 個決策結果都能 json.dumps(allow_nan=False)", all(jsonable(r) for r in results),

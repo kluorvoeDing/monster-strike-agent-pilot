@@ -134,6 +134,16 @@ def semi_shot(dec: Any, aspect: float) -> Optional[Tuple[Tuple[float, float], Tu
     return a, b, round(deg % 360)
 
 
+def ss_boss(items: List[Dict[str, Any]], pick: Any) -> bool:
+    """全自動 SS 的「BOSS 戰」判定：畫面文字有 BOSS，或這一發是智慧戰術（kind＝smart）而且它看的盤面 targets 裡有 boss=True
+    （含沒有樣板、用 ONNX 找到的書庫／活動 BOSS）。smart 回的 boss 欄位是「預計碰 BOSS 幾次」，不是有沒有 BOSS，所以不看它；
+    smart 沒路線退回最近隊友時 route 不是 smart 的結果，也不看。"""
+    if any("BOSS" in S.norm(i["text"]).upper() for i in items):
+        return True
+    route = pick.get("route") if isinstance(pick, dict) and pick.get("kind") == "smart" else None
+    return isinstance(route, dict) and any(isinstance(t, dict) and t.get("boss") is True for t in route.get("targets") or ())
+
+
 # ---------- 單人主迴圈（2026-12-07 從 farm_training.py 搬來） ----------
 SHOT_MS = 160
 RESHOOT_S = 8.0            # 拉完這麼久還是同一顆球的回合：當作沒射出去，再拉一次
@@ -482,12 +492,12 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
             mem.pop("no_basis_why", None)
             src = balls[slot][3] if slot in balls else ""
             ss_done = False
-            # 半自動：只有使用者這一發勾了 SS 才放（不看關卡的自動 SS 設定）；全自動：關卡開了 ss 而且是 BOSS 戰
-            want_ss = bool(semi_dec.get("ss")) if semi_dec else bool(mem_acc.get("ss")) and any("BOSS" in S.norm(i["text"]).upper() for i in items)
+            # 半自動：只有使用者這一發勾了 SS 才放（不看關卡的自動 SS 設定）；全自動：關卡開了 ss 而且是 BOSS 戰（ss_boss）
+            want_ss = bool(semi_dec.get("ss")) if semi_dec else bool(mem_acc.get("ss")) and ss_boss(items, pick)
             ss = dev.ss() if want_ss else None
             if ss and any(
                     S.norm(i["text"]).upper() == "OK" and ss["ok_y"][0] <= i["y"] <= ss["ok_y"][1]
-                    and abs(i["x"] - ss["x"][slot - 1]) < 0.10 for i in items):
+                    and abs(i["x"] - ss["x"][slot - 1]) < ss.get("x_tol", 0.10) for i in items):
                 dev.tap(ss["x"][slot - 1], ss["tap_y"], f"SS：第 {slot} 顆（BOSS 戰，OK 亮了）")
                 time.sleep(0.3)
                 ss_done = True

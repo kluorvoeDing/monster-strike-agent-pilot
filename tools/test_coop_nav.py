@@ -519,6 +519,90 @@ check("過關後帳本狀態是 ok（下次不會按「否」）", not FE.last_r
 check("加入者不寫「過關：」（四台只算一場）", not any("過關：" in x for x in LOGS))
 
 
+# ---------- 連線 aim="smart" 接線（2026-12-07 Wave 2）：同一段真實畫面重播，關卡 aim 改 smart；smart 本身換成假的（不跑 ONNX） ----------
+class SmartEyes:
+    """假的看盤（重建，註明）：真實戰鬥畫面的 OCR 照常走，但「輪到誰、球在哪」直接給（第 1 顆、連兩張；四顆球固定位置），
+    才能在沒有截圖檔的重播裡走到出手那一段。只用來驗證 aim＝smart 的接線，不驗證看盤。"""
+    POS = {1: (0.5, 0.62), 2: (0.3, 0.55), 3: (0.7, 0.55), 4: (0.5, 0.4)}
+
+    def __init__(self, name, rect):
+        self.slot, self.n, self.err, self.how, self.turn_t, self.pos = 1, 2, "", "測試", 0.0, {}
+
+    def see(self, png, items, t, strip):
+        self.pos = {n: (x, y, t, "測試") for n, (x, y) in self.POS.items()}      # (x, y, 截圖時間, 怎麼看到的)
+        return 1
+
+    def balls(self):
+        return {n: (b[0], b[1], b[2]) for n, b in self.pos.items()}
+
+    def ready(self, *a):
+        return self.balls()
+
+    def add(self, *a):
+        pass
+
+    add_text = fired = away = interrupt = add
+
+
+def smart_replay(aim, smart_ret):
+    calls = {"smart": 0, "describe": 0, "choose": []}
+    _ls, _ps, _ch, _ds = P.E.load_stage, P.SM.plan_smart, P.TC.choose, P.RP.describe
+    _eyes, _slots = P.BE.Eyes, P.my_slots
+    P.BE.Eyes, P.my_slots = SmartEyes, lambda name, items: [1]
+
+    def ps(dev, stage, me, balls, account="", helper=""):
+        calls["smart"] += 1
+        calls["smart_args"] = (stage.get("aim"), me, sorted(balls), account, helper)
+        return smart_ret
+
+    def ch(*a, **kw):
+        r = _ch(*a, **kw)
+        calls["choose"].append((a[2], kw, r))
+        return r
+
+    def ds(route):
+        calls["describe"] += 1
+        return _ds(route)
+
+    P.E.load_stage = lambda sid: dict(_ls(sid) or P.E.STAGES[sid], aim=aim)
+    P.SM.plan_smart, P.TC.choose, P.RP.describe = ps, ch, ds
+    try:
+        P.new_room()
+        dv = Fake("main16pm", [home, rename(load("bond/20261104-224806/main16pm/143.vision.json"), 光明神殿="羅亞的劍術訓練", 時之間="究極"),
+                               event_team(load("bond/20261104-224806/main16pm/063.vision.json")), lob4, battle, battle, clear, home])
+        n_ = P.play_all(dv, "join", ["roa"], "device:test_smart", "", {"host": "ipad", "dry": False})
+    finally:
+        P.E.load_stage, P.SM.plan_smart, P.TC.choose, P.RP.describe = _ls, _ps, _ch, _ds
+        P.BE.Eyes, P.my_slots = _eyes, _slots
+    return n_, dv, calls
+
+
+SMART_OK = {"deg": 80.0, "mode": "clear_balance", "why": "測試用的智慧戰術結果", "path": [[0.5, 0.6], [0.6, 0.2]],
+            "targets": [{"x": 0.5, "y": 0.3, "r": 0.06, "boss": True, "cd": 1, "urgent": True}], "kind": "pierce"}
+n_, dv, cs = smart_replay("smart", (SMART_OK, ""))
+shots = [w for ms_, w in dv.drags if w.startswith("發射：")]
+ch_smart = [c for c in cs["choose"] if c[0] == "smart"]
+check("連線 aim＝smart：TC.choose 收到 smart＝可呼叫的函式，而且真的呼叫了 smart.plan_smart（account、helper 傳空字串）",
+      bool(ch_smart) and all(callable(kw.get("smart")) for _, kw, _ in ch_smart) and cs["smart"] >= 1 and cs["smart_args"][3:] == ("", ""), (cs["smart"], cs.get("smart_args")))
+pk_ = ch_smart[0][2][0] if ch_smart else None
+check("　smart 有路線：pick 的 kind＝smart、route 就是 smart 回的那份、發射文字用 smart 的 why、不呼叫 RP.describe",
+      n_ == 1 and pk_ is not None and pk_["kind"] == "smart" and pk_["route"] is SMART_OK and pk_["deg"] == 80.0
+      and shots and "測試用的智慧戰術結果" in shots[0] and cs["describe"] == 0, (n_, pk_ and pk_["kind"], shots[:1], cs["describe"]))
+n_, dv, cs = smart_replay("smart", (None, "沒有穩健的路線（測試）"))
+shots = [w for ms_, w in dv.drags if w.startswith("發射：")]
+pk_ = cs["choose"][0][2][0] if cs["choose"] else None
+check("　smart 回 None：退回最近隊友（kind＝ally），發射文字寫明智慧戰術沒有穩健的路線",
+      cs["smart"] >= 1 and pk_ is not None and pk_["kind"] == "ally" and shots and "最近隊友" in shots[0] and "智慧戰術沒有穩健的路線" in shots[0],
+      (cs["smart"], pk_, shots[:1]))
+n_, dv, cs = smart_replay("ally", (SMART_OK, ""))
+check("　aim 不是 smart（ally）：smart.plan_smart 一次都不呼叫，照樣出手", cs["smart"] == 0 and cs["choose"] and any(w.startswith("發射：") for _, w in dv.drags),
+      (cs["smart"], len(cs["choose"])))
+# 出手間隔內不跑智慧戰術（ONNX＋規劃）：靜態確認判斷寫在 TC.choose 前面，且只限 smart
+_src = open(os.path.join(ROOT, "farm_coop.py"), encoding="utf-8").read()
+_i_gate, _i_choose = _src.find('if tgt["aim"] == "smart" and now - last_shot < gap:'), _src.find("pick, why = TC.choose(")
+check("　出手間隔（gap）還沒到時 aim＝smart 先不決策（判斷在 TC.choose 之前；非 smart 不受影響）", 0 < _i_gate < _i_choose, (_i_gate, _i_choose))
+
+
 ptype = load("event_main/05_play_type.json")
 
 
