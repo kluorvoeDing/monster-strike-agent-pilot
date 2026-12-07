@@ -985,7 +985,7 @@
             <div class="ev-row coop-only" hidden><span class="lbl">演練</span>
               <span class="switch"><input type="checkbox" id="coopDry" aria-label="演練"><i></i></span><small class="muted">全員進房就取消，不開打</small></div>
             <div class="ev-row"><span class="lbl">瞄準</span>
-              <span class="seg" id="aimSeg"><button data-a="ally">最近隊友</button><button data-a="slot">指定格</button><button data-a="lucifer">路西法優先</button><button data-a="route" title="看懂敵人、BOSS 和牆的位置，算反彈路線">自動選路線</button><button data-a="combo" title="找一個前後 1 度都會經過 2 顆以上隊友的方向；找不到就撞最近隊友">撞兩個隊友</button></span></div>
+              <span class="seg" id="aimSeg"><button data-a="ally">最近隊友</button><button data-a="slot">指定格</button><button data-a="lucifer">路西法優先</button><button data-a="route" title="看懂敵人、BOSS 和牆的位置，算反彈路線">自動選路線</button><button data-a="combo" title="找一個前後 1 度都會經過 2 顆以上隊友的方向；找不到就撞最近隊友">撞兩個隊友</button><button data-a="smart" title="依盤面自動切換：小怪撞雙隊友、貫通刷弱點、反射穩健卡點並自動避開無對應陷阱">智慧戰術</button></span></div>
             <div class="ev-row route-only" hidden><span class="lbl">打法重點</span>
               <span class="seg" id="routeFocus"><button data-f="enemy">打敵人</button><button data-f="balance">平衡</button><button data-f="ally">撞隊友</button></span></div>
             <div class="ev-row route-only" hidden><span class="lbl">球型</span>
@@ -1677,7 +1677,7 @@ document.querySelectorAll('#aimSlots button').forEach(b => b.onclick = () => {
 $('evShotMs').oninput = e => { $('evShotMsOut').textContent = `${e.target.value} ms`; };
 $('evShotMs').onchange = e => setAim({shot_ms: parseInt(e.target.value, 10)});
 $('evSS').onchange = e => setAim({ss: e.target.checked});
-const AIM_NAME = {ally: '最近隊友', slot: '指定格', lucifer: '路西法優先', route: '自動選路線', combo: '撞兩個隊友'};
+const AIM_NAME = {ally: '最近隊友', slot: '指定格', lucifer: '路西法優先', route: '自動選路線', combo: '撞兩個隊友', smart: '智慧戰術'};
 
 function paintGuide() {
   const m = selMeta(), g = m && m.guide, show = scen === 'hard' && !isEventSel() && !!g;

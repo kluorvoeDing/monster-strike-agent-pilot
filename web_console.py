@@ -172,7 +172,7 @@ def validate_stage_aim(data: Any) -> Tuple[Optional[Dict[str, Any]], str]:
         return None, "資料格式不對"
     out: Dict[str, Any] = {}
     if "aim" in data:
-        if data["aim"] not in ("ally", "slot", "lucifer", "route", "combo"):      # 和 tactics.AIMS 相同（有測試）；輪流角度已移除
+        if data["aim"] not in ("ally", "slot", "lucifer", "route", "combo", "smart"):      # 和 tactics.AIMS 相同（有測試）；輪流角度已移除
             return None, "不認得的瞄準方式"
         out["aim"] = data["aim"]
     if "route" in data:

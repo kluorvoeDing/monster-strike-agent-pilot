@@ -119,3 +119,72 @@ def complete(land: Dict[str, List[Dict[str, float]]], stage: str) -> Dict[str, A
         out[key] = have + [{"x": float(x), "y": float(y), "v": 0.0} for x, y in ok[0][key]
                            if not any(math.dist((x, y), (o["x"], o["y"])) <= 2 * SAME for o in have)]
     return out
+
+
+# ---------- 通用地形：ONNX 盤面偵測補進來（2026-12-07） ----------
+# 門檻（ONNX 信心）。board_v1.json 的預設門檻 warp 0.704、gravity 0.589、move_panel 0.945 比這裡嚴，所以呼叫 detect_board 時要往下傳。
+ONNX_WARP_MIN = 0.50
+ONNX_BLOCK_MIN = 0.50
+ONNX_GRAVITY_MIN = 0.55
+ONNX_WEAKPOINT_MIN = 0.45
+ONNX_MOVE_PANEL_MIN = 0.70          # val 只有 3 個框，保守啟用
+ONNX_DEDUP = 46.0                   # 和已有的洞／方塊（或弱點板）中心距離這麼近就算同一個；相鄰方塊約差 94
+NEW_KEYS = ("gravities", "weakpoints", "move_panels")
+# 呼叫 detect_board 用的門檻。自己傳 det 給 find_universal 時要用 view.detect_board(a, ONNX_CONF) 產生，
+# 不然實際生效的是模型較嚴的預設門檻（事後篩選只能更嚴、不能放寬）。
+ONNX_CONF = {"warp": ONNX_WARP_MIN, "block": ONNX_BLOCK_MIN, "gravity": ONNX_GRAVITY_MIN,
+             "weakpoint": ONNX_WEAKPOINT_MIN, "move_panel": ONNX_MOVE_PANEL_MIN}
+# 認得固定盤面（complete 回 board）時，洞和方塊只用固定盤面、不加 ONNX 的：固定盤面已經把被擋住的都補齊了。
+# 依據：tools/fixtures/terrain/panel_grey.jpg（盤面「三隻龍」沒有方塊）ONNX 把灰色弱點板認成 block（0.656、0.587），
+# 加進去就會多出會反彈的假方塊；roa_house 的 ONNX 洞、方塊和固定盤面差約 10 px。
+
+
+def _onnx_on() -> bool:
+    return os.environ.get("MS_USE_ONNX", "1").strip() != "0"
+
+
+def find_universal(a: Any, stage: str = "", det: Any = None) -> Dict[str, Any]:
+    """complete(find(a), stage) ＋ ONNX 偵測到的通用地形。座標和 find 一樣是寬 750 的像素（＝planner 的 u）。
+    - holes／blocks：沒認出固定盤面時，補上 ONNX 的 warp（>=ONNX_WARP_MIN）／block（>=ONNX_BLOCK_MIN）；離已有的洞／方塊
+      或任何弱點板（亮或灰）ONNX_DEDUP 以內的不加。新加的每筆 {x, y, v＝信心, src="onnx"}。認出固定盤面時不加（見上）。
+    - gravities：[{x, y, r, v}]，r＝框半寬、半高平均（u）；weakpoints：[{x, y, v}]；move_panels：[{x, y, hw, hh, v}]（hw、hh 半寬半高，u）。
+    det：同一張圖的 view.detect_board(a, ONNX_CONF) 結果（沒給就自己呼叫）。MS_USE_ONNX=0、ONNX 不能用或任何失敗：
+    回傳統結果加上空的新鍵，不丟例外。"""
+    land: Dict[str, Any] = complete(find(a), stage)
+    out: Dict[str, Any] = dict(land, **{k: [] for k in NEW_KEYS})
+    if not _onnx_on():
+        return out
+    try:
+        if det is None:
+            from ms.battle import view as V
+            det = V.detect_board(a, dict(ONNX_CONF))
+        if not getattr(det, "ok", False):
+            return out
+        h, w = float(a.shape[0]), float(a.shape[1])
+        got = lambda cls, mn: [b for b in (det.by_class.get(cls) or []) if float(b["conf"]) >= mn]
+        xy = lambda b: (float(b["x"]) * w, float(b["y"]) * h)
+        add: Dict[str, List[Dict[str, Any]]] = {}
+        if "board" not in land:
+            panels = [(p["x"], p["y"]) for p in land.get("panels", ())]
+            for key, cls, mn in (("holes", "warp", ONNX_WARP_MIN), ("blocks", "block", ONNX_BLOCK_MIN)):
+                have = [(o["x"], o["y"]) for o in land.get(key, ())] + panels
+                new: List[Dict[str, Any]] = []
+                for b in got(cls, mn):
+                    p = xy(b)
+                    if any(math.dist(p, q) <= ONNX_DEDUP for q in have):
+                        continue
+                    have.append(p)
+                    new.append({"x": round(p[0], 1), "y": round(p[1], 1), "v": round(float(b["conf"]), 3), "src": "onnx"})
+                add[key] = list(land.get(key, ())) + new
+        grav = [{"x": round(xy(b)[0], 1), "y": round(xy(b)[1], 1),
+                 "r": round((float(b["w"]) * w + float(b["h"]) * h) / 4, 1), "v": round(float(b["conf"]), 3)}
+                for b in got("gravity", ONNX_GRAVITY_MIN)]
+        wps = [{"x": round(xy(b)[0], 1), "y": round(xy(b)[1], 1), "v": round(float(b["conf"]), 3)}
+               for b in got("weakpoint", ONNX_WEAKPOINT_MIN)]
+        mps = [{"x": round(xy(b)[0], 1), "y": round(xy(b)[1], 1), "hw": round(float(b["w"]) * w / 2, 1),
+                "hh": round(float(b["h"]) * h / 2, 1), "v": round(float(b["conf"]), 3)}
+               for b in got("move_panel", ONNX_MOVE_PANEL_MIN)]
+    except Exception:
+        return out
+    out.update(add, gravities=grav, weakpoints=wps, move_panels=mps)
+    return out

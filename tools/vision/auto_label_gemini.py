@@ -39,7 +39,7 @@ META = os.path.join(WORK, "meta.json")
 ENV = os.path.join(HERE, ".env")
 
 CLASSES = ["boss", "enemy", "weakpoint", "move_panel", "warp", "block", "mine", "gravity"]   # 順序固定，不可變動
-DEFAULT_MODEL = "gemini-2.5-flash"
+DEFAULT_MODEL = "gemini-3.6-flash"
 PROMPT_VERSION = 3
 MIN_PX = 3            # 框的寬或高小於這麼多像素（750 寬圖上）就丟掉
 # gravity 後處理（postfilter）：框內接橢圓的外圈（0.55～0.97 半徑）洋紅色像素佔比超過這個就丟。

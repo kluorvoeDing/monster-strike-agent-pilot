@@ -16,8 +16,9 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from ms import ROOT as HERE
 sys.path.insert(0, HERE)
 
-AIMS = ("ally", "slot", "lucifer", "route", "combo")
-AIM_NAME = {"ally": "最近隊友", "slot": "指定格", "lucifer": "路西法優先", "route": "自動選路線", "combo": "撞兩個隊友"}
+AIMS = ("ally", "slot", "lucifer", "route", "combo", "smart")
+AIM_NAME = {"ally": "最近隊友", "slot": "指定格", "lucifer": "路西法優先", "route": "自動選路線", "combo": "撞兩個隊友",
+            "smart": "智慧戰術"}
 MIN_DIST = 0.02              # 太近（兩顆球疊在一起）方向沒有意義（佔畫面高）
 
 
@@ -39,10 +40,12 @@ def direction(me: Tuple[float, float], tgt: Tuple[float, float], aspect: float) 
 def choose(me: Optional[int], balls: Dict[int, Any], aim: str, aspect: float, enemies: Any = (),
            aim_slot: int = 3, lucifers: Any = (), route: Optional[Callable[[], Tuple[Optional[Dict[str, Any]], str]]] = None,
            combo: Optional[Callable[[], Tuple[Optional[Dict[str, Any]], str]]] = None,
+           smart: Optional[Callable[[], Tuple[Optional[Dict[str, Any]], str]]] = None,
            ) -> Tuple[Optional[Dict[str, Any]], str]:
     """回 ({deg, kind, target, why, fallback, route}, "")，或 (None, 為什麼不出手)。
     balls：{第幾顆: (x, y, …)}，只放這一回合看到的。enemies：畫面上的敵人，或回傳敵人的函式（用到才算）。
-    route：aim＝route 時用來算路線，回 (路線, 不能用的原因)。combo：aim＝combo 時找會撞到 2 顆以上隊友的方向（plan_combo）。"""
+    route：aim＝route 時用來算路線，回 (路線, 不能用的原因)。combo：aim＝combo 時找會撞到 2 顆以上隊友的方向（plan_combo）。
+    smart：aim＝smart 時看盤面自動選打法（smart.plan_smart，回 {deg, mode, why, path, …}）；沒給（連線、刷羈絆）就照樣退回最近隊友。"""
     if me is None:
         return None, "不確定輪到哪一顆"
     if me not in balls:
@@ -70,6 +73,13 @@ def choose(me: Optional[int], balls: Dict[int, Any], aim: str, aspect: float, en
                    "why": f"第 {me} 顆→經過第 {'、'.join(map(str, best['allies']))} 顆隊友（撞兩個隊友{ {'long': '，路線較長', 'bounce': '，碰敵人反彈後'}.get(best.get('tier'), '') }）", "route": best}
         else:
             why.append(f"撞兩個隊友找不到方向：{reason}")
+    elif aim == "smart":
+        best, reason = smart() if smart else (None, "這個模式還不能用")
+        if best:
+            got = {"deg": best["deg"], "kind": "smart", "target": best.get("target"),
+                   "why": f"第 {me} 顆 智慧戰術［{best.get('mode', '')}］：{best.get('why', '')}", "route": best}
+        else:
+            why.append(f"智慧戰術沒有穩健的路線：{reason}")
     elif aim == "slot":
         if aim_slot in allies:
             got = hit(aim_slot, "指定格")
@@ -188,10 +198,17 @@ def plan_combo(dev: Any, stage: Dict[str, Any], me: int, balls: Dict[int, Any], 
         if not best:
             return None, "沒有前後 1 度都會經過 2 顆隊友的方向"
         best = dict(best, kind=kind or "unknown", me=me, targets=es,
-                    path=RP.trace(start, best["deg"], es if best.get("tier") == "bounce" else [],
-                                  "bounce" if best.get("tier") == "bounce" else "pierce", dev.aspect(), max_hits=30,
-                                  field=field, path_u=best["reach"] + 60, land=land, skills=skills))
+                    path=combo_path(start, best, es, dev.aspect(), field, land, skills))
         json.dumps(best, allow_nan=False)
         return best, ""
     except Exception as e:
         return None, f"計算失敗（{type(e).__name__}: {e}）"
+
+
+def combo_path(start: Tuple[float, float], best: Dict[str, Any], es: List[Dict[str, Any]], aspect: float,
+               field: Any, land: Any, skills: Any) -> List[Tuple[float, float]]:
+    """planner.combo 的結果 → 指揮艙畫的線（只畫到碰到最後一顆隊友再多 60u）。plan_combo 和 smart 共用。"""
+    from ms.battle import planner as RP
+    return RP.trace(start, best["deg"], es if best.get("tier") == "bounce" else [],
+                    "bounce" if best.get("tier") == "bounce" else "pierce", aspect, max_hits=30,
+                    field=field, path_u=best["reach"] + 60, land=land, skills=skills)

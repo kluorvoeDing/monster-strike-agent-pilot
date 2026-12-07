@@ -26,6 +26,7 @@ from ms.core import devices as D
 from ms.screens import common as S
 from ms.battle import shot_log
 from ms.battle import tactics as TC
+from ms.battle import smart as SM
 from ms.screens import training as T
 from ms.core.devices import DECK_STRIP_Y, GAME_RECTS, TEAM_SLOTS_X, Device
 
@@ -457,7 +458,9 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
                 pick, why = TC.choose(slot, balls, aim, dev.aspect(), foes, int(mem_acc.get("aim_slot") or 3),
                                       mem_acc.get("lucifer_slots") or (), lambda: TC.plan_route(dev, target, slot, balls),
                                       lambda: TC.plan_combo(dev, target, slot, balls, mem_acc.get("key") or "",
-                                                                         mem.get("helper_kind") or ""))
+                                                                         mem.get("helper_kind") or ""),
+                                      smart=lambda: SM.plan_smart(dev, target, slot, balls, mem_acc.get("key") or "",
+                                                                  mem.get("helper_kind") or ""))
                 if not pick:
                     stuck_s += waited
                     if why != mem.get("no_basis_why"):

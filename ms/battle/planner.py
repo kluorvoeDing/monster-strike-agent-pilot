@@ -37,7 +37,16 @@ FOCUS = {                     # 打法：撞隊友只是其中一項分數
     "enemy": {"enemy": 1.0, "boss": 2.5, "repeat": 0.7, "ally": 0.2},
     "balance": {"enemy": 1.0, "boss": 2.0, "repeat": 0.6, "ally": 0.8},
     "ally": {"enemy": 0.5, "boss": 1.0, "repeat": 0.3, "ally": 2.0},
+    # 2026-12-07 新增（只在有 weakpoints 時 wp 才有作用；權重是暫定的，沒有實測）
+    "weakpoint": {"enemy": 0.6, "boss": 2.0, "repeat": 0.5, "ally": 0.8, "wp": 3.0},    # 貫通刷弱點優先，保留友情
+    "pin": {"enemy": 0.8, "boss": 2.5, "repeat": 1.2, "ally": 0.5, "wp": 2.0},          # 反射卡點／弱點側優先
 }
+# 通用地形（terrain.find_universal，2026-12-07）：
+# 重力護罩：球心在圈內的路程以 GRAV_DRAG 倍扣（圈＝terrain 的 r，框半寬半高平均）；有「反重力」（"gravity"）的球無視。倍數暫定，沒有實測。
+# 弱點：球心從外面進到弱點中心 WP_R 以內算命中一次。反射球的球心停在敵人框外 BALL_R，弱點在框裡太深時碰不到（已知限制）。
+GRAV_DRAG = 2.5
+WP_R = 45.0
+WP_CAP = 12                   # 一發最多算幾次弱點命中（和敵人一樣）
 # 地形（terrain.py）：方塊一律像牆一樣彈開（「反方塊」的球例外）；沒有反傳送的球碰到洞就當成到此為止（會從哪裡出來還不會算）。
 # 轉送牆：沒有「反轉送牆」（"wall"）的球碰到，會從其中一個圓盤出來、方向不變；出哪一個還不知道，也當成到此為止。
 # 弱點板：踩到之前打敵人只算 DRY 倍，踩到後每多一塊加 STEP。攻略說要先踩板再打弱點，**倍數是暫定的，沒有實測**。
@@ -101,11 +110,21 @@ def gates_of(land: Optional[Dict[str, Any]], skills: Sequence[str] = ()) -> List
     return [] if "wall" in skills else [(SIDES.index(s), float(a), float(b)) for s, a, b in (land or {}).get("walls", ())]
 
 
-def _simulate(start, degs, per, boxes, kind, box, path_u, rng, noise, allies, blocks=(), holes=(), panels=(), gates=()):
+def _in_len(a: Any, b: Any, t: Any) -> Any:
+    """每條線段 0～t 在圓裡的長度（圓和射線交在 a～b；沒交到 a＝inf、b＝-inf），各圓加總。"""
+    import numpy as np
+    tt = t[:, None]
+    return np.maximum(np.clip(b, 0, tt) - np.clip(a, 0, tt), 0).sum(1)
+
+
+def _simulate(start, degs, per, boxes, kind, box, path_u, rng, noise, allies, blocks=(), holes=(), panels=(), gates=(),
+              gravities=(), weakpoints=()):
     """每個方向各模擬 per 條。每個方向都用同一組誤差（角度、敵人位置、路程）：比較的是方向，不是誰剛好抽到好運氣
     （2026-11-30 審查：每個方向各抽各的時，只換亂數種子，15 張裡有 9 張的第一名差 30 度以上）。
     blocks：要彈開的方塊（矩形）；holes：碰到就停的洞 (x, y, r)；panels：弱點板 (x, y, 半寬)；gates：碰到就停的轉送牆（gates_of）。
-    回傳 (每條對每個敵人的碰撞次數, 每條碰到的隊友, 停下來的位置, 碰敵人前的路程, 敵人框的中心, 大小, 每條對每個敵人的加權碰撞)。"""
+    gravities：重力護罩 (x, y, r)，圈內路程以 GRAV_DRAG 倍扣；weakpoints：弱點 (x, y, r)，球心從外面進到 r 以內算一次。
+    回傳 (每條對每個敵人的碰撞次數, 每條碰到的隊友, 停下來的位置, 碰敵人前的路程, 敵人框的中心, 大小, 每條對每個敵人的加權碰撞,
+    每條的弱點命中次數)。"""
     import numpy as np
     nd, ke = len(degs), len(boxes)
     k = ke + len(blocks)                     # 前 ke 個是敵人，後面是方塊（不加誤差，什麼球都會彈開）
@@ -135,6 +154,9 @@ def _simulate(start, degs, per, boxes, kind, box, path_u, rng, noise, allies, bl
     pn = np.array(panels, float).reshape(-1, 3)
     step = np.zeros((n, len(pn)), bool)
     ahit = np.zeros((n, len(al)), bool)
+    gv = np.array(gravities, float).reshape(-1, 3)
+    wv = np.array(weakpoints, float).reshape(-1, 3)
+    wph = np.zeros(n)
     first = np.full(n, np.inf)
     gone = np.zeros(n)
     inside = np.zeros((n, k), bool)          # 貫通：還在敵人裡面，不能重複算
@@ -160,6 +182,21 @@ def _simulate(start, degs, per, boxes, kind, box, path_u, rng, noise, allies, bl
             t = np.where(hit_e, te, t)
             which = np.where(hit_e, e, -1)
         t = np.where(live, t, 0.0)
+        if len(gv):                           # 重力護罩：圈內路程多扣，扣完就停在半路（不再撞到後面的東西）
+            dg = gv[None, :, :2] - p[:, None, :]
+            mg = (dg * v[:, None, :]).sum(2)
+            qg = mg * mg - ((dg ** 2).sum(2) - gv[None, :, 2] ** 2)
+            sg = np.sqrt(np.maximum(qg, 0))
+            ga, gb = np.where(qg > 0, mg - sg, np.inf), np.where(qg > 0, mg + sg, -np.inf)
+            gstop = live & (t + (GRAV_DRAG - 1) * _in_len(ga, gb, t) > left + 1e-9)
+            if gstop.any():                   # 解「走 s 的耗程＝剩下的路程」（耗程對 s 單調遞增，二分法）
+                lo_, hi_ = np.zeros(int(gstop.sum())), t[gstop].copy()
+                for _ in range(50):
+                    mid = (lo_ + hi_) / 2
+                    big = mid + (GRAV_DRAG - 1) * _in_len(ga[gstop], gb[gstop], mid) > left[gstop]
+                    hi_, lo_ = np.where(big, mid, hi_), np.where(big, lo_, mid)
+                t[gstop] = lo_
+                which = np.where(gstop, -1, which)
         if len(ho):                           # 先碰到洞：到此為止
             dh = ho[None, :, :2] - p[:, None, :]
             m = (dh * v[:, None, :]).sum(2)
@@ -178,8 +215,17 @@ def _simulate(start, degs, per, boxes, kind, box, path_u, rng, noise, allies, bl
             s = np.clip((da * v[:, None, :]).sum(2), 0, t[:, None])
             near = ((da - s[:, :, None] * v[:, None, :]) ** 2).sum(2) < (2 * BALL_R) ** 2
             ahit |= near & live[:, None]
+        if len(wv):                           # 弱點：這一段起點在外、途中進到 r 以內，算一次
+            dw = wv[None, :, :2] - p[:, None, :]
+            s = np.clip((dw * v[:, None, :]).sum(2), 0, t[:, None])
+            r2 = wv[None, :, 2] ** 2
+            enter = (((dw - s[:, :, None] * v[:, None, :]) ** 2).sum(2) < r2) & ((dw ** 2).sum(2) >= r2)
+            wph += (enter & live[:, None]).sum(1)
         p = p + v * t[:, None]
-        left = left - t
+        if len(gv):
+            left = np.where(gstop, 0.0, left - (t + (GRAV_DRAG - 1) * _in_len(ga, gb, t)))
+        else:
+            left = left - t
         gone = gone + t
         wall = live & (which < 0) & (left > 1e-6)
         hx, hy = wall & (tx <= ty + 1e-9), wall & (ty <= tx + 1e-9)
@@ -210,7 +256,32 @@ def _simulate(start, degs, per, boxes, kind, box, path_u, rng, noise, allies, bl
                 out = _gap(p[:, None, :] - C, R) > 1.0
                 moving = which[:, None] != np.arange(k)[None]
                 inside &= ~(out & moving)
-    return hits[:, :ke], ahit, p, first, C, R, whits[:, :ke]
+    return hits[:, :ke], ahit, p, first, C, R, whits[:, :ke], wph
+
+
+def _circles(items: Any, r: Optional[float]) -> List[Tuple[float, float, float]]:
+    """{x, y[, r]} 或 (x, y[, r])（u）→ [(x, y, r)]；r 沒給時用預設 r（預設也沒有就略過）。不是有限數的略過。"""
+    out: List[Tuple[float, float, float]] = []
+    for it in items or ():
+        if isinstance(it, dict):
+            x, y, rr = it.get("x"), it.get("y"), it.get("r", r)
+        else:
+            x, y, rr = (list(it) + [r])[:3]
+        try:
+            c = (float(x), float(y), float(rr))
+        except (TypeError, ValueError):
+            continue
+        if all(math.isfinite(v) for v in c) and c[2] > 0:
+            out.append(c)
+    return out
+
+
+def land_extra(land: Optional[Dict[str, Any]], skills: Sequence[str] = ()) -> Tuple[List[Tuple[float, float, float]], List[Tuple[float, float, float]]]:
+    """terrain.find_universal() 的新鍵（像素＝u）＋這顆球的能力 → (重力護罩 [(x, y, r)], 弱點 [(x, y, WP_R)])。
+    有「反重力」（"gravity"）的球，重力護罩是空的。land_of 的回傳不動（很多地方解包成三個）。"""
+    land = land or {}
+    return ([] if "gravity" in skills else _circles(land.get("gravities", ()), None),
+            _circles([{"x": q.get("x"), "y": q.get("y")} for q in land.get("weakpoints", ()) if isinstance(q, dict)], WP_R))
 
 
 def land_of(land: Optional[Dict[str, Any]], skills: Sequence[str] = ()) -> Tuple[List[Any], List[Any], List[Any]]:
@@ -224,8 +295,10 @@ def land_of(land: Optional[Dict[str, Any]], skills: Sequence[str] = ()) -> Tuple
 
 def trace(start: Tuple[float, float], deg: float, enemies: List[Dict[str, float]], kind: str, aspect: float,
           max_hits: int = 6, field: Sequence[float] = FIELD, path_u: float = PATH_U, land: Optional[Dict[str, Any]] = None,
-          skills: Sequence[str] = (), box_scale: float = 1.0) -> List[Tuple[float, float]]:
-    """理想路線（不加誤差）的轉折點，遊戲座標。給指揮艙畫線用：碰到第一隻敵人之後只是參考。box_scale 見 box_of。"""
+          skills: Sequence[str] = (), box_scale: float = 1.0, gravities: Sequence[Any] = ()) -> List[Tuple[float, float]]:
+    """理想路線（不加誤差）的轉折點，遊戲座標。給指揮艙畫線用：碰到第一隻敵人之後只是參考。box_scale 見 box_of。
+    gravities：重力護罩 {x, y, r} 或 (x, y, r)（u），圈內路程以 GRAV_DRAG 倍扣（有 "gravity" 能力就無視）。
+    **不會**自己從 land 讀（combo 等用 land 呼叫的地方行為不變）；要算就傳 land_extra(land, skills)[0]。"""
     x0, x1, y0, y1 = bounds(aspect, field)
     px, py = to_u(*start, aspect)
     px, py = min(max(px, x0), x1), min(max(py, y0), y1)
@@ -233,6 +306,7 @@ def trace(start: Tuple[float, float], deg: float, enemies: List[Dict[str, float]
     import numpy as np
     blocks, holes, _ = land_of(land, skills)
     gates = gates_of(land, skills)
+    gv = [] if "gravity" in skills else _circles(gravities, None)
     es = ([box_of(e, aspect, box_scale) for e in enemies] if kind == "bounce" else []) + blocks
     pts, left, n = [(px, py)], path_u, 0
     while left > 1 and n < max_hits:
@@ -244,12 +318,29 @@ def trace(start: Tuple[float, float], deg: float, enemies: List[Dict[str, float]
             te = float(_enter(d, np.array([vx, vy]), h)) if float(_gap(d, h)) >= -0.5 else math.inf
             if te < t:
                 t, hit = te, b
+        if gv:                                 # 重力護罩：圈內路程多扣；在圈裡耗完就停在半路
+            ivs = []
+            for gx, gy, gr in gv:
+                m = (gx - px) * vx + (gy - py) * vy
+                q = m * m - ((gx - px) ** 2 + (gy - py) ** 2 - gr * gr)
+                if q > 0:
+                    ivs.append((m - math.sqrt(q), m + math.sqrt(q)))
+            used = lambda s: s + (GRAV_DRAG - 1) * sum(max(min(b, s) - max(a, 0.0), 0.0) for a, b in ivs)
+            if used(t) > left + 1e-9:
+                lo_, hi_ = 0.0, t
+                for _ in range(50):
+                    mid = (lo_ + hi_) / 2
+                    lo_, hi_ = (lo_, mid) if used(mid) > left else (mid, hi_)
+                t, hit = lo_, None
         for hx, hy, hr in holes:
             m = (hx - px) * vx + (hy - py) * vy
             q = m * m - ((hx - px) ** 2 + (hy - py) ** 2 - hr * hr)
             if q > 0 and m > 0 and max(m - math.sqrt(q), 0.0) < t:
                 t = left = max(m - math.sqrt(q), 0.0)       # 沒有反傳送：到洞口為止
-        px, py, left, n = px + vx * t, py + vy * t, left - t, n + 1
+        if gv:
+            px, py, left, n = px + vx * t, py + vy * t, max(left - used(t), 0.0), n + 1
+        else:
+            px, py, left, n = px + vx * t, py + vy * t, left - t, n + 1
         pts.append((px, py))
         if hit:
             nx, ny = (a - max(-h, min(h, a)) for a, h in ((px - hit[0], hit[2]), (py - hit[1], hit[3])))
@@ -271,10 +362,14 @@ def trace(start: Tuple[float, float], deg: float, enemies: List[Dict[str, float]
 def plan(me: Tuple[float, float], allies: List[Tuple[float, float]], enemies: List[Dict[str, Any]], kind: str,
          aspect: float, focus: str = "balance", samples: int = 50, seed: int = 7, top: int = 3,
          field: Sequence[float] = FIELD, path_u: Optional[float] = None, noise: Optional[Dict[str, float]] = None,
-         land: Optional[Dict[str, Any]] = None, skills: Sequence[str] = ()) -> List[Dict[str, Any]]:
+         land: Optional[Dict[str, Any]] = None, skills: Sequence[str] = (), gravities: Sequence[Any] = (),
+         weakpoints: Sequence[Any] = ()) -> List[Dict[str, Any]]:
     """回傳最多 top 個差很多（至少差 12 度）的方向，分數高的在前：
     [{deg, score, hits（平均碰敵人幾次）, best（碰最多次的是第幾個敵人）, best_hits, allies（平均碰到幾個隊友）, boss（平均碰 BOSS 幾次）, reach（會碰到敵人的機率）}]。
-    kind 不是 pierce／bounce（還不知道球型）：兩種各算一半，選兩種都不差的方向。沒有敵人時回空的（呼叫端改用別的瞄準）。"""
+    kind 不是 pierce／bounce（還不知道球型）：兩種各算一半，選兩種都不差的方向。沒有敵人時回空的（呼叫端改用別的瞄準）。
+    gravities：重力護罩 {x, y, r} 或 (x, y, r)；weakpoints：弱點 {x, y[, r]} 或 (x, y[, r])，r 預設 WP_R（都是 u）。
+    沒給（空的）就從 land 的 gravities／weakpoints 鍵讀（terrain.find_universal；land_extra）。有 "gravity" 能力時重力護罩一律無視。
+    有弱點時每個結果多一個 wp_hits（平均弱點命中次數）；FOCUS 有 "wp" 權重（weakpoint、pin）才會影響分數。"""
     import numpy as np
     if not enemies:
         return []
@@ -292,18 +387,27 @@ def plan(me: Tuple[float, float], allies: List[Tuple[float, float]], enemies: Li
     kinds = [kind] if kind in KINDS else list(KINDS)
     blocks, holes, panels = land_of(land, skills)
     gates = gates_of(land, skills)
+    lg, lw = land_extra(land, skills)
+    gv = [] if "gravity" in skills else (_circles(gravities, None) or lg)
+    wv = _circles(weakpoints, WP_R) or lw
+    ww = float(w.get("wp", 0.0))
 
     def score(degs: Any, total: int, sd: int) -> Dict[str, Any]:
         per = max(2, total // len(kinds))
         rng = np.random.default_rng(sd)
-        parts = [_simulate(start, degs, per, boxes, k, box, path_u, rng, nz, al, blocks, holes, panels, gates) for k in kinds]
+        parts = [_simulate(start, degs, per, boxes, k, box, path_u, rng, nz, al, blocks, holes, panels, gates, gv, wv) for k in kinds]
         pick = lambda j: np.concatenate([p[j].reshape(len(degs), per, *p[j].shape[1:]) for p in parts], axis=1)
         hits, ahit, first, wh = pick(0), pick(1), pick(3), pick(6)
         h = np.minimum(hits, 12)          # 同一隻敵人打很多下（卡點）也算分，但一隻最多算到 12 下
         avg = wh / np.maximum(hits, 1)    # 踩板前後平均每一下值多少（沒有弱點板時都是 1）
         s = (((h > 0) * 1.0 + np.maximum(h - 1, 0) * w["repeat"]) * avg * ew).sum(2) + ahit.sum(2) * w["ally"]
-        return {"s": s.mean(1) - 0.25 * s.std(1), "hits": hits.mean(1), "allies": ahit.sum(2).mean(1),      # 不穩定的扣一點
-                "reach": np.isfinite(first).mean(1)}
+        got = {"reach": np.isfinite(first).mean(1)}
+        if wv:
+            wp = pick(7)
+            if ww:
+                s = s + np.minimum(wp, WP_CAP) * ww
+            got["wp"] = wp.mean(1)
+        return dict(got, s=s.mean(1) - 0.25 * s.std(1), hits=hits.mean(1), allies=ahit.sum(2).mean(1))      # 不穩定的扣一點
 
     # 先粗略比 360 個方向，再把前幾名（彼此至少差 4 度）用另一組、多很多次的誤差重算；前後 1 度一起算，選稍微偏一點也好的
     degs = np.arange(0, 360, 1.0)
@@ -331,6 +435,8 @@ def plan(me: Tuple[float, float], allies: List[Tuple[float, float]], enemies: Li
         out.append({"deg": dg, "score": round(v, 2), "hits": round(float(hm.sum()), 1),
                     "best": b, "best_hits": round(float(hm[b]), 1), "boss": round(float(hm[isb].sum()), 1),
                     "allies": round(float(m("allies")[i][1]), 1), "reach": round(float(m("reach")[i][1]), 2)})
+        if wv:
+            out[-1]["wp_hits"] = round(float(m("wp")[i][1]), 2)
         if len(out) >= top:
             break
     return out

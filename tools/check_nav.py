@@ -174,11 +174,13 @@ TEST_MAP = {
     'turn_view.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_training_nav.py'],
     # Phase 3B：實體檔搬進 ms/ 後的路徑（測試仍是 import 根目錄舊名 shim，所以清單照舊名；舊 key 保留給 shim 被改時用）
     'ms/battle/eyes.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_bond_nav.py', 'test_event_nav.py', 'test_route.py'],
-    'ms/battle/planner.py': ['test_battle_rules.py', 'test_route.py'],
+    'ms/battle/planner.py': ['test_battle_rules.py', 'test_route.py', 'test_smart_tactics.py'],
     'ms/battle/review.py': ['test_battle_rules.py'],
     'ms/battle/shot_log.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_bond_nav.py', 'test_event_nav.py', 'test_route.py'],
-    'ms/battle/tactics.py': ['test_battle_rules.py', 'test_event_nav.py', 'test_training_nav.py'],
-    'ms/battle/terrain.py': ['test_route.py'],
+    'ms/battle/tactics.py': ['test_battle_rules.py', 'test_event_nav.py', 'test_training_nav.py', 'test_smart_tactics.py'],
+    'ms/battle/terrain.py': ['test_route.py', 'test_smart_tactics.py'],
+    # 2026-12-07 智慧戰術（aim="smart"）：smart.py（測試本身改了走「測試本身」分支）
+    'ms/battle/smart.py': ['test_smart_tactics.py'],
     'ms/battle/tracker.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_route.py'],
     'ms/battle/turn.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_training_nav.py'],
     'ms/battle/view.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_bond_nav.py', 'test_route.py',
@@ -197,7 +199,7 @@ TEST_MAP = {
     'ms/screens/library.py': ['test_library_unified_nav.py'],
     'ms/screens/training.py': ['test_bond_nav.py', 'test_coop_nav.py', 'test_hero_check_nav.py', 'test_ios_home_nav.py', 'test_library_unified_nav.py', 'test_training_nav.py'],
     'web_console.py': ['test_assist_console.py', 'test_console_server.py', 'test_create_stage.py',
-                       'test_event_nav.py', 'test_library_unified_nav.py', 'test_route.py'],
+                       'test_event_nav.py', 'test_library_unified_nav.py', 'test_route.py', 'test_smart_tactics.py'],
 }
 
 
