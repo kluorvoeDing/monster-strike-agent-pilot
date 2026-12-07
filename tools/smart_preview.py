@@ -121,7 +121,7 @@ def render(case):
     stage = dict(json.load(open(os.path.join(ROOT, "stages", sid + ".json"), encoding="utf-8")), id=sid)
     real_kind, skills = TC.ball_kind(stage, me, account)
     kind = force if force else real_kind
-    targets, land = SM.scene(a, sid)
+    targets, land = SM.scene(a, sid, balls=balls)          # 和實機 plan_smart 一樣把球位給 find_universal
     best, why = SM.decide(targets, land, kind, skills, me, balls,
                           PROFILES["iphone8"]["field"], w / h)
     det = V.detect_board(a)

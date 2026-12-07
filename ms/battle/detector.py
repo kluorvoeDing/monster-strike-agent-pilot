@@ -183,6 +183,10 @@ class BoardDetector:
         im = np.asarray(Image.fromarray(u8, "RGB").resize((nw, nh), Image.BILINEAR), dtype=np.float32)
         with self._lock:             # 輸入緩衝共用：同時兩幀要排隊（onnxruntime 本身也是吃滿 4 顆核，並行沒有比較快）
             buf = self._buf
+            # 補邊每次重設：上一張長寬比不同（iPad 1282 高、主手機 1630 高）時，它的像素會留在這一張的補邊裡，
+            # 之後同一張圖的結果就和訓練（乾淨的灰 114 補邊）不一樣（2026-12-07：弱點信心 0.401→0.397）。
+            # fill 中位數 0.04 ms（2000 次）；整個 detect 中位數 21.5 ms（100 次，roa_left.jpg），和改前約 21 ms 一樣。
+            buf.fill(PAD / 255.0)
             buf[0, :, py:py + nh, px:px + nw] = im.transpose(2, 0, 1)
             buf[0, :, py:py + nh, px:px + nw] *= 1.0 / 255.0
             out = self._sess.run(None, {self._in_name: buf})[0][0]      # (4+nc, 8400)

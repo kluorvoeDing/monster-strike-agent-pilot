@@ -62,7 +62,10 @@ def det_conf() -> Dict[str, float]:
     每一類都 <= 兩邊各自原本用的門檻，兩邊再各自事後篩選，所以結果和各自單獨呼叫 detect_board 完全一樣。"""
     from ms.battle import terrain as TR
     from ms.battle import view as V
-    return dict(TR.ONNX_CONF, **V.ONNX_TARGETS_CONF)
+    out = dict(TR.ONNX_CONF)
+    for k, v in V.ONNX_TARGETS_CONF.items():      # 兩邊都有的類別（boss：BOSS 候選＋弱點宿主框）取較寬的
+        out[k] = min(v, out.get(k, v))
+    return out
 
 
 def targets_in(a: Any, stage: str, det: Any = None) -> List[Dict[str, Any]]:
@@ -71,14 +74,15 @@ def targets_in(a: Any, stage: str, det: Any = None) -> List[Dict[str, Any]]:
     return V.targets(a, None, stage, det=det)
 
 
-def scene(a: Any, stage: str = "") -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+def scene(a: Any, stage: str = "", balls: Any = None) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     """一張 view.load 的陣列（寬 750）→ (targets, land)。land 是 terrain.find_universal（MS_USE_ONNX=0 時新鍵是空的）。
     ONNX 只推論一次：view.detect_board(a, det_conf()) 的結果同時給 targets 和 find_universal
-    （MS_USE_ONNX=0 時 detect_board 直接回空結果、不推論）。"""
+    （MS_USE_ONNX=0 時 detect_board 直接回空結果、不推論）。
+    balls：這一回合我方的球（{第幾顆: (x, y, …)}，遊戲座標）；給 find_universal 擋掉球身上特效認成的傳送洞（None＝不擋）。"""
     from ms.battle import terrain as TR
     from ms.battle import view as V
     det = V.detect_board(a, det_conf())
-    return targets_in(a, stage, det), TR.find_universal(a, stage, det=det)
+    return targets_in(a, stage, det), TR.find_universal(a, stage, det=det, balls=balls)
 
 
 def _r(v: Any, n: int = 2) -> float:
@@ -373,7 +377,7 @@ def decide_image(a: Any, stage: str, me: int, balls: Dict[int, Any], kind: str =
                  field: Optional[Sequence[float]] = None) -> Tuple[Optional[Dict[str, Any]], str]:
     """離線用：一張 view.load 的陣列直接決策（測試、抽檢圖）。field 沒給就用 iPhone 8 量過的；aspect＝陣列寬/高。"""
     from ms.core.devices import PROFILES
-    targets, land = scene(a, stage)          # ONNX 一次
+    targets, land = scene(a, stage, balls=balls)          # ONNX 一次
     return decide(targets, land, kind, skills, me, balls, field or PROFILES["iphone8"]["field"], a.shape[1] / a.shape[0])
 
 
@@ -389,7 +393,7 @@ def plan_smart(dev: Any, stage: Dict[str, Any], me: int, balls: Dict[int, Any], 
     if me not in balls:
         return None, "這一回合還沒看到自己的球"
     try:
-        targets, land = scene(V.load(dev.last_png, dev.rect), stage.get("id", ""))
+        targets, land = scene(V.load(dev.last_png, dev.rect), stage.get("id", ""), balls=balls)
         kind, skills = TC.ball_kind(stage, me, account, helper)
         return decide(targets, land, kind, skills, me, balls, field, dev.aspect())
     except Exception as e:

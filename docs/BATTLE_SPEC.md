@@ -93,6 +93,7 @@
 - **模型**：`assets/vision/board_v1.onnx`（YOLO11n，約 10.7 MB）＋`board_v1.json`（類別、前處理、門檻、指標）。執行期只用 onnxruntime、numpy、PIL。
 - **8 類（順序固定）**：`boss enemy weakpoint move_panel warp block mine gravity`。輸出座標是 0～1 遊戲座標（x、w 除以 750 寬；y、h 除以圖高）。
 - **前處理**：先 `view.load` 成寬 750 的遊戲圖，再 letterbox 到 640（長邊等比縮、灰 114 補邊），和訓練完全一樣，不能直接丟原始截圖。
+  - 補邊每次推論都重設（12/7 前換長寬比後會殘留上一張的像素，同一張圖信心差約 0.004）。
 - **開關**：環境變數 `MS_USE_ONNX`（預設 1；`0` 關掉，每次呼叫都重讀）。`view.targets()` 只在「該關沒有 BOSS 樣板檔」時才加入 ONNX BOSS，有樣板的關卡行為不變。
   - 採用：信心 ≥0.50 直接用；0.30～0.50 要有上方紫色大血條；框裡有小血條的不算。碰撞半寬 ＝ `ONNX_BOSS_K`（0.55）×（框半寬＋框半高）／2。
 - **耗時**：主環境單幀 detect 中位數約 21 ms（100 次，含前處理與 NMS，M4、onnxruntime CPU 4 執行緒）。
@@ -108,7 +109,10 @@
 ## 6. 智慧戰術 `aim="smart"`（2026-12-07，`ms/battle/smart.py`）
 
 每發看當下那張截圖決定打法，純計算、不碰手機；`tactics.AIMS` 含 `smart`（`AIM_NAME`＝智慧戰術），指揮艙 `/api/stage_aim` 接受（`validate_stage_aim`）。只用在量過牆的裝置，只接在單人主迴圈（`loop.py`）。
-- **盤面來源**：`terrain.find_universal`＝固定盤面（洞、方塊）＋ONNX 通用地形（重力護罩、弱點、移動板；沒認出固定盤面時才補 ONNX 的洞、方塊）。`planner.plan` 把重力圈（圈內路程以 `GRAV_DRAG`＝2.5 倍扣）和弱點（球心進 `WP_R`＝45 u 內算命中一次，`wp_hits`）算進去。有 `gravity`／`warp`／`block` 能力的球無視對應地形。
+- **盤面來源**：`terrain.find_universal`＝固定盤面（洞、方塊）＋ONNX 通用地形（重力護罩、弱點、移動板；沒認出固定盤面時才補 ONNX 的洞、方塊）。
+  - 弱點門檻 `ONNX_WEAKPOINT_MIN`＝0.30（12/7 由 0.45 下調）：val 93 張 R 0.819→0.875、P 1.000→0.955（3 個誤報都在 BOSS 身上）；實機 10 張 BOSS 畫面 5→8 張、誤報 0。
+    另要中心落在 ONNX boss／enemy 框（信心 ≥`WP_HOST_MIN` 0.30）外擴 `WP_HOST_PAD` 20u 內；現有資料擋掉 0 個，是新關卡的保險。
+  - `balls`（`smart.scene`／`plan_smart` 會傳這一回合的球位）：離我方球心 <`WARP_BALL_D` 45u 且信心 <`WARP_BALL_CONF` 0.72 的 ONNX warp 是球身上的紫色特效，不當傳送洞；不傳時行為不變。`planner.plan` 把重力圈（圈內路程以 `GRAV_DRAG`＝2.5 倍扣）和弱點（球心進 `WP_R`＝45 u 內算命中一次，`wp_hits`）算進去。有 `gravity`／`warp`／`block` 能力的球無視對應地形。
 - **反射球的弱點側命中**：反射球撞 BOSS 框的瞬間，球心離弱點 ≤ `WP_R`＋`BALL_R`（85 u）算一次 `wp_hits`（和「球心進 `WP_R`」同一段只算一次）；貫通球仍是球心進 `WP_R` 才算；球只從弱點附近路過、沒撞 BOSS 不算。
 - **每發單次 ONNX**：`smart.scene()` 只呼叫一次 `view.detect_board(a, smart.det_conf())`，同一份結果給 `view.targets(..., det=)`（BOSS）和 `terrain.find_universal(..., det=)`；`MS_USE_ONNX=0` 為 0 次。
 - **四種情境（mode）**
@@ -119,6 +123,7 @@
   - `plan` 來的路線（`clear_balance`／`pierce_*`／`bounce_pin`／`unknown_balance`）畫出的 path 若退化（總長 < `PATH_MIN_U`＝160 u，或 4 段以上且每段平均 < `BALL_R`）就不採用、換下一個候選（`smart.degenerate()`／`path_len()`）；球型未知時畫反射的路線。
   - **標稱線一致性**：選中的方向零誤差沿畫出的 `path` 重跑 `planner._simulate`（`smart.nominal()`，路程＝畫出的線長＋`NOMINAL_SLACK_U`），必須真的碰到 `why` 主張的目標——`unknown_balance`／`pierce_boss` 碰任一 BOSS、`bounce_pin` 碰卡點那隻 BOSS、`pierce_weakpoint` 球心進 `WP_R`、`clear_balance` 碰任一敵人；球型未知時貫通、反射兩條都要成立。不成立換下一候選（誤差平均夠、但畫出的線打不到的方向不用）。
   - 通過的結果多 `nominal={claim, by_kind}`（`combo` 沒有）；`why` 寫明標稱線碰幾下。2026-12-07 前 a01 第 2 顆的 54° 反射標稱線 0 下碰 BOSS，現在改選 329°。
+- **ONNX BOSS 框大小不確定度**：沒有錄影校準 `hit` 的 ONNX BOSS（`planner.loose_box`），`plan` 的穩健性擾動用 `NOISE["r_onnx"]`＝25u 半徑雜訊（其他敵人 8u；亂數不變，沒有 ONNX BOSS 時結果逐位元相同；`nominal` 零誤差不受影響）。依據：12/7 錄影 BOSS 實際半寬比估計大 20～35u。12/7 實機 19 發重播：第 1 場第 7 發卡點否決（改走安全退路）、第 2 場第 2 發改選 208°，第 2 場第 5、6 發卡點保留（`p25_boss` 3→2、6→6；第 5 發要靠新認到的弱點，只開 `r_onnx` 時會改選 160°）。
 - **門檻（暫定、沒實測，常數在 `smart.py` 開頭）**：`WP_PIERCE_MIN`＝0.6（弱點命中）；`PIN_HITS_MIN`＝2.5（同一隻命中）／`PIN_WP_MIN`＝0.7（弱點命中）二選一，且 `PIN_REACH_MIN`＝0.8；卡點另要平均碰 BOSS `PIN_BOSS_MIN`＝2.0 次、最差四分之一（`plan(robust=True)` 的 `p25_boss`）≥ `PIN_P25_BOSS_MIN`＝2.0；`BOSS_HITS_MIN`＝1.0、`BOSS_REACH_MIN`＝0.8；`CLEAR_HITS_MIN`＝1.0、`CLEAR_REACH_MIN`＝0.8，清怪線的 `p25_hits` ≥ `CLEAR_P25_HITS_MIN`＝1.0。`robust=True` 才多回 `p25_*`、`best_boss`、`best_boss_hits`（球型未知另有 `by_kind`），預設 `False` 輸出不變。
 - **無解退路**：回 `(None, 原因)`，`tactics.choose` 走既有安全退路（最近隊友 → 最近敵人 → 不射）；沒量過牆、看不到自己的球、方向或結果不是有限數也一樣。不輪流角度、不盲射。
 - **ONNX BOSS 路線評測**（`tools/eval_onnx_route.py`，300 發／63 場 iPhone 8 書庫無陷阱錄影）：
@@ -132,4 +137,4 @@
   - 門檻與權重都是暫定值，沒有實機驗證；不要把它們當成已調準。
   - 連線、刷羈絆還沒接 smart（`tactics.choose` 沒給 `smart` 就退回最近隊友）。
   - 抽檢：`python3 tools/smart_preview.py` 產 `.debug_captures/vision_audit/smart_preview.jpg`（12 格）；曾看到反射卡點是「球貼著 BOSS／牆來回彈」的窄軌跡，貼牆處對位置誤差很敏感（現在卡點須同時過 `p25_boss` 門檻，仍是模擬、沒實機驗證）。
-- **測試**：`tools/test_smart_tactics.py`（真實截圖，不碰手機）；`check_nav.py --fast` 改到 `smart.py`、`terrain.py`、`planner.py`、`tactics.py`、`web_console.py` 會觸發。
+- **測試**：`tools/test_smart_tactics.py`（真實截圖，不碰手機）、`tools/test_smart_live_1207.py`（12/7 實機 19 張出手前截圖：卡點否決、弱點召回／誤報、球上特效不當洞）；`check_nav.py --fast` 改到 `smart.py`、`terrain.py`、`planner.py`、`tactics.py`、`web_console.py` 會觸發。

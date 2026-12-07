@@ -52,7 +52,12 @@ WP_CAP = 12                   # 一發最多算幾次弱點命中（和敵人一
 # 弱點板：踩到之前打敵人只算 DRY 倍，踩到後每多一塊加 STEP。攻略說要先踩板再打弱點，**倍數是暫定的，沒有實測**。
 DRY, STEP, MAX_STEP = 0.35, 0.25, 4
 REFINE = 24                   # 進第二輪重算的方向數
-NOISE = dict(deg=0.5, pos=14.0, r=8.0)     # 角度（度）、敵人位置與半徑（u）的標準差
+NOISE = dict(deg=0.5, pos=14.0, r=8.0,     # 角度（度）、敵人位置與半徑（u）的標準差
+             r_onnx=25.0)                  # 沒有錄影校準 hit 的 ONNX BOSS（view.onnx_bosses，src="onnx"）用的半徑標準差（u）
+# r_onnx 依據（2026-12-07 首次 aim="smart" 實機 2 場錄影，iPhone 8 lib_notrap）：BOSS 實際半寬比 ONNX_BOSS_K 估的大 20～35u
+# （第 1 場第 7 發估 75u、實際約 105u；第 2 場第 6 發估 78u、實際約 94～110u），view 的 K 本身誤差約 29u。框大小不確定度要誠實反映在
+# 穩健性擾動裡，「只在框剛好這麼大時才成立」的卡點才會被 p25 門檻擋掉。對稱雜訊、不改 K（使用者 12/7 指示不調 ONNX_BOSS_K）。
+# 預先定 25（不掃描）。量過 hit 的 BOSS（羅亞）和小怪維持 r；亂數抽法不變，沒有 ONNX BOSS 時結果逐位元相同。
 
 
 def to_u(x: float, y: float, aspect: float) -> Tuple[float, float]:
@@ -102,6 +107,11 @@ def box_of(e: Dict[str, Any], aspect: float, scale: float = 1.0) -> Tuple[float,
     return x, y - (0.0 if e.get("boss") else r * BOX_UP), r * BOX[0] * scale, r * BOX[1] * scale
 
 
+def loose_box(e: Dict[str, Any]) -> bool:
+    """這個敵人的碰撞框大小沒有錄影校準（ONNX 找到、沒有 hit 的 BOSS）：plan 的穩健性擾動用 NOISE["r_onnx"]。"""
+    return bool(e.get("boss")) and e.get("src") == "onnx" and not e.get("hit")
+
+
 SIDES = ("left", "right", "top", "bottom")
 
 
@@ -118,13 +128,15 @@ def _in_len(a: Any, b: Any, t: Any) -> Any:
 
 
 def _simulate(start, degs, per, boxes, kind, box, path_u, rng, noise, allies, blocks=(), holes=(), panels=(), gates=(),
-              gravities=(), weakpoints=(), bosses=()):
+              gravities=(), weakpoints=(), bosses=(), loose=()):
     """每個方向各模擬 per 條。每個方向都用同一組誤差（角度、敵人位置、路程）：比較的是方向，不是誰剛好抽到好運氣
     （2026-11-30 審查：每個方向各抽各的時，只換亂數種子，15 張裡有 9 張的第一名差 30 度以上）。
     blocks：要彈開的方塊（矩形）；holes：碰到就停的洞 (x, y, r)；panels：弱點板 (x, y, 半寬)；gates：碰到就停的轉送牆（gates_of）。
     gravities：重力護罩 (x, y, r)，圈內路程以 GRAV_DRAG 倍扣；weakpoints：弱點 (x, y, r)，球心從外面進到 r 以內算一次。
     bosses：boxes 裡哪幾個是 BOSS（和 boxes 一樣長的真假值；空的＝沒有）。只給反射球用：撞到 BOSS 框的那一瞬間，
     球心離某個弱點 <= r + BALL_R 也算弱點側命中（球心進不到框裡）；同一段路「進到 r 以內」和「撞 BOSS」只算一次。
+    loose：boxes 裡哪幾個的大小沒有校準（和 boxes 一樣長的真假值；空的＝沒有），半徑誤差改用 noise["r_onnx"]（沒這個鍵就用 noise["r"]）。
+    亂數照舊一次抽完、只把那幾欄放大，其他敵人抽到的值不變。
     回傳 (每條對每個敵人的碰撞次數, 每條碰到的隊友, 停下來的位置, 碰敵人前的路程, 敵人框的中心, 大小, 每條對每個敵人的加權碰撞,
     每條的弱點命中次數)。"""
     import numpy as np
@@ -143,6 +155,11 @@ def _simulate(start, degs, per, boxes, kind, box, path_u, rng, noise, allies, bl
     if k:
         mv = share(rng.normal(0, noise["pos"], (per, ke, 2)))
         gr = share(rng.normal(0, noise["r"], (per, ke)))[..., None]
+        lm = np.zeros(ke, bool)
+        lq = np.asarray(loose, bool).reshape(-1)[:ke]
+        lm[:len(lq)] = lq
+        if lm.any() and noise["r"] > 0:     # 沒校準的框：同一組亂數放大到 r_onnx（r＝0 的零誤差重跑不放大）
+            gr[:, lm] *= noise.get("r_onnx", noise["r"]) / noise["r"]
         C[:, :ke] += mv
         R[:, :ke] = np.maximum(R[:, :ke] + gr, 10)
     al = np.array(allies, float).reshape(-1, 2)
@@ -384,6 +401,7 @@ def plan(me: Tuple[float, float], allies: List[Tuple[float, float]], enemies: Li
     沒給（空的）就從 land 的 gravities／weakpoints 鍵讀（terrain.find_universal；land_extra）。有 "gravity" 能力時重力護罩一律無視。
     有弱點時每個結果多一個 wp_hits（平均弱點命中次數）；FOCUS 有 "wp" 權重（weakpoint、pin）才會影響分數。
     反射球的 wp_hits 另外算「撞 BOSS 時球心離弱點 <= WP_R + BALL_R」（見 _simulate 的 bosses）；貫通球不變。
+    沒有錄影校準 hit 的 ONNX BOSS（loose_box）半徑誤差用 noise["r_onnx"]（預設 NOISE 的 25u），其他敵人用 noise["r"]。
     robust=True（預設關，舊呼叫的輸出完全不變）時每個結果多幾個欄位，都只做加法、不影響排序：
     - p25_hits／p25_boss／p25_score：誤差模擬的 25 百分位（每一條的碰敵人總次數／碰 BOSS 次數／未扣穩定度的單條分數）。
       樣本＝這個方向前 1 度、自己 2 份、後 1 度（和排序用的 1:2:1 加權一致），也就是「差 1 度、敵人位置差一點，四條裡最差那條附近」。
@@ -398,6 +416,7 @@ def plan(me: Tuple[float, float], allies: List[Tuple[float, float]], enemies: Li
     start = (min(max(sx, box[0]), box[1]), min(max(sy, box[2]), box[3]))
     boxes = [box_of(e, aspect) for e in enemies]
     isb = np.array([bool(e.get("boss")) for e in enemies])
+    loose = np.array([loose_box(e) for e in enemies], bool)
     ew = np.where(isb, w["boss"], w["enemy"])
     al = [to_u(*a, aspect) for a in allies]
     if not all(math.isfinite(v) for v in (sx, sy, *(x for c in boxes for x in c), *(x for a in al for x in a))):
@@ -414,7 +433,7 @@ def plan(me: Tuple[float, float], allies: List[Tuple[float, float]], enemies: Li
     def score(degs: Any, total: int, sd: int) -> Dict[str, Any]:
         per = max(2, total // len(kinds))
         rng = np.random.default_rng(sd)
-        parts = [_simulate(start, degs, per, boxes, k, box, path_u, rng, nz, al, blocks, holes, panels, gates, gv, wv, isb)
+        parts = [_simulate(start, degs, per, boxes, k, box, path_u, rng, nz, al, blocks, holes, panels, gates, gv, wv, isb, loose)
                  for k in kinds]
         pick = lambda j: np.concatenate([p[j].reshape(len(degs), per, *p[j].shape[1:]) for p in parts], axis=1)
         hits, ahit, first, wh = pick(0), pick(1), pick(3), pick(6)

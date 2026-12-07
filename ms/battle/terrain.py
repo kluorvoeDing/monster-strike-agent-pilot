@@ -126,14 +126,29 @@ def complete(land: Dict[str, List[Dict[str, float]]], stage: str) -> Dict[str, A
 ONNX_WARP_MIN = 0.50
 ONNX_BLOCK_MIN = 0.50
 ONNX_GRAVITY_MIN = 0.55
-ONNX_WEAKPOINT_MIN = 0.45
+# 弱點 0.45→0.30（2026-12-07 實機複盤）：val 93 張（Gemini 標註、IoU≥0.5）0.45 時 P 1.000／R 0.819（59/72）、0.30 時 P 0.955／R 0.875
+# （63/72；多出的 3 個誤報都在 BOSS 身上：爪子 2 個、真弱點旁 30u 的重複框 1 個）。P≥0.95 的最低門檻落在 0.26～0.30 之間
+# （0.25 時多一個誤報、P 0.940），這一段和 0.30 的結果完全一樣，取使用者建議的 0.30。實機 10 張 BOSS／中頭目畫面：0.45 認到 5 張
+# → 0.30 認到 8 張（多 1-4、2-2、2-5），誤報 0；仍漏 1-7（0.16）、2-9（0.25，被傷害數字遮住）。
+ONNX_WEAKPOINT_MIN = 0.30
+# 弱點的幾何驗證：中心要落在某個 ONNX boss／enemy 框（信心 >= WP_HOST_MIN）外擴 WP_HOST_PAD 以內，不然不算（離任何怪物都遠的不是弱點）。
+# 上面兩組資料裡被它擋掉的都是 0 個（誤報都長在 BOSS 身上）；這是新關卡的保險，實機誤報 0 是靠門檻。宿主門檻＝view.ONNX_BOSS_FLOOR。
+WP_HOST_MIN = 0.30
+WP_HOST_PAD = 20.0
+# 我方球身上的紫色狀態特效會被認成 warp（2026-12-07 第 2 場第 10 發第 4 顆，信心 0.579）：中心離任一我方球心 < WARP_BALL_D
+# 而且信心 < WARP_BALL_CONF 的 ONNX warp 不當傳送洞（要呼叫端給 balls）。真傳送洞：羅亞等 terrain fixture 信心都 ≥0.81、離球 ≥108u；
+# 訓練＋val 有 ONNX warp（≥0.50）的 116 張：find_universal 的洞只變 1 張（training 圖第 4 顆球身上同樣的紫光，不是傳送洞）；
+# 原始框 561 個裡會被擋 2 個，另一個是 reizetsu 傳送洞的重複低分框（0.512，同一個洞 0.755 的框離球 66u 留著，本來就被 ONNX_DEDUP 去掉）。
+# 已知風險：球停在真傳送洞正上方、而且那個洞信心 <0.72 時會漏掉這個洞（目前資料沒看到）。
+WARP_BALL_D = 45.0
+WARP_BALL_CONF = 0.72
 ONNX_MOVE_PANEL_MIN = 0.70          # val 只有 3 個框，保守啟用
 ONNX_DEDUP = 46.0                   # 和已有的洞／方塊（或弱點板）中心距離這麼近就算同一個；相鄰方塊約差 94
 NEW_KEYS = ("gravities", "weakpoints", "move_panels")
 # 呼叫 detect_board 用的門檻。自己傳 det 給 find_universal 時要用 view.detect_board(a, ONNX_CONF) 產生，
-# 不然實際生效的是模型較嚴的預設門檻（事後篩選只能更嚴、不能放寬）。
+# 不然實際生效的是模型較嚴的預設門檻（事後篩選只能更嚴、不能放寬）。boss／enemy 是弱點幾何驗證的宿主框。
 ONNX_CONF = {"warp": ONNX_WARP_MIN, "block": ONNX_BLOCK_MIN, "gravity": ONNX_GRAVITY_MIN,
-             "weakpoint": ONNX_WEAKPOINT_MIN, "move_panel": ONNX_MOVE_PANEL_MIN}
+             "weakpoint": ONNX_WEAKPOINT_MIN, "move_panel": ONNX_MOVE_PANEL_MIN, "boss": WP_HOST_MIN, "enemy": WP_HOST_MIN}
 # 認得固定盤面（complete 回 board）時，洞和方塊只用固定盤面、不加 ONNX 的：固定盤面已經把被擋住的都補齊了。
 # 依據：tools/fixtures/terrain/panel_grey.jpg（盤面「三隻龍」沒有方塊）ONNX 把灰色弱點板認成 block（0.656、0.587），
 # 加進去就會多出會反彈的假方塊；roa_house 的 ONNX 洞、方塊和固定盤面差約 10 px。
@@ -143,11 +158,28 @@ def _onnx_on() -> bool:
     return os.environ.get("MS_USE_ONNX", "1").strip() != "0"
 
 
-def find_universal(a: Any, stage: str = "", det: Any = None) -> Dict[str, Any]:
+def _ball_px(balls: Any, w: float, h: float) -> List[Tuple[float, float]]:
+    """balls：{第幾顆: (x, y, …)} 或 [(x, y, …)]（遊戲座標 0～1，和 smart.decide 的 balls 一樣）→ 像素球心；不是有限數的略過。"""
+    vals = balls.values() if isinstance(balls, dict) else (balls or ())
+    out: List[Tuple[float, float]] = []
+    for b in vals:
+        try:
+            x, y = float(b[0]) * w, float(b[1]) * h
+        except (TypeError, ValueError, IndexError):
+            continue
+        if math.isfinite(x) and math.isfinite(y):
+            out.append((x, y))
+    return out
+
+
+def find_universal(a: Any, stage: str = "", det: Any = None, balls: Any = None) -> Dict[str, Any]:
     """complete(find(a), stage) ＋ ONNX 偵測到的通用地形。座標和 find 一樣是寬 750 的像素（＝planner 的 u）。
     - holes／blocks：沒認出固定盤面時，補上 ONNX 的 warp（>=ONNX_WARP_MIN）／block（>=ONNX_BLOCK_MIN）；離已有的洞／方塊
       或任何弱點板（亮或灰）ONNX_DEDUP 以內的不加。新加的每筆 {x, y, v＝信心, src="onnx"}。認出固定盤面時不加（見上）。
-    - gravities：[{x, y, r, v}]，r＝框半寬、半高平均（u）；weakpoints：[{x, y, v}]；move_panels：[{x, y, hw, hh, v}]（hw、hh 半寬半高，u）。
+      balls（這一回合我方的球，遊戲座標 0～1，{第幾顆: (x, y, …)} 或串列）：離任一球心 < WARP_BALL_D 而且信心 < WARP_BALL_CONF 的
+      ONNX warp 是球身上的特效，不加。沒給 balls（None）行為和以前一樣。
+    - gravities：[{x, y, r, v}]，r＝框半寬、半高平均（u）；weakpoints：[{x, y, v}]（信心 >= ONNX_WEAKPOINT_MIN，而且中心落在某個
+      boss／enemy 框（信心 >= WP_HOST_MIN）外擴 WP_HOST_PAD 以內）；move_panels：[{x, y, hw, hh, v}]（hw、hh 半寬半高，u）。
     det：同一張圖的 view.detect_board(a, conf) 結果（沒給就自己用 ONNX_CONF 呼叫）。conf 每一類都要 <= ONNX_CONF
     （例如 smart.DET_CONF＝ONNX_CONF 加上 targets 要的 boss 門檻）：這裡每一類都會用自己的門檻事後篩選，結果和單獨呼叫一樣。
     MS_USE_ONNX=0、ONNX 不能用或任何失敗：回傳統結果加上空的新鍵，不丟例外。"""
@@ -167,6 +199,7 @@ def find_universal(a: Any, stage: str = "", det: Any = None) -> Dict[str, Any]:
         add: Dict[str, List[Dict[str, Any]]] = {}
         if "board" not in land:
             panels = [(p["x"], p["y"]) for p in land.get("panels", ())]
+            mine = _ball_px(balls, w, h) if balls is not None else []
             for key, cls, mn in (("holes", "warp", ONNX_WARP_MIN), ("blocks", "block", ONNX_BLOCK_MIN)):
                 have = [(o["x"], o["y"]) for o in land.get(key, ())] + panels
                 new: List[Dict[str, Any]] = []
@@ -174,14 +207,20 @@ def find_universal(a: Any, stage: str = "", det: Any = None) -> Dict[str, Any]:
                     p = xy(b)
                     if any(math.dist(p, q) <= ONNX_DEDUP for q in have):
                         continue
+                    if cls == "warp" and float(b["conf"]) < WARP_BALL_CONF and any(math.dist(p, q) < WARP_BALL_D for q in mine):
+                        continue                  # 我方球身上的紫色特效，不是傳送洞（不加進 have）
                     have.append(p)
                     new.append({"x": round(p[0], 1), "y": round(p[1], 1), "v": round(float(b["conf"]), 3), "src": "onnx"})
                 add[key] = list(land.get(key, ())) + new
         grav = [{"x": round(xy(b)[0], 1), "y": round(xy(b)[1], 1),
                  "r": round((float(b["w"]) * w + float(b["h"]) * h) / 4, 1), "v": round(float(b["conf"]), 3)}
                 for b in got("gravity", ONNX_GRAVITY_MIN)]
+        hosts = [(float(o["x0"]) * w - WP_HOST_PAD, float(o["y0"]) * h - WP_HOST_PAD,
+                  float(o["x1"]) * w + WP_HOST_PAD, float(o["y1"]) * h + WP_HOST_PAD)
+                 for o in got("boss", WP_HOST_MIN) + got("enemy", WP_HOST_MIN)]
+        on_host = lambda p: any(x0 <= p[0] <= x1 and y0 <= p[1] <= y1 for x0, y0, x1, y1 in hosts)
         wps = [{"x": round(xy(b)[0], 1), "y": round(xy(b)[1], 1), "v": round(float(b["conf"]), 3)}
-               for b in got("weakpoint", ONNX_WEAKPOINT_MIN)]
+               for b in got("weakpoint", ONNX_WEAKPOINT_MIN) if on_host(xy(b))]
         mps = [{"x": round(xy(b)[0], 1), "y": round(xy(b)[1], 1), "hw": round(float(b["w"]) * w / 2, 1),
                 "hh": round(float(b["h"]) * h / 2, 1), "v": round(float(b["conf"]), 3)}
                for b in got("move_panel", ONNX_MOVE_PANEL_MIN)]

@@ -77,8 +77,12 @@ SLOW_FIRST = ["test_battle_rules.py", "test_coop_nav.py", "test_bond_nav.py", "t
 #   - test_coop_nav.py：zoom_items 寫 coop/main16pm_room_list_roa_zoom.png；
 #     test_fixed_care.py 只 glob coop/*badge_full*.vision.json、**/*.vision.json，對不上。
 #   - 8 支舊測試：沒有寫 fixtures，也沒有列上述寫入目錄的 *.png。
+# - test_vision_detector.py → test_smart_live_1207.py：不是互寫檔案，是 CPU。後者（約 35～48 秒，ONNX＋大量模擬）和前者的
+#   「單幀延遲中位數 < 50 ms」量測同時跑時，2026-12-07 完整檢查量到 78／55 ms（單獨跑 21.5 ms；沒有後者時 25 支全過）。
+#   同一個 worker、延遲先量完再跑後者（這組照名稱排在最後，牆鐘被 battle_rules 蓋住）。
 SERIAL_GROUPS = [
     ["test_event_nav.py", "test_training_nav.py", "test_battle_rules.py"],
+    ["test_vision_detector.py", "test_smart_live_1207.py"],
 ]
 TEST_TIMEOUT = 300   # test_battle_rules 約 170 秒（2026-12-05）
 
@@ -114,7 +118,7 @@ TEST_MAP = {
                        'test_route.py'],
     'battle_review.py': ['test_battle_rules.py'],
     'battle_view.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_bond_nav.py',
-                       'test_route.py', 'test_vision_detector.py'],
+                       'test_route.py', 'test_vision_detector.py', 'test_smart_live_1207.py'],
     'bond_devices.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_bond_nav.py',
                         'test_coop_nav.py', 'test_devlock.py', 'test_ios_home_nav.py',
                         'test_library_unified_nav.py', 'test_route.py', 'test_team_snap_nav.py',
@@ -174,21 +178,21 @@ TEST_MAP = {
     'turn_view.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_training_nav.py'],
     # Phase 3B：實體檔搬進 ms/ 後的路徑（測試仍是 import 根目錄舊名 shim，所以清單照舊名；舊 key 保留給 shim 被改時用）
     'ms/battle/eyes.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_bond_nav.py', 'test_event_nav.py', 'test_route.py'],
-    'ms/battle/planner.py': ['test_battle_rules.py', 'test_route.py', 'test_smart_tactics.py'],
+    'ms/battle/planner.py': ['test_battle_rules.py', 'test_route.py', 'test_smart_tactics.py', 'test_smart_live_1207.py'],
     'ms/battle/review.py': ['test_battle_rules.py'],
     'ms/battle/shot_log.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_bond_nav.py', 'test_event_nav.py', 'test_route.py'],
     'ms/battle/tactics.py': ['test_battle_rules.py', 'test_event_nav.py', 'test_training_nav.py', 'test_smart_tactics.py'],
-    'ms/battle/terrain.py': ['test_route.py', 'test_smart_tactics.py'],
+    'ms/battle/terrain.py': ['test_route.py', 'test_smart_tactics.py', 'test_smart_live_1207.py'],
     # 2026-12-07 智慧戰術（aim="smart"）：smart.py（測試本身改了走「測試本身」分支）
-    'ms/battle/smart.py': ['test_smart_tactics.py'],
+    'ms/battle/smart.py': ['test_smart_tactics.py', 'test_smart_live_1207.py'],
     'ms/battle/tracker.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_route.py'],
     'ms/battle/turn.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_training_nav.py'],
     'ms/battle/view.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_bond_nav.py', 'test_route.py',
-                          'test_vision_detector.py'],
+                          'test_vision_detector.py', 'test_smart_live_1207.py'],
     # 2026-12-07 ONNX 盤面偵測：只有 view.targets 在沒有 BOSS 樣板的關卡用到；模型檔、說明檔改了也要重跑
-    'ms/battle/detector.py': ['test_vision_detector.py'],
-    'assets/vision/board_v1.onnx': ['test_vision_detector.py'],
-    'assets/vision/board_v1.json': ['test_vision_detector.py'],
+    'ms/battle/detector.py': ['test_vision_detector.py', 'test_smart_live_1207.py'],
+    'assets/vision/board_v1.onnx': ['test_vision_detector.py', 'test_smart_live_1207.py'],
+    'assets/vision/board_v1.json': ['test_vision_detector.py', 'test_smart_live_1207.py'],
     'ms/core/devices.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_bond_nav.py', 'test_coop_nav.py', 'test_devlock.py', 'test_ios_home_nav.py', 'test_library_unified_nav.py', 'test_route.py', 'test_team_snap_nav.py', 'test_training_nav.py'],
     'ms/core/orbs.py': ['test_orbs_nav.py'],
     'ms/core/runner.py': ['test_account_runner.py', 'test_devlock.py', 'test_keep_open.py'],
