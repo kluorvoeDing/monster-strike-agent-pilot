@@ -209,8 +209,9 @@ check("iPhone 8 換隊：第一張讀到隊伍3 先再看一張（動畫中途�
 a3 = L.step("team", w3, m)
 check("iPhone 8 換隊：連續兩張隊伍3 -> 出擊", a3["kind"] == "tap" and "出擊" in a3["why"] and m.get("sortie"), a3)
 m = _m8("隊伍3")
-acts = [L.step("team", w2, m) for _ in range(4)]
-check("iPhone 8 換隊：滑了還是隊伍2 -> 停，不出擊", acts[-1]["kind"] == "stop" and "換不到" in acts[-1]["why"] and not m.get("sortie"), acts)
+acts = [L.step("team", w2, m) for _ in range(6)]       # 等、滑、等、同方向再滑、等、停（2026-12-07 起號碼沒變可重滑 1 次）
+check("iPhone 8 換隊：滑了 2 次還是隊伍2 -> 停，不出擊", acts[-1]["kind"] == "stop" and "換不到" in acts[-1]["why"] and not m.get("sortie")
+      and sum(x["kind"] == "swipe" for x in acts) == 2, acts)
 m = _m8("隊伍3")
 a = [L.step("team", w5, m) for _ in range(2)][-1]
 check("iPhone 8 換隊：隊伍5 要隊伍3 -> 往右滑（上一隊）", a["kind"] == "swipe" and a["from"][0] < a["to"][0], a)
@@ -228,7 +229,7 @@ for _ in range(30):                              # 一直讀到隊伍1：往右�
     taps += x["kind"] == "swipe"
     if x["kind"] == "stop":
         break
-check("iPhone 8 換隊：號碼不變最多滑 1 次就停", x["kind"] == "stop" and taps == 1, (taps, x))
+check("iPhone 8 換隊：號碼不變最多滑 2 次就停", x["kind"] == "stop" and taps == 2, (taps, x))
 # 方向反了：隊伍2 滑完變隊伍1 -> 改方向往回滑，經過隊伍2 到隊伍3 才出擊
 m = _m8("隊伍3")
 seq = []
@@ -241,6 +242,55 @@ check("iPhone 8 換隊：改方向後換到隊伍3 -> 出擊", seq[-1]["kind"] =
 m = _m8("隊伍3")
 seq = [L.step("team", team_items(nm), m) for nm in ("隊伍2", "隊伍2", "隊伍1", "隊伍1", "隊伍12", "隊伍12")]
 check("iPhone 8 換隊：改過方向還越走越遠 -> 停", seq[-1]["kind"] == "stop" and "越來越遠" in seq[-1]["why"], seq)
+
+# 2026-12-07 21:41 iPhone 8 A28 真實畫面（tools/fixtures/library_jb8/team3_swipe_unchanged＝當時的 stop 截圖，滑後約 4 秒）：
+# 現在「隊伍3」，要「隊伍2」，往右滑 1 次後畫面靜止、還是隊伍3（手勢沒被遊戲吃到）。以前滑 1 次號碼沒變就停，整輪 0 場。
+# 改成：號碼沒變時同方向再滑 1 次，第 2 次還是沒變才停（每次滑完照舊連看兩張）。
+def jb8(name):
+    with open(os.path.join(HERE, "fixtures", "library_jb8", name + ".vision.json"), encoding="utf-8") as f:
+        return json.load(f)
+
+
+t3, t2 = jb8("team3_swipe_unchanged"), jb8("team_wrong")       # team_wrong＝12/5 A28 真實的「隊伍2」隊伍頁
+check("12/7 A28 隊伍頁（有「紀錄」按鈕）讀得到「隊伍3」", E.team_name(t3) == "隊伍3" and L.classify(t3) == "team", E.team_name(t3))
+m = _m8("隊伍2")
+seq = [L.step("team", t3, m) for _ in range(6)]
+sw = [x for x in seq if x["kind"] == "swipe"]
+check("12/7 A28 換隊：滑了號碼沒變 -> 同方向再滑 1 次（往右、同一條線）",
+      len(sw) == 2 and all(x["from"][0] < x["to"][0] and abs(x["from"][1] - 0.512) < 0.01 for x in sw)
+      and sw[0]["from"] == sw[1]["from"] and sw[0]["to"] == sw[1]["to"], seq)
+check("12/7 A28 換隊：每次滑完都先連看兩張（滑、等、滑、等、停）",
+      [x["kind"] for x in seq] == ["wait", "swipe", "wait", "swipe", "wait", "stop"], [x["kind"] for x in seq])
+check("12/7 A28 換隊：滑 2 次號碼都沒變 -> 停、不出擊",
+      seq[-1]["kind"] == "stop" and "換不到" in seq[-1]["why"] and not m.get("sortie"), seq[-1])
+check("12/7 A28 換隊：每次滑動都存滑之前那張（診斷手勢有沒有被吃到）",
+      all(x.get("keep", "").startswith("team_swipe") for x in sw), sw)
+m = _m8("隊伍2")
+seq = [L.step("team", it, m) for it in (t3, t3, t3, t3, t2, t2)]
+check("12/7 A28 換隊：第 2 次滑成功 -> 連續兩張隊伍2 才出擊",
+      [x["kind"] for x in seq] == ["wait", "swipe", "wait", "swipe", "wait", "tap"] and "出擊" in seq[-1]["why"] and m.get("sortie"),
+      [(x["kind"], x["why"]) for x in seq])
+check("12/7 A28 換隊：換到後判定用的那張也存起來", (seq[-2].get("keep") or "").startswith("team_swipe"), seq[-2])
+m = _m8("隊伍2")
+seq = [L.step("team", it, m) for it in (t3, t3, t3, t3, t3, t3, t3, t3)]
+check("12/7 A28 換隊：同方向重滑只給 1 次，停了不會再滑", sum(x["kind"] == "swipe" for x in seq) == 2
+      and seq[5]["kind"] == "stop", [x["kind"] for x in seq])
+# 「換到後連續兩張都對才出擊」中間夾了不符的畫面要重算（2026-12-07 審查）。
+# 隊伍1 是手動重建：用 team_wrong（真實隊伍2 畫面）把「隊伍2」改字成「隊伍1」（team_items）；隊伍2／隊伍3 是真實畫面。
+t1 = team_items("隊伍1")
+m = _m8("隊伍2")      # 第 1 次滑其實有生效、畫面晚更新：重滑滑過頭到隊伍1，再往回滑
+seq = [L.step("team", it, m) for it in (t3, t3, t3, t3, t2, t1, t1, t2)]
+check("換隊：隊伍2 → 隊伍1（滑過頭）→ 往回滑後只看到 1 張隊伍2 -> 不出擊",
+      [x["kind"] for x in seq] == ["wait", "swipe", "wait", "swipe", "wait", "wait", "swipe", "wait"] and not m.get("sortie"),
+      [(x["kind"], x["why"]) for x in seq])
+a = L.step("team", t2, m)
+check("換隊：滑過頭往回滑後連續兩張隊伍2 -> 才出擊", a["kind"] == "tap" and "出擊" in a["why"] and m.get("sortie"), a)
+m = _m8("隊伍2")      # 換隊動畫閃動：隊伍2 → 隊伍3 → 隊伍2
+seq = [L.step("team", it, m) for it in (t3, t3, t2, t3, t2)]
+check("換隊：隊伍2 → 隊伍3 → 隊伍2 閃動 -> 第 3 張不出擊", seq[-1]["kind"] == "wait" and not m.get("sortie"),
+      [(x["kind"], x["why"]) for x in seq])
+a = L.step("team", t2, m)
+check("換隊：閃動後連續兩張隊伍2 -> 才出擊", a["kind"] == "tap" and "出擊" in a["why"] and m.get("sortie"), a)
 
 # 2026-12-05 iPhone 8：無陷阱篩選下，關卡情報是一行字（弱點傷害 30 倍）→ 當成沒有陷阱、OK 關掉；沒篩無陷阱就照舊停
 d8 = json.load(open(os.path.join(HERE, "fixtures", "library_jb8", "detail_info_no_trap.vision.json"), encoding="utf-8"))

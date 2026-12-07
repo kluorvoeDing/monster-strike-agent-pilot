@@ -395,8 +395,12 @@ def team_check(items: List[Item], mem: Dict[str, Any], tgt: Dict[str, Any],
                sw: Optional[Dict[str, float]] = None) -> Optional[Action]:
     """關卡檔有寫 team 就核對；不符就停、不出擊。沒寫就不檢查。符合回 None。
     sw＝這台量過的隊伍頁換隊滑動（PROFILES[...]["library"]["team_swipe"]）：兩邊都是「隊伍N」時，連續兩張都不符才滑一次
-    往指定的隊伍走，滑完重新核對；滑了號碼沒變、或滑超過 TEAM_SWITCH_MAX 次就停；號碼往反方向走就改方向（只改一次）。
-    換到之後要連續兩張都對才出擊（2026-12-05 使用者：隊伍可以自己換；兩邊的三角形點了不會換隊）。"""
+    往指定的隊伍走，滑完重新核對；滑超過 TEAM_SWITCH_MAX 次就停；號碼往反方向走就改方向（只改一次）。
+    滑了號碼沒變：同方向再滑 1 次（整頁只給 1 次），還是沒變才停（2026-12-07 21:41 iPhone 8 A28 隊伍3→隊伍2，
+    滑後 4 秒畫面靜止還是隊伍3，手勢沒被遊戲吃到，tools/fixtures/library_jb8/team3_swipe_unchanged）。
+    換到之後要連續兩張都對才出擊（2026-12-05 使用者：隊伍可以自己換；兩邊的三角形點了不會換隊）。
+    診斷：每次滑動前的那張存成 team_swipe_before、換到後第一張存成 team_swipe_after（.debug_captures/bond/<裝置>/），
+    沒換到就停的那張照舊存成 stop。"""
     want = tgt.get("team") or ""
     if not want:
         return None
@@ -405,6 +409,7 @@ def team_check(items: List[Item], mem: Dict[str, Any], tgt: Dict[str, Any],
         n = mem["team_miss"] = mem.get("team_miss", 0) + 1
         return wait("選擇隊伍：等隊伍名稱") if n < 4 else stop(f"選擇隊伍：讀不到隊伍名稱，無法確認是不是「{want}」，不出擊")
     if not team_matches(shown, want):
+        mem.pop("team_ok_once", None)       # 換到後夾了一張不符（滑過頭、動畫閃動）：「連續兩張都對」要重算（2026-12-07 審查）
         n = mem["team_bad"] = mem.get("team_bad", 0) + 1
         if n < 2:
             return wait("選擇隊伍：隊伍名稱和設定不同，再看一張確認")
@@ -412,8 +417,11 @@ def team_check(items: List[Item], mem: Dict[str, Any], tgt: Dict[str, Any],
         hp = next((i for i in items if "合計" in i["text"]), None)
         if sw and a is not None and b is not None and a != b and hp:
             prev = mem.get("team_tapped_from")
-            if prev == a:
-                return stop(f"選擇隊伍：滑了還是「{shown}」，換不到「{want}」；不出擊")
+            again = prev == a
+            if again:
+                if mem.get("team_same"):
+                    return stop(f"選擇隊伍：滑了 2 次還是「{shown}」，換不到「{want}」；不出擊")
+                mem["team_same"] = True             # 手勢可能沒被吃到：同方向再滑 1 次（方向、上限照舊）
             if prev is not None and abs(b - a) > abs(b - prev):     # 往反方向走了：滑動方向和預想的相反
                 if mem.get("team_flipped"):
                     return stop(f"選擇隊伍：改過方向還是離「{want}」越來越遠（現在「{shown}」）；不出擊")
@@ -426,16 +434,20 @@ def team_check(items: List[Item], mem: Dict[str, Any], tgt: Dict[str, Any],
             nxt = (b > a) != bool(mem.get("team_flipped"))       # True＝從 x1 滑到 x2
             y = hp["y"] + sw["dy"]
             x1, x2 = (sw["x1"], sw["x2"]) if nxt else (sw["x2"], sw["x1"])
-            return T.swipe(x1, y, x2, y, f"選擇隊伍：現在「{shown}」，橫向滑動往「{want}」（第 {k} 次"
-                                         f"{'，方向已反過來' if mem.get('team_flipped') else ''}）", int(sw.get("ms", 350)))
+            act = T.swipe(x1, y, x2, y, f"選擇隊伍：現在「{shown}」，橫向滑動往「{want}」（第 {k} 次"
+                                        f"{'，上一次滑了號碼沒變，同方向再滑' if again else ''}"
+                                        f"{'，方向已反過來' if mem.get('team_flipped') else ''}）", int(sw.get("ms", 350)))
+            act["keep"] = f"team_swipe_before{k}"   # 只存圖（loop 的 act["keep"] → dev.keep），不多點
+            return act
         return stop(f"選擇隊伍：現在是「{shown}」，這一關設定要用「{want}」。請在遊戲裡換好隊伍再開始；不出擊")
     if mem.get("team_tapped_from") is not None and not mem.pop("team_ok_once", False):
         mem["team_ok_once"] = True          # 滑過換隊：換隊動畫中途可能先讀到滑進來的名稱，連續兩張都對才出擊（2026-12-05 審查）
-        return wait(f"選擇隊伍：換到「{shown}」，再看一張確認")
+        return dict(wait(f"選擇隊伍：換到「{shown}」，再看一張確認"), keep="team_swipe_after")
     mem.pop("team_miss", None)
     mem.pop("team_bad", None)
     mem.pop("team_tapped_from", None)
     mem.pop("team_flipped", None)
+    mem.pop("team_same", None)
     return None
 
 
