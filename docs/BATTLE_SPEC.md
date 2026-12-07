@@ -109,12 +109,15 @@
 
 每發看當下那張截圖決定打法，純計算、不碰手機；`tactics.AIMS` 含 `smart`（`AIM_NAME`＝智慧戰術），指揮艙 `/api/stage_aim` 接受（`validate_stage_aim`）。只用在量過牆的裝置，只接在單人主迴圈（`loop.py`）。
 - **盤面來源**：`terrain.find_universal`＝固定盤面（洞、方塊）＋ONNX 通用地形（重力護罩、弱點、移動板；沒認出固定盤面時才補 ONNX 的洞、方塊）。`planner.plan` 把重力圈（圈內路程以 `GRAV_DRAG`＝2.5 倍扣）和弱點（球心進 `WP_R`＝45 u 內算命中一次，`wp_hits`）算進去。有 `gravity`／`warp`／`block` 能力的球無視對應地形。
+- **反射球的弱點側命中**：反射球撞 BOSS 框的瞬間，球心離弱點 ≤ `WP_R`＋`BALL_R`（85 u）算一次 `wp_hits`（和「球心進 `WP_R`」同一段只算一次）；貫通球仍是球心進 `WP_R` 才算；球只從弱點附近路過、沒撞 BOSS 不算。
+- **每發單次 ONNX**：`smart.scene()` 只呼叫一次 `view.detect_board(a, smart.det_conf())`，同一份結果給 `view.targets(..., det=)`（BOSS）和 `terrain.find_universal(..., det=)`；`MS_USE_ONNX=0` 為 0 次。
 - **四種情境（mode）**
   - 小怪波（沒 BOSS）：`combo`（撞 ≥2 隊友）→ `clear_balance`（清怪＋帶隊友）→ 無解。
   - BOSS＋貫通：`pierce_weakpoint`（穿弱點）→ `pierce_boss`（打 BOSS 本體）→ `combo` → 無解。
-  - BOSS＋反射：`bounce_pin`（卡點）→ `combo` → 無解；沒有穩健卡點就不硬賭針孔反射。
-  - BOSS＋球型未知：`unknown_balance`（貫通、反射各算一半）→ `combo` → 無解；小怪波球型未知照小怪波，`clear_balance` 用兩種各一半。
-- **門檻（暫定、沒實測，常數在 `smart.py` 開頭）**：`WP_PIERCE_MIN`＝0.6（弱點命中）；`PIN_HITS_MIN`＝2.5（同一隻命中）／`PIN_WP_MIN`＝0.7（弱點命中）二選一，且 `PIN_REACH_MIN`＝0.8；`BOSS_HITS_MIN`＝1.0、`BOSS_REACH_MIN`＝0.8；`CLEAR_HITS_MIN`＝1.0、`CLEAR_REACH_MIN`＝0.8。
+  - BOSS＋反射：`bounce_pin`（卡 BOSS，`target` 指向 BOSS）→ `combo` → 無解；沒有穩健卡點就不硬賭針孔反射；把小怪打很多下不算卡點。
+  - BOSS＋球型未知：`combo` → `unknown_balance`（貫通、反射兩半各自要過門檻）→ 無解；小怪波球型未知也是 `combo` → `clear_balance`（兩半各自過門檻）。
+  - `plan` 來的路線（`clear_balance`／`pierce_*`／`bounce_pin`／`unknown_balance`）畫出的 path 若退化（總長 < `PATH_MIN_U`＝160 u，或 4 段以上且每段平均 < `BALL_R`）就不採用、換下一個候選（`smart.degenerate()`／`path_len()`）；球型未知時畫反射的路線。
+- **門檻（暫定、沒實測，常數在 `smart.py` 開頭）**：`WP_PIERCE_MIN`＝0.6（弱點命中）；`PIN_HITS_MIN`＝2.5（同一隻命中）／`PIN_WP_MIN`＝0.7（弱點命中）二選一，且 `PIN_REACH_MIN`＝0.8；卡點另要平均碰 BOSS `PIN_BOSS_MIN`＝2.0 次、最差四分之一（`plan(robust=True)` 的 `p25_boss`）≥ `PIN_P25_BOSS_MIN`＝2.0；`BOSS_HITS_MIN`＝1.0、`BOSS_REACH_MIN`＝0.8；`CLEAR_HITS_MIN`＝1.0、`CLEAR_REACH_MIN`＝0.8，清怪線的 `p25_hits` ≥ `CLEAR_P25_HITS_MIN`＝1.0。`robust=True` 才多回 `p25_*`、`best_boss`、`best_boss_hits`（球型未知另有 `by_kind`），預設 `False` 輸出不變。
 - **無解退路**：回 `(None, 原因)`，`tactics.choose` 走既有安全退路（最近隊友 → 最近敵人 → 不射）；沒量過牆、看不到自己的球、方向或結果不是有限數也一樣。不輪流角度、不盲射。
 - **ONNX BOSS 路線評測**（`tools/eval_onnx_route.py`，300 發／63 場 iPhone 8 書庫無陷阱錄影）：
   - 受影響的反射球 154 發／50 場。600u 吻合度 `MS_USE_ONNX=0` 52.8% → `=1` 57.2%（依場次重抽 95% 信賴區間 +0.76～+8.30 個百分點）；300u 67.8% → 70.8%。
@@ -125,7 +128,6 @@
   - 反射球的 `wp_hits` 多半是 0（弱點在敵人框裡太深，球心停在框外 `BALL_R`），反射卡點主要靠「同一隻命中次數」。
   - 重力圈只有合成資料驗證路程扣減（真實 kemono 圖偵測得到圈，但沒對照錄影）；移動板偵測到了也沒模擬，只在 `why` 註明。
   - 門檻與權重都是暫定值，沒有實機驗證；不要把它們當成已調準。
-  - 沒有 BOSS 樣板的關卡每發 ONNX 要跑 2 次（`view.onnx_bosses` 不收外面給的偵測結果）。
   - 連線、刷羈絆還沒接 smart（`tactics.choose` 沒給 `smart` 就退回最近隊友）。
-  - 抽檢：`python3 tools/smart_preview.py` 產 `.debug_captures/vision_audit/smart_preview.jpg`（12 格）；曾看到反射卡點是「球貼著 BOSS／牆來回彈」的窄軌跡，貼牆處對位置誤差很敏感。
+  - 抽檢：`python3 tools/smart_preview.py` 產 `.debug_captures/vision_audit/smart_preview.jpg`（12 格）；曾看到反射卡點是「球貼著 BOSS／牆來回彈」的窄軌跡，貼牆處對位置誤差很敏感（現在卡點須同時過 `p25_boss` 門檻，仍是模擬、沒實機驗證）。
 - **測試**：`tools/test_smart_tactics.py`（真實截圖，不碰手機）；`check_nav.py --fast` 改到 `smart.py`、`terrain.py`、`planner.py`、`tactics.py`、`web_console.py` 會觸發。

@@ -7,16 +7,19 @@
 
 分層：
 - decide(targets, land, kind, skills, me, balls, field, aspect)：拿到盤面之後的純決策（不需要裝置，測試和抽檢圖直接呼叫）。
-- scene(a, stage)：一張 view.load 的陣列 → (targets, land)。targets 和 view.targets 同一套（只是吃陣列、不重讀檔），
-  land＝terrain.find_universal（固定盤面＋ONNX 通用地形）。
+- scene(a, stage)：一張 view.load 的陣列 → (targets, land)。ONNX 只跑一次（view.detect_board(a, DET_CONF)），同一份結果給
+  view.targets（targets_in）和 terrain.find_universal（固定盤面＋ONNX 通用地形）。
 - plan_smart(dev, stage, me, balls, account, helper)：取畫面、取 field、取球型，組起來呼叫 decide。回傳慣例和 tactics.plan_combo 一樣。
 
 情境（mode）：
 - 小怪波（盤面沒有 BOSS）：combo（撞 ≥2 隊友）→ clear_balance（清怪＋帶隊友的穩健線）→ 無解。
 - BOSS 戰＋貫通：pierce_weakpoint（穿弱點）→ pierce_boss（打 BOSS 本體＋帶隊友）→ combo → 無解。
-- BOSS 戰＋反射：bounce_pin（穩健卡點／弱點側）→ combo → 無解（沒有穩健卡點就不硬賭針孔反射）。
-- BOSS 戰＋球型未知：unknown_balance（貫通、反射各算一半都不差）→ combo → 無解。
-- 小怪波＋球型未知：同小怪波（clear_balance 用貫通、反射各算一半）。
+- BOSS 戰＋反射：bounce_pin（卡 BOSS／弱點側，平均碰 BOSS ≥ PIN_BOSS_MIN，25 百分位也要成立）→ combo → 無解
+  （沒有穩健卡點就不硬賭針孔反射；把小怪打很多下不算卡點：小怪常一擊就死、球直接穿過）。
+- BOSS 戰＋球型未知：combo → unknown_balance（貫通、反射「各自」都要過門檻）→ 無解。
+- 小怪波＋球型未知：combo → clear_balance（貫通、反射各自都要過門檻）→ 無解。
+plan 來的路線（clear_balance／pierce_*／bounce_pin／unknown_balance）畫出的 path 退化（總長太短、或每段平均不到球半徑＝卡在原地鋸齒）
+就不採用，換下一個候選。球型未知時畫的是反射的路線（貫通的另外檢查不退化）。
 門檻都是暫定值（沒有實測），集中在下面。
 """
 import json
@@ -32,29 +35,44 @@ BOSS_HITS_MIN = 1.0         # pierce_boss／unknown_balance：平均碰 BOSS 次
 BOSS_REACH_MIN = 0.8        # pierce_boss／unknown_balance：碰到敵人的機率至少這麼多
 CLEAR_HITS_MIN = 1.0        # clear_balance：平均碰敵人次數（plan 的 hits）至少這麼多
 CLEAR_REACH_MIN = 0.8       # clear_balance：碰到敵人的機率至少這麼多
+# 2026-12-07 抽檢圖修正：
+PIN_BOSS_MIN = 2.0          # 反射卡點：平均碰 BOSS 次數（plan 的 boss）至少這麼多（卡的必須是 BOSS）
+# 25 百分位（plan(robust=True) 的 p25_*：這個方向前後 1 度＋角度／敵人位置誤差的模擬，最差的四分之一）下仍要成立。
+# 取值：卡點的定義是「同一個 BOSS 打 2 下以上」，所以 p25_boss 也要 ≥2（抽檢圖：lib_boss_val_004909_003 第 2 顆 5° 的 p25_boss 5、
+# 175404_002 第 2 顆 303° 平均 3.1 但 p25 只有 1＝四條有一條只碰 1 下）。清怪線的定義是「碰得到敵人」，p25_hits ≥1＝差 1 度、
+# 敵人位置差一點，四條裡也有三條以上碰得到（reach 只看正中間的方向，這條多看前後 1 度）。
+PIN_P25_BOSS_MIN = 2.0
+CLEAR_P25_HITS_MIN = 1.0
+PATH_MIN_U = 160.0          # 畫出的路線總長（u）少於這個＝退化（球幾乎沒離開原地；兩顆球直徑）
+PLAN_TOP = 6                # 從 plan 拿幾個候選（前面的不穩或路線退化時往後找）
 
 MODES = ("combo", "clear_balance", "pierce_weakpoint", "pierce_boss", "bounce_pin", "unknown_balance")
 KIND_ZH = {"pierce": "貫通", "bounce": "反射", "": "球型未知"}
 TIER_ZH = {"short": "路線開頭", "long": "貫通延長到 1200u", "bounce": "碰敵人反彈後"}
 
 
-def targets_in(a: Any, stage: str) -> List[Dict[str, Any]]:
-    """和 view.targets 同一套（小怪用血條；有 BOSS 樣板的關卡只用樣板，沒有才用 ONNX），只是直接吃 view.load 的陣列。
-    **view.targets 改了這裡要跟著改**（view.targets 只吃檔名，這裡要讓同一張陣列給 targets 和 find_universal 共用）。"""
+def det_conf() -> Dict[str, float]:
+    """smart 每一發唯一一次 ONNX 推論用的門檻：terrain.ONNX_CONF（通用地形）＋ view.ONNX_TARGETS_CONF（BOSS 候選）。
+    每一類都 <= 兩邊各自原本用的門檻，兩邊再各自事後篩選，所以結果和各自單獨呼叫 detect_board 完全一樣。"""
+    from ms.battle import terrain as TR
     from ms.battle import view as V
-    es = V.enemies_in(a)
-    if V.has_boss_templates(stage):
-        b = V.find_boss(a, stage)
-        return es + ([dict(b, boss=True)] if b else [])
-    return es + V.onnx_bosses(a, es)
+    return dict(TR.ONNX_CONF, **V.ONNX_TARGETS_CONF)
+
+
+def targets_in(a: Any, stage: str, det: Any = None) -> List[Dict[str, Any]]:
+    """view.targets 吃陣列的版本（直接呼叫 view.targets，不另外複製邏輯）。det：同一張圖的 detect_board 結果（見 det_conf）。"""
+    from ms.battle import view as V
+    return V.targets(a, None, stage, det=det)
 
 
 def scene(a: Any, stage: str = "") -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     """一張 view.load 的陣列（寬 750）→ (targets, land)。land 是 terrain.find_universal（MS_USE_ONNX=0 時新鍵是空的）。
-    ONNX：有 BOSS 樣板的關卡整個只跑一次（find_universal 裡）；沒有樣板的關卡 view.onnx_bosses 自己會再跑一次
-    （它不收外面給的偵測結果，要共用得改 view.py）。"""
+    ONNX 只推論一次：view.detect_board(a, det_conf()) 的結果同時給 targets 和 find_universal
+    （MS_USE_ONNX=0 時 detect_board 直接回空結果、不推論）。"""
     from ms.battle import terrain as TR
-    return targets_in(a, stage), TR.find_universal(a, stage)
+    from ms.battle import view as V
+    det = V.detect_board(a, det_conf())
+    return targets_in(a, stage, det), TR.find_universal(a, stage, det=det)
 
 
 def _r(v: Any, n: int = 2) -> float:
@@ -75,15 +93,36 @@ def _land_note(land: Dict[str, Any], skills: Sequence[str]) -> str:
 
 def _plan_path(start: Tuple[float, float], deg: float, targets: List[Dict[str, Any]], kind: str, aspect: float,
                field: Sequence[float], land: Dict[str, Any], skills: Sequence[str]) -> List[Tuple[float, float]]:
-    """plan 選出的方向 → 指揮艙畫的線（和 tactics.plan_route 一樣，另外把重力護罩算進去）。"""
+    """plan 選出的方向 → 指揮艙畫的線（和 tactics.plan_route 一樣，另外把重力護罩算進去）。球型未知時畫反射的。"""
     from ms.battle import planner as RP
     return RP.trace(start, deg, targets, "pierce" if kind == "pierce" else "bounce", aspect, field=field, land=land,
                     skills=skills, gravities=RP.land_extra(land, skills)[0])
 
 
+def path_len(path: Sequence[Tuple[float, float]], aspect: float) -> float:
+    """畫出的路線（遊戲座標）總長，單位 u。"""
+    from ms.battle import planner as RP
+    pts = [RP.to_u(x, y, aspect) for x, y in path]
+    return sum(math.dist(p, q) for p, q in zip(pts, pts[1:]))
+
+
+def degenerate(path: Sequence[Tuple[float, float]], aspect: float) -> str:
+    """路線退化（卡在原地）就回原因，正常回 ""：總長 < PATH_MIN_U，或 4 段以上而每段平均不到球半徑（牆和敵人框之間的窄縫裡鋸齒）。"""
+    from ms.battle import planner as RP
+    n = len(path) - 1
+    if n < 1:
+        return "路線只有起點"
+    L = path_len(path, aspect)
+    if L < PATH_MIN_U:
+        return f"畫出的路線總長只有 {L:.0f}u（<{PATH_MIN_U:g}u），球幾乎沒離開原地"
+    if n >= 4 and L / n < RP.BALL_R:
+        return f"畫出的路線 {n} 段平均只有 {L / n:.0f}u（<球半徑 {RP.BALL_R:g}u），在窄縫裡鋸齒"
+    return ""
+
+
 def _plan(start, allies, targets, kind, aspect, focus, field, land, skills) -> List[Dict[str, Any]]:
     from ms.battle import planner as RP
-    got = RP.plan(start, allies, targets, kind, aspect, focus, field=field, land=land, skills=skills)
+    got = RP.plan(start, allies, targets, kind, aspect, focus, field=field, land=land, skills=skills, robust=True, top=PLAN_TOP)
     return [g for g in got if all(math.isfinite(g[k]) for k in ("deg", "score")) and g["score"] > 0]
 
 
@@ -106,7 +145,13 @@ def _stats(p: Dict[str, Any]) -> str:
         s += f"、刷弱點 {p['wp_hits']:.2f} 次"
     if p.get("best_hits", 0) >= 2:
         s += f"、同一隻最多 {p['best_hits']:.1f} 次"
-    return s + f"、經過隊友 {p['allies']:.1f} 顆、碰到敵人機率 {p['reach']:.0%}"
+    s += f"、經過隊友 {p['allies']:.1f} 顆、碰到敵人機率 {p['reach']:.0%}"
+    if "p25_hits" in p:
+        s += f"、最差四分之一 碰敵人 {p['p25_hits']:.0f}／BOSS {p.get('p25_boss', 0.0):.0f} 次"
+    bk = p.get("by_kind")
+    if bk:
+        s += "、" + "／".join(f"{KIND_ZH[k]}時碰敵人 {v['hits']:.1f}（BOSS {v['boss']:.1f}、機率 {v['reach']:.0%}）" for k, v in bk.items())
+    return s
 
 
 def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: str, skills: Sequence[str], me: int,
@@ -115,7 +160,8 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
     targets：view.targets 格式（遊戲座標，BOSS 有 boss=True）；land：terrain.find_universal 的結果（像素＝u）；
     kind：pierce／bounce／""（不知道）；skills：tactics.ball_kind 的能力；me：第幾顆；balls：{第幾顆: (x, y, …)}（遊戲座標、球心）；
     field：裝置量過的牆（devices.PROFILES[...]["field"]）；aspect：遊戲畫面寬/高。
-    回 ({deg, mode, why, path, kind, me, targets, target, others, …}, "")，或 (None, 為什麼沒有穩健的路線)。"""
+    回 ({deg, mode, why, path, kind, me, targets, target, others, …}, "")，或 (None, 為什麼沒有穩健的路線)。
+    plan 來的模式另外帶 planner.plan(robust=True) 的 p25_hits／p25_boss／p25_score／best_boss／best_boss_hits（球型未知再加 by_kind）。"""
     land = land or {}
     if me not in balls:
         return None, "這一回合還沒看到自己的球"
@@ -157,18 +203,47 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
     def fmt(p: Dict[str, Any]) -> str:
         return f"{p['deg']:.0f}°，{_stats(p)}"
 
+    def first_ok(ok: List[Dict[str, Any]]) -> Tuple[Optional[Dict[str, Any]], List[Tuple[float, float]], List[Dict[str, Any]]]:
+        """門檻都過的候選裡，第一個畫出的路線不退化的（球型未知時貫通的路線也要不退化）→ (候選, path, 其他過門檻的)。"""
+        bad: List[str] = []
+        for n, p in enumerate(ok):
+            path = _plan_path(start, p["deg"], targets, kind, aspect, field, land, skills)
+            why = degenerate(path, aspect)
+            if not why and not kind:
+                why = degenerate(_plan_path(start, p["deg"], targets, "pierce", aspect, field, land, skills), aspect)
+                why = f"貫通時{why}" if why else ""
+            if why:
+                bad.append(f"{p['deg']:.0f}° {why}")
+                continue
+            if bad:
+                tried.append("路線退化不用：" + "、".join(bad))
+            return p, path, [q for q in ok if q is not p]
+        if bad:
+            tried.append("路線退化不用：" + "、".join(bad))
+        return None, [], []
+
+    def both_kinds(p: Dict[str, Any], key: str, mn: float, reach: float) -> bool:
+        """球型未知：貫通、反射各自都要過同樣的門檻（只有一半打得到就是矛盾的線）。球型已知時不看。"""
+        bk = p.get("by_kind")
+        if kind or not bk:
+            return True
+        return all(v[key] >= mn and v["reach"] >= reach for v in bk.values())
+
+    unknown_note = "（球型未知：貫通、反射各自都過門檻；畫的是反射的路線）" if not kind else ""
+
     # ---------- 小怪波 ----------
     if not boss:
         got = try_combo("小怪清場：")
         if got:
             return got
         ps = _plan(start, allies, targets, kind, aspect, "balance", field, land, skills) if targets else []
-        ok = [p for p in ps if p["reach"] >= CLEAR_REACH_MIN and p["hits"] >= CLEAR_HITS_MIN]
-        if ok:
-            p = ok[0]
-            return done("clear_balance", p, f"清怪＋帶隊友的穩健線 {fmt(p)}"
-                        f"（門檻：碰敵人 ≥{CLEAR_HITS_MIN:g} 次、機率 ≥{CLEAR_REACH_MIN:.0%}）",
-                        _plan_path(start, p["deg"], targets, kind, aspect, field, land, skills), others=ok[1:])
+        ok = [p for p in ps if p["reach"] >= CLEAR_REACH_MIN and p["hits"] >= CLEAR_HITS_MIN
+              and p.get("p25_hits", 0.0) >= CLEAR_P25_HITS_MIN and both_kinds(p, "hits", CLEAR_HITS_MIN, CLEAR_REACH_MIN)]
+        p, path, others = first_ok(ok)
+        if p:
+            return done("clear_balance", p, f"清怪＋帶隊友的穩健線 {fmt(p)}{unknown_note}"
+                        f"（門檻：碰敵人 ≥{CLEAR_HITS_MIN:g} 次、機率 ≥{CLEAR_REACH_MIN:.0%}、最差四分之一 ≥{CLEAR_P25_HITS_MIN:g} 次）",
+                        path, others=others)
         tried.append("清怪線不夠穩" + (f"（最好的 {fmt(ps[0])}）" if ps else "（畫面上沒有敵人）" if not targets else "（算不出路線）"))
         return None, head + "：" + "；".join(tried)
 
@@ -177,20 +252,19 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
         if wps:
             ps = _plan(start, allies, targets, kind, aspect, "weakpoint", field, land, skills)
             ok = [p for p in ps if p.get("wp_hits", 0.0) >= WP_PIERCE_MIN]
-            if ok:
-                p = ok[0]
+            p, path, others = first_ok(ok)
+            if p:
                 return done("pierce_weakpoint", p, f"貫通穿弱點（看到弱點 {len(wps)} 個）{fmt(p)}（門檻：刷弱點 ≥{WP_PIERCE_MIN:g} 次）",
-                            _plan_path(start, p["deg"], targets, kind, aspect, field, land, skills), others=ok[1:])
+                            path, others=others)
             tried.append(f"穿弱點線刷不夠（最好 {max((p.get('wp_hits', 0.0) for p in ps), default=0.0):.2f} 次＜{WP_PIERCE_MIN:g}）")
         else:
             tried.append("沒看到弱點")
         ps = _plan(start, allies, targets, kind, aspect, "balance", field, land, skills)
         ok = [p for p in ps if p["boss"] >= BOSS_HITS_MIN and p["reach"] >= BOSS_REACH_MIN]
-        if ok:
-            p = ok[0]
+        p, path, others = first_ok(ok)
+        if p:
             return done("pierce_boss", p, f"貫通打 BOSS 本體＋帶隊友 {fmt(p)}"
-                        f"（門檻：BOSS ≥{BOSS_HITS_MIN:g} 次、機率 ≥{BOSS_REACH_MIN:.0%}）",
-                        _plan_path(start, p["deg"], targets, kind, aspect, field, land, skills), others=ok[1:])
+                        f"（門檻：BOSS ≥{BOSS_HITS_MIN:g} 次、機率 ≥{BOSS_REACH_MIN:.0%}）", path, others=others)
         tried.append("BOSS 本體線不夠穩" + (f"（最好的 {fmt(ps[0])}）" if ps else ""))
         got = try_combo("改")
         return got if got else (None, head + "：" + "；".join(tried))
@@ -198,38 +272,40 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
     # ---------- BOSS 戰＋反射 ----------
     if kind == "bounce":
         ps = _plan(start, allies, targets, kind, aspect, "pin", field, land, skills)
-        ok = [p for p in ps if p["reach"] >= PIN_REACH_MIN
-              and (p["best_hits"] >= PIN_HITS_MIN or p.get("wp_hits", 0.0) >= PIN_WP_MIN)]
-        if ok:
-            p = ok[0]
-            tgt = targets[p["best"]] if 0 <= p["best"] < len(targets) else {}
-            who = "BOSS" if tgt.get("boss") else "小怪"
-            return done("bounce_pin", p, f"反射卡點（連打同一隻{who}）{fmt(p)}"
-                        f"（門檻：同一隻 ≥{PIN_HITS_MIN:g} 次或弱點 ≥{PIN_WP_MIN:g} 次，且機率 ≥{PIN_REACH_MIN:.0%}）",
-                        _plan_path(start, p["deg"], targets, kind, aspect, field, land, skills),
-                        target=[tgt.get("x"), tgt.get("y")] if tgt else None, others=ok[1:])
-        tried.append("沒有穩健的卡點，不賭針孔反射" + (f"（最好的 {fmt(ps[0])}）" if ps else ""))
+        ok = [p for p in ps if p["reach"] >= PIN_REACH_MIN and p["boss"] >= PIN_BOSS_MIN
+              and p.get("p25_boss", 0.0) >= PIN_P25_BOSS_MIN and p.get("best_boss", -1) >= 0
+              and (p["best_boss_hits"] >= PIN_HITS_MIN or p.get("wp_hits", 0.0) >= PIN_WP_MIN)]
+        p, path, others = first_ok(ok)
+        if p:
+            tgt = targets[p["best_boss"]]
+            return done("bounce_pin", p, f"反射卡點（連打 BOSS，最多的那隻 {p['best_boss_hits']:.1f} 次）{fmt(p)}"
+                        f"（門檻：BOSS ≥{PIN_BOSS_MIN:g} 次、同一隻 BOSS ≥{PIN_HITS_MIN:g} 次或弱點 ≥{PIN_WP_MIN:g} 次、"
+                        f"機率 ≥{PIN_REACH_MIN:.0%}、最差四分之一 BOSS ≥{PIN_P25_BOSS_MIN:g} 次）",
+                        path, target=[tgt.get("x"), tgt.get("y")], others=others)
+        tried.append("沒有穩健的 BOSS 卡點，不賭針孔反射" + (f"（最好的 {fmt(ps[0])}）" if ps else ""))
         got = try_combo("改")
         return got if got else (None, head + "：" + "；".join(tried))
 
-    # ---------- BOSS 戰＋球型未知 ----------
+    # ---------- BOSS 戰＋球型未知：先撞兩個隊友，找不到才找兩種球型都過門檻的線 ----------
+    got = try_combo("球型未知先找友情：")
+    if got:
+        return got
     ps = _plan(start, allies, targets, "", aspect, "balance", field, land, skills)
-    ok = [p for p in ps if p["boss"] >= BOSS_HITS_MIN and p["reach"] >= BOSS_REACH_MIN]
-    if ok:
-        p = ok[0]
-        return done("unknown_balance", p, f"貫通、反射各算一半都不差的線 {fmt(p)}"
-                    f"（門檻：BOSS ≥{BOSS_HITS_MIN:g} 次、機率 ≥{BOSS_REACH_MIN:.0%}）",
-                    _plan_path(start, p["deg"], targets, "", aspect, field, land, skills), others=ok[1:])
-    tried.append("兩種球型都不差的線找不到" + (f"（最好的 {fmt(ps[0])}）" if ps else ""))
-    got = try_combo("改")
-    return got if got else (None, head + "：" + "；".join(tried))
+    ok = [p for p in ps if p["boss"] >= BOSS_HITS_MIN and p["reach"] >= BOSS_REACH_MIN
+          and both_kinds(p, "boss", BOSS_HITS_MIN, BOSS_REACH_MIN)]
+    p, path, others = first_ok(ok)
+    if p:
+        return done("unknown_balance", p, f"貫通、反射都打得到 BOSS 的線 {fmt(p)}{unknown_note}"
+                    f"（門檻：BOSS ≥{BOSS_HITS_MIN:g} 次、機率 ≥{BOSS_REACH_MIN:.0%}，兩種球型各自都要過）", path, others=others)
+    tried.append("兩種球型都打得到 BOSS 的線找不到" + (f"（最好的 {fmt(ps[0])}）" if ps else ""))
+    return None, head + "：" + "；".join(tried)
 
 
 def decide_image(a: Any, stage: str, me: int, balls: Dict[int, Any], kind: str = "", skills: Sequence[str] = (),
                  field: Optional[Sequence[float]] = None) -> Tuple[Optional[Dict[str, Any]], str]:
     """離線用：一張 view.load 的陣列直接決策（測試、抽檢圖）。field 沒給就用 iPhone 8 量過的；aspect＝陣列寬/高。"""
     from ms.core.devices import PROFILES
-    targets, land = scene(a, stage)
+    targets, land = scene(a, stage)          # ONNX 一次
     return decide(targets, land, kind, skills, me, balls, field or PROFILES["iphone8"]["field"], a.shape[1] / a.shape[0])
 
 

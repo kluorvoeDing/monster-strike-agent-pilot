@@ -148,8 +148,9 @@ def find_universal(a: Any, stage: str = "", det: Any = None) -> Dict[str, Any]:
     - holes／blocks：沒認出固定盤面時，補上 ONNX 的 warp（>=ONNX_WARP_MIN）／block（>=ONNX_BLOCK_MIN）；離已有的洞／方塊
       或任何弱點板（亮或灰）ONNX_DEDUP 以內的不加。新加的每筆 {x, y, v＝信心, src="onnx"}。認出固定盤面時不加（見上）。
     - gravities：[{x, y, r, v}]，r＝框半寬、半高平均（u）；weakpoints：[{x, y, v}]；move_panels：[{x, y, hw, hh, v}]（hw、hh 半寬半高，u）。
-    det：同一張圖的 view.detect_board(a, ONNX_CONF) 結果（沒給就自己呼叫）。MS_USE_ONNX=0、ONNX 不能用或任何失敗：
-    回傳統結果加上空的新鍵，不丟例外。"""
+    det：同一張圖的 view.detect_board(a, conf) 結果（沒給就自己用 ONNX_CONF 呼叫）。conf 每一類都要 <= ONNX_CONF
+    （例如 smart.DET_CONF＝ONNX_CONF 加上 targets 要的 boss 門檻）：這裡每一類都會用自己的門檻事後篩選，結果和單獨呼叫一樣。
+    MS_USE_ONNX=0、ONNX 不能用或任何失敗：回傳統結果加上空的新鍵，不丟例外。"""
     land: Dict[str, Any] = complete(find(a), stage)
     out: Dict[str, Any] = dict(land, **{k: [] for k in NEW_KEYS})
     if not _onnx_on():

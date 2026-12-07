@@ -118,11 +118,13 @@ def _in_len(a: Any, b: Any, t: Any) -> Any:
 
 
 def _simulate(start, degs, per, boxes, kind, box, path_u, rng, noise, allies, blocks=(), holes=(), panels=(), gates=(),
-              gravities=(), weakpoints=()):
+              gravities=(), weakpoints=(), bosses=()):
     """每個方向各模擬 per 條。每個方向都用同一組誤差（角度、敵人位置、路程）：比較的是方向，不是誰剛好抽到好運氣
     （2026-11-30 審查：每個方向各抽各的時，只換亂數種子，15 張裡有 9 張的第一名差 30 度以上）。
     blocks：要彈開的方塊（矩形）；holes：碰到就停的洞 (x, y, r)；panels：弱點板 (x, y, 半寬)；gates：碰到就停的轉送牆（gates_of）。
     gravities：重力護罩 (x, y, r)，圈內路程以 GRAV_DRAG 倍扣；weakpoints：弱點 (x, y, r)，球心從外面進到 r 以內算一次。
+    bosses：boxes 裡哪幾個是 BOSS（和 boxes 一樣長的真假值；空的＝沒有）。只給反射球用：撞到 BOSS 框的那一瞬間，
+    球心離某個弱點 <= r + BALL_R 也算弱點側命中（球心進不到框裡）；同一段路「進到 r 以內」和「撞 BOSS」只算一次。
     回傳 (每條對每個敵人的碰撞次數, 每條碰到的隊友, 停下來的位置, 碰敵人前的路程, 敵人框的中心, 大小, 每條對每個敵人的加權碰撞,
     每條的弱點命中次數)。"""
     import numpy as np
@@ -157,6 +159,10 @@ def _simulate(start, degs, per, boxes, kind, box, path_u, rng, noise, allies, bl
     gv = np.array(gravities, float).reshape(-1, 3)
     wv = np.array(weakpoints, float).reshape(-1, 3)
     wph = np.zeros(n)
+    bm = np.zeros(ke, bool)
+    if len(bosses):
+        bm[:] = np.asarray(bosses, bool).reshape(-1)[:ke]
+    side_wp = kind == "bounce" and len(wv) > 0 and bool(bm.any())     # 反射球：撞 BOSS 時看弱點側
     first = np.full(n, np.inf)
     gone = np.zeros(n)
     inside = np.zeros((n, k), bool)          # 貫通：還在敵人裡面，不能重複算
@@ -220,8 +226,15 @@ def _simulate(start, degs, per, boxes, kind, box, path_u, rng, noise, allies, bl
             s = np.clip((dw * v[:, None, :]).sum(2), 0, t[:, None])
             r2 = wv[None, :, 2] ** 2
             enter = (((dw - s[:, :, None] * v[:, None, :]) ** 2).sum(2) < r2) & ((dw ** 2).sum(2) >= r2)
-            wph += (enter & live[:, None]).sum(1)
+            wseg = (enter & live[:, None]).sum(1)
+            if not side_wp:
+                wph += wseg
         p = p + v * t[:, None]
+        if side_wp:                           # 反射球：這一段結束時撞到 BOSS，撞的瞬間球心離弱點 <= r + BALL_R 算一次（不和進圈重複算）
+            hb = (which >= 0) & (which < ke)
+            hb[hb] = bm[which[hb]]
+            near_wp = ((((p[:, None, :] - wv[None, :, :2]) ** 2).sum(2)) <= (wv[None, :, 2] + BALL_R) ** 2).any(1)
+            wph += np.maximum(wseg, (hb & near_wp).astype(float))
         if len(gv):
             left = np.where(gstop, 0.0, left - (t + (GRAV_DRAG - 1) * _in_len(ga, gb, t)))
         else:
@@ -363,13 +376,19 @@ def plan(me: Tuple[float, float], allies: List[Tuple[float, float]], enemies: Li
          aspect: float, focus: str = "balance", samples: int = 50, seed: int = 7, top: int = 3,
          field: Sequence[float] = FIELD, path_u: Optional[float] = None, noise: Optional[Dict[str, float]] = None,
          land: Optional[Dict[str, Any]] = None, skills: Sequence[str] = (), gravities: Sequence[Any] = (),
-         weakpoints: Sequence[Any] = ()) -> List[Dict[str, Any]]:
+         weakpoints: Sequence[Any] = (), robust: bool = False) -> List[Dict[str, Any]]:
     """回傳最多 top 個差很多（至少差 12 度）的方向，分數高的在前：
     [{deg, score, hits（平均碰敵人幾次）, best（碰最多次的是第幾個敵人）, best_hits, allies（平均碰到幾個隊友）, boss（平均碰 BOSS 幾次）, reach（會碰到敵人的機率）}]。
     kind 不是 pierce／bounce（還不知道球型）：兩種各算一半，選兩種都不差的方向。沒有敵人時回空的（呼叫端改用別的瞄準）。
     gravities：重力護罩 {x, y, r} 或 (x, y, r)；weakpoints：弱點 {x, y[, r]} 或 (x, y[, r])，r 預設 WP_R（都是 u）。
     沒給（空的）就從 land 的 gravities／weakpoints 鍵讀（terrain.find_universal；land_extra）。有 "gravity" 能力時重力護罩一律無視。
-    有弱點時每個結果多一個 wp_hits（平均弱點命中次數）；FOCUS 有 "wp" 權重（weakpoint、pin）才會影響分數。"""
+    有弱點時每個結果多一個 wp_hits（平均弱點命中次數）；FOCUS 有 "wp" 權重（weakpoint、pin）才會影響分數。
+    反射球的 wp_hits 另外算「撞 BOSS 時球心離弱點 <= WP_R + BALL_R」（見 _simulate 的 bosses）；貫通球不變。
+    robust=True（預設關，舊呼叫的輸出完全不變）時每個結果多幾個欄位，都只做加法、不影響排序：
+    - p25_hits／p25_boss／p25_score：誤差模擬的 25 百分位（每一條的碰敵人總次數／碰 BOSS 次數／未扣穩定度的單條分數）。
+      樣本＝這個方向前 1 度、自己 2 份、後 1 度（和排序用的 1:2:1 加權一致），也就是「差 1 度、敵人位置差一點，四條裡最差那條附近」。
+    - best_boss／best_boss_hits：平均被碰最多次的 BOSS 是第幾個敵人、平均幾次（沒有 BOSS 是 -1、0）。
+    - by_kind（只有球型未知時）：{"pierce": {hits, boss, reach}, "bounce": {...}}，同一個方向兩種球型各自的平均（看兩半是否矛盾）。"""
     import numpy as np
     if not enemies:
         return []
@@ -395,7 +414,8 @@ def plan(me: Tuple[float, float], allies: List[Tuple[float, float]], enemies: Li
     def score(degs: Any, total: int, sd: int) -> Dict[str, Any]:
         per = max(2, total // len(kinds))
         rng = np.random.default_rng(sd)
-        parts = [_simulate(start, degs, per, boxes, k, box, path_u, rng, nz, al, blocks, holes, panels, gates, gv, wv) for k in kinds]
+        parts = [_simulate(start, degs, per, boxes, k, box, path_u, rng, nz, al, blocks, holes, panels, gates, gv, wv, isb)
+                 for k in kinds]
         pick = lambda j: np.concatenate([p[j].reshape(len(degs), per, *p[j].shape[1:]) for p in parts], axis=1)
         hits, ahit, first, wh = pick(0), pick(1), pick(3), pick(6)
         h = np.minimum(hits, 12)          # 同一隻敵人打很多下（卡點）也算分，但一隻最多算到 12 下
@@ -407,6 +427,13 @@ def plan(me: Tuple[float, float], allies: List[Tuple[float, float]], enemies: Li
             if ww:
                 s = s + np.minimum(wp, WP_CAP) * ww
             got["wp"] = wp.mean(1)
+        if robust:                        # 每一條的值（算 25 百分位）、兩種球型各自的平均
+            got.update(tot=hits.sum(2), bt=hits[..., isb].sum(2), ss=s)
+            if len(kinds) > 1:
+                for j, k in enumerate(kinds):
+                    q = slice(j * per, (j + 1) * per)
+                    got[k + "_hits"] = hits[:, q].mean(1)
+                    got[k + "_reach"] = np.isfinite(first[:, q]).mean(1)
         return dict(got, s=s.mean(1) - 0.25 * s.std(1), hits=hits.mean(1), allies=ahit.sum(2).mean(1))      # 不穩定的扣一點
 
     # 先粗略比 360 個方向，再把前幾名（彼此至少差 4 度）用另一組、多很多次的誤差重算；前後 1 度一起算，選稍微偏一點也好的
@@ -437,6 +464,16 @@ def plan(me: Tuple[float, float], allies: List[Tuple[float, float]], enemies: Li
                     "allies": round(float(m("allies")[i][1]), 1), "reach": round(float(m("reach")[i][1]), 2)})
         if wv:
             out[-1]["wp_hits"] = round(float(m("wp")[i][1]), 2)
+        if robust:
+            pool = lambda key: np.concatenate([m(key)[i][0], m(key)[i][1], m(key)[i][1], m(key)[i][2]])
+            q25 = lambda key: float(np.percentile(pool(key), 25))
+            bb = int(np.flatnonzero(isb)[hm[isb].argmax()]) if isb.any() else -1
+            out[-1].update(p25_hits=round(q25("tot"), 1), p25_boss=round(q25("bt"), 1), p25_score=round(q25("ss"), 2),
+                           best_boss=bb, best_boss_hits=round(float(hm[bb]), 1) if bb >= 0 else 0.0)
+            if len(kinds) > 1:
+                out[-1]["by_kind"] = {k: {"hits": round(float(m(k + "_hits")[i][1].sum()), 1),
+                                          "boss": round(float(m(k + "_hits")[i][1][isb].sum()), 1),
+                                          "reach": round(float(m(k + "_reach")[i][1]), 2)} for k in kinds}
         if len(out) >= top:
             break
     return out

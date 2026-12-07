@@ -100,16 +100,18 @@ def bar_fill(a: Any, x: int, y: int, n: int) -> float:
 BODY_DY, BODY_R = 74, 55
 
 
-def targets(png: str, rect: Tuple[float, float, float, float], stage: str) -> List[Dict[str, Any]]:
+def targets(png: Any, rect: Any, stage: str, det: Any = None) -> List[Dict[str, Any]]:
     """這張畫面的小怪＋BOSS（boss=True），給選路線用。
     小怪一律用血條（bar_frames）；BOSS 有手做樣板的關卡（assets/boss/<關卡>.npz）只用樣板，行為和以前一樣。
-    **沒有樣板的關卡**（包括 stage=""）才用 ONNX 偵測（onnx_bosses；MS_USE_ONNX=0 關掉），回來的 BOSS 帶 src="onnx"、conf。"""
-    a = load(png, rect)
+    **沒有樣板的關卡**（包括 stage=""）才用 ONNX 偵測（onnx_bosses；MS_USE_ONNX=0 關掉），回來的 BOSS 帶 src="onnx"、conf。
+    png：檔名（照 rect 裁切、縮到寬 750），或已經是 load() 的陣列（這時 rect 不用）。
+    det：同一張圖已經跑過的 detect_board 結果（給了就不再推論；boss 門檻要 <= ONNX_BOSS_FLOOR，見 ONNX_TARGETS_CONF）。"""
+    a = png if hasattr(png, "shape") else load(png, rect)
     es = enemies_in(a)
     if has_boss_templates(stage):
         b = find_boss(a, stage)
         return es + ([dict(b, boss=True)] if b else [])
-    return es + onnx_bosses(a, es)
+    return es + onnx_bosses(a, es, det)
 
 
 def detect_board(a: Any, conf: Any = None) -> Any:
@@ -147,6 +149,10 @@ ONNX_BAR_DX, ONNX_BAR_DY = 0.30, 0.03     # 血條離框中心的水平距離（
 # 兩組中位數都約 0.585；誤差很大（約 29 u，比 planner.NOISE 的位置誤差 14 u 大一倍），所以取稍小的 0.55
 # （寧可少算碰到，也不要規劃出擦不到的路線）。kemono 的 r 是目測，沒拿來校準。
 ONNX_BOSS_K = 0.55
+# targets／onnx_bosses 需要的 detect_board 門檻（其他類別用模型預設）。和別的用途共用同一次推論時，要用「各類取較寬」合併後的門檻
+# 跑一次（smart.scene），onnx_bosses 會自己用 ONNX_BOSS_FLOOR 事後篩選：同一類別的框，門檻放寬只會多出更低分的框，
+# 原本門檻以上的框（含 NMS 結果）完全一樣（detector._run 的 NMS 是每類別各自、高分先留）。
+ONNX_TARGETS_CONF = {"boss": ONNX_BOSS_FLOOR}
 
 
 def top_bar(a: Any) -> bool:
@@ -163,13 +169,15 @@ def top_bar(a: Any) -> bool:
     return bool(p.mean(axis=1).max() >= 0.30)
 
 
-def onnx_bosses(a: Any, es: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def onnx_bosses(a: Any, es: List[Dict[str, Any]], det: Any = None) -> List[Dict[str, Any]]:
     """沒有樣板的關卡：ONNX 找到的 BOSS → 和 find_boss 相容的 dict（boss=True、x、y、r），多帶 src="onnx"、conf、
     box=[x0, y0, x1, y1]。沒有 hit／base（沒量過，planner.box_of 會套 scale 穩健倍數）、沒有 bar_x（hitbox_points、
     enemy_contacts 靠這個略過 BOSS）。es：同一張圖的 enemies_in（去掉已經用血條找到的大隻小怪）。
+    det：同一張圖的 detect_board 結果（沒給就自己用 ONNX_TARGETS_CONF 跑一次）；信心低於 ONNX_BOSS_FLOOR 的框一律不看。
     MS_USE_ONNX=0 或模型不能用就回 []。"""
-    det = detect_board(a, {"boss": ONNX_BOSS_FLOOR})
-    if not det.ok:
+    if det is None:
+        det = detect_board(a, dict(ONNX_TARGETS_CONF))
+    if not getattr(det, "ok", False):
         return []
     h, w = a.shape[:2]
     bar = None
@@ -177,6 +185,8 @@ def onnx_bosses(a: Any, es: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     for b in det.by_class.get("boss", []):
         if len(out) >= ONNX_BOSS_MAX:
             break
+        if b["conf"] < ONNX_BOSS_FLOOR:          # 外面給的 det 可能用更寬的門檻跑
+            continue
         if b["conf"] < ONNX_BOSS_MIN:
             if bar is None:
                 bar = top_bar(a)
