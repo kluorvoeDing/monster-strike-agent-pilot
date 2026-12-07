@@ -371,6 +371,33 @@ if best:
     pl = SM.path_len(best["path"], a01.aspect)
     check(f"　path 不退化（degenerate 為空字串、總長 {pl:.0f}u ≥ PATH_MIN_U {SM.PATH_MIN_U:g}u）", SM.degenerate(best["path"], a01.aspect) == "" and pl >= SM.PATH_MIN_U, (SM.degenerate(best["path"], a01.aspect), pl))
     check("　by_kind 兩種球型各自都過 BOSS 門檻", all(v["boss"] >= SM.BOSS_HITS_MIN and v["reach"] >= SM.BOSS_REACH_MIN for v in best["by_kind"].values()), best.get("by_kind"))
+# --- 標稱線一致性（2026-12-07）：選中的方向零誤差沿畫出的線重跑，必須碰到 why 主張的目標；球型未知時貫通、反射兩條都要
+MODE_CLAIM = {"unknown_balance": "boss", "pierce_boss": "boss", "bounce_pin": "pin", "pierce_weakpoint": "wp", "clear_balance": "enemy"}
+
+
+def nom_hits(best):
+    """{球型: 主張目標被標稱線碰幾下}，直接讀 best["nominal"]["by_kind"]（hits／boss／wp／per），不呼叫 SM.nominal。"""
+    nm, out = best["nominal"], {}
+    for k, v in nm["by_kind"].items():
+        c = nm["claim"]
+        out[k] = (v["per"][best["best_boss"]] if c == "pin" else v["boss"] if c == "boss" else v["wp"] if c == "wp" else v["hits"])
+    return out
+
+
+for me in (2, 4):
+    kd_, sk_ = TC.ball_kind(stg, me, A01)
+    b_, w_ = keep(a01.decide(me, kd_, sk_))
+    if me == 4:
+        check("a01_235648_1st_top 第 4 顆（A01 帳號）：球型未知（標稱線檢查前提）", kd_ == "", kd_)
+    if b_ is None:
+        check(f"a01_235648_1st_top 第 {me} 顆（A01）：無解時有原因（標稱線檢查略過）", bool(w_), w_)
+        continue
+    bk = b_.get("nominal", {}).get("by_kind", {})
+    check(f"a01_235648_1st_top 第 {me} 顆（A01）：有 nominal，貫通、反射兩種的 BOSS 標稱命中都 ≥ 1（{b_['mode']} {b_['deg']:.0f}°）",
+          set(bk) == {"pierce", "bounce"} and all(v["boss"] >= 1 for v in bk.values()), b_.get("nominal"))
+    if me == 2:
+        check("　第 2 顆不是舊的 54° 也不是 127°", round(b_["deg"]) not in (54, 127), b_["deg"])
+
 check("degenerate／path_len：兩點很近的線（<PATH_MIN_U）是退化、長線不是（合成）",
       SM.degenerate([(0.5, 0.6), (0.5, 0.55)], ASPS) != "" and SM.degenerate([(0.5, 0.6), (0.5, 0.3)], ASPS) == ""
       and abs(SM.path_len([(0.5, 0.6), (0.5, 0.3)], ASPS) - 0.3 * 750 / ASPS) < 1e-6, SM.path_len([(0.5, 0.6), (0.5, 0.3)], ASPS))
@@ -405,6 +432,75 @@ import web_console as W  # noqa: E402
 check('validate_stage_aim({"aim":"smart"}) 接受', W.validate_stage_aim({"aim": "smart"}) == ({"aim": "smart"}, ""), W.validate_stage_aim({"aim": "smart"}))
 check("　tactics.AIMS 每一個都被指揮艙接受（兩份清單一致）", all(W.validate_stage_aim({"aim": a})[0] == {"aim": a} for a in TC.AIMS))
 check("　不認得的 aim 被拒", W.validate_stage_aim({"aim": "rotate"})[0] is None and W.validate_stage_aim({"aim": "smarter"})[0] is None)
+
+# ---------------------------------------------------------------- 標稱線一致性：通則＋獨立幾何
+smart_res = [r[0] for r in results if isinstance(r, tuple) and r and isinstance(r[0], dict) and r[0].get("mode")]
+nm_res = [b for b in smart_res if b["mode"] != "combo"]
+check(f"通則：{len(nm_res)} 個非 combo 結果都帶 nominal，claim 對得上 mode，依 mode 的主張目標標稱命中（球型未知時貫通、反射各自）都 ≥ 1",
+      len(nm_res) >= 20 and all("nominal" in b and b["nominal"]["claim"] == MODE_CLAIM[b["mode"]]
+                                and nom_hits(b) and all(c >= 1 for c in nom_hits(b).values()) for b in nm_res),
+      [(b["mode"], b["deg"], b.get("nominal")) for b in nm_res if not ("nominal" in b and nom_hits(b) and all(c >= 1 for c in nom_hits(b).values()))][:2])
+check(f"通則：球型未知的 unknown_balance／clear_balance 結果 nominal 同時有貫通、反射；球型已知的只有那一種",
+      all((set(b["nominal"]["by_kind"]) == {"pierce", "bounce"}) == (b["kind"] == "unknown") for b in nm_res),
+      [(b["mode"], b["kind"], list(b["nominal"]["by_kind"])) for b in nm_res][:3])
+check(f"通則：{len([b for b in smart_res if b['mode'] == 'combo'])} 個 combo 結果不帶 nominal", all("nominal" not in b for b in smart_res if b["mode"] == "combo"))
+check("通則：mode 只會是 MODES 之一，nominal 的 per／數字都是有限整數、可 json.dumps(allow_nan=False)",
+      all(b["mode"] in SM.MODES for b in smart_res) and all(jsonable(b["nominal"]) and all(isinstance(v[k], int) for v in b["nominal"]["by_kind"].values() for k in ("hits", "boss", "wp"))
+                                                         and all(isinstance(x, int) for v in b["nominal"]["by_kind"].values() for x in v["per"]) for b in nm_res))
+
+
+def rect_dist(p, box):
+    """點 p 到矩形 box（中心 x、中心 y、半寬、半高）的距離（在裡面＝0）。"""
+    return math.hypot(max(abs(p[0] - box[0]) - box[2], 0.0), max(abs(p[1] - box[1]) - box[3], 0.0))
+
+
+def seg_rect_dist(a, b, box):
+    """線段 ab 到矩形的最短距離（穿過或碰到＝0）。兩個凸形分離時，最近點必在線段端點或矩形角上。"""
+    cx, cy, hw, hh = box
+    lo_x, hi_x, lo_y, hi_y = cx - hw, cx + hw, cy - hh, cy + hh
+    t0, t1 = 0.0, 1.0                       # Liang-Barsky：線段是否和矩形相交
+    for d, q0, q1 in ((b[0] - a[0], lo_x - a[0], hi_x - a[0]), (b[1] - a[1], lo_y - a[1], hi_y - a[1])):
+        if abs(d) < 1e-12:
+            if q0 > 0 or q1 < 0:
+                t0, t1 = 1.0, 0.0
+            continue
+        ta, tb = sorted((q0 / d, q1 / d))
+        t0, t1 = max(t0, ta), min(t1, tb)
+    if t0 <= t1:
+        return 0.0
+    return min([rect_dist(a, box), rect_dist(b, box)] + [seg_dist(c, a, b) for c in ((lo_x, lo_y), (lo_x, hi_y), (hi_x, lo_y), (hi_x, hi_y))])
+
+
+def path_box_dist(best, box, aspect):
+    """best['path']（遊戲座標 0～1）折線到矩形（u）的最短距離。"""
+    pts = [RP.to_u(x, y, aspect) for x, y in best["path"]]
+    return min(seg_rect_dist(pts[i], pts[i + 1], box) for i in range(len(pts) - 1)) if len(pts) >= 2 else math.inf
+
+
+# 不用 SM.nominal、不用 planner 模擬：只拿回傳的 path 折線（遊戲座標→u）和 targets 的碰撞框（planner.box_of：BOSS 的 x／y／r 換算，
+# 和既有弱點測試同一套換算）做純幾何。反射（和球型未知畫的反射線）：折線離 BOSS 框 ≤ BALL_R（球心停在框外 BALL_R；path 轉折點四捨五入，容許 1u）；
+# 貫通：折線穿過 BOSS 框。
+GEO = [("a01_235648_1st_top 第 2 顆（A01，球型未知→畫反射線）", a01, 2, "", ("unknown_balance",), "bounce", None),
+       ("lib_boss_val_175404_001 第 3 顆（貫通 pierce_boss）", vc, 3, "pierce", ("pierce_boss",), "pierce", None),
+       ("lib_boss_val_004909_003 第 2 顆（反射 bounce_pin）", vb, 2, "bounce", ("bounce_pin",), "bounce", "pin")]
+for name, bd, me, kd_, modes_, how, which in GEO:
+    g, gw = bd.decide(me, kd_, ())
+    if g is None or g["mode"] not in modes_:
+        check(f"獨立幾何：{name}：mode 為 {modes_}", False, (g and g["mode"], gw))
+        continue
+    boxes = [RP.box_of(t, bd.aspect) for t in g["targets"]]
+    bidx = [i for i, t in enumerate(g["targets"]) if t.get("boss")]
+    if which == "pin":
+        bidx = [g["best_boss"]]
+    d = min(path_box_dist(g, boxes[i], bd.aspect) for i in bidx)
+    if how == "pierce":
+        check(f"獨立幾何：{name}：path 折線穿過 BOSS 框（最短距離 {d:.1f}u ＝ 0）", d == 0.0, d)
+    else:
+        check(f"獨立幾何：{name}：path 折線到 BOSS 框 {d:.1f}u ≤ BALL_R {RP.BALL_R:g}u（容許 1u）", d <= RP.BALL_R + 1.0, d)
+check("獨立幾何的函式自測（合成）：穿過矩形＝0、離 30u＝30、斜擦角＝到角的距離",
+      seg_rect_dist((0, 0), (200, 0), (100, 0, 20, 20)) == 0.0 and abs(seg_rect_dist((0, 50), (200, 50), (100, 0, 20, 20)) - 30.0) < 1e-9
+      and abs(seg_rect_dist((0, 0), (0, 100), (50, 150, 30, 30)) - math.hypot(20, 20)) < 1e-9,
+      (seg_rect_dist((0, 0), (200, 0), (100, 0, 20, 20)), seg_rect_dist((0, 50), (200, 50), (100, 0, 20, 20)), seg_rect_dist((0, 0), (0, 100), (50, 150, 30, 30))))
 
 # ---------------------------------------------------------------- 全部結果都能轉成嚴格 JSON
 check(f"{len(results)} 個決策結果都能 json.dumps(allow_nan=False)", all(jsonable(r) for r in results),
