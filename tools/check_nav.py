@@ -93,7 +93,7 @@ TEST_TIMEOUT = 300   # test_battle_rules 約 170 秒（2026-12-05）
 # Phase 3B：實體檔已搬進 ms/，根目錄同名檔只剩別名 shim；舊檔名保留（保護範圍只增不減），實體檔一律列入。
 REDLINE = {"bond_devices.py", "account_runner.py", "bond_screens.py", "farm_373.py", "orb_ledger.py",
            "ms/core/safety.py", "ms/battle/loop.py", "ms/core/devices.py", "ms/core/runner.py", "ms/screens/common.py",
-           "ms/core/orbs.py"}
+           "ms/core/orbs.py", "ms/battle/collect.py"}
 
 # 戰鬥核心 = test_battle_rules.py 直接 import 的模組；--fast 沒改到這些就不跑 test_battle_rules。
 BATTLE_CORE = {"ball_tracker.py", "battle_eyes.py", "battle_review.py", "battle_view.py", "bond_devices.py",
@@ -148,7 +148,7 @@ TEST_MAP = {
     'hero_check.py': ['test_hero_check_nav.py'],
     'library_screens.py': ['test_library_unified_nav.py'],
     'ms/battle/loop.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_bond_nav.py', 'test_coop_nav.py',
-                          'test_event_nav.py', 'test_route.py', 'test_training_nav.py'],
+                          'test_event_nav.py', 'test_route.py', 'test_training_nav.py', 'test_trap_collect.py'],
     'ms/core/safety.py': ['test_373_nav.py', 'test_battle_view.py', 'test_bond_nav.py', 'test_coop_nav.py',
                           'test_fujin_nav.py', 'test_ios_home_nav.py', 'test_library_nav.py', 'test_reizetsu_nav.py',
                           'test_rewards_nav.py', 'test_training_nav.py', 'test_zen_nav.py'],
@@ -182,21 +182,26 @@ TEST_MAP = {
     # Phase 3B：實體檔搬進 ms/ 後的路徑（測試仍是 import 根目錄舊名 shim，所以清單照舊名；舊 key 保留給 shim 被改時用）
     'ms/battle/eyes.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_bond_nav.py', 'test_event_nav.py', 'test_route.py',
                           'test_device_y.py'],
-    'ms/battle/planner.py': ['test_battle_rules.py', 'test_route.py', 'test_smart_tactics.py', 'test_smart_live_1207.py', 'test_board_v2.py'],
+    'ms/battle/planner.py': ['test_battle_rules.py', 'test_route.py', 'test_smart_tactics.py', 'test_smart_live_1207.py', 'test_board_v2.py',
+                             'test_trap_collect.py'],
     'ms/battle/review.py': ['test_battle_rules.py'],
     'ms/battle/shot_log.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_bond_nav.py', 'test_event_nav.py', 'test_route.py'],
-    'ms/battle/tactics.py': ['test_battle_rules.py', 'test_event_nav.py', 'test_training_nav.py', 'test_smart_tactics.py'],
+    'ms/battle/tactics.py': ['test_battle_rules.py', 'test_event_nav.py', 'test_training_nav.py', 'test_smart_tactics.py',
+                             'test_trap_collect.py'],
     'ms/battle/terrain.py': ['test_route.py', 'test_smart_tactics.py', 'test_smart_live_1207.py', 'test_board_v2.py'],
     # 2026-12-07 智慧戰術（aim="smart"）：smart.py（測試本身改了走「測試本身」分支）
-    'ms/battle/smart.py': ['test_smart_tactics.py', 'test_smart_live_1207.py', 'test_countdown.py', 'test_board_v2.py'],
+    'ms/battle/smart.py': ['test_smart_tactics.py', 'test_smart_live_1207.py', 'test_countdown.py', 'test_board_v2.py',
+                           'test_trap_collect.py'],
+    # 2026-12-08 陷阱收集（collect.py，會決定拉弓方向；紅線檔）
+    'ms/battle/collect.py': ['test_trap_collect.py'],
     # 2026-12-08 血量／愛心判斷（hp.py）；Milestone 5
-    'ms/battle/hp.py': ['test_board_v2.py'],
+    'ms/battle/hp.py': ['test_board_v2.py', 'test_trap_collect.py'],
     # 2026-12-08 敵人攻擊倒數（countdown.py；測試本身改了走「測試本身」分支）
     'ms/battle/countdown.py': ['test_countdown.py'],
     'ms/battle/tracker.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_route.py'],
     'ms/battle/turn.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_training_nav.py'],
     'ms/battle/view.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_bond_nav.py', 'test_route.py',
-                          'test_vision_detector.py', 'test_smart_live_1207.py', 'test_device_y.py'],
+                          'test_vision_detector.py', 'test_smart_live_1207.py', 'test_device_y.py', 'test_trap_collect.py'],
     # 2026-12-07 ONNX 盤面偵測：只有 view.targets 在沒有 BOSS 樣板的關卡用到；模型檔、說明檔改了也要重跑
     'ms/battle/detector.py': ['test_vision_detector.py', 'test_smart_live_1207.py', 'test_board_v2.py'],
     'assets/vision/board_v1.onnx': ['test_vision_detector.py', 'test_smart_live_1207.py'],

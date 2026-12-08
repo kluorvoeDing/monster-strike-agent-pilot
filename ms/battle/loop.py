@@ -465,12 +465,23 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
                 how = f"半自動：{semi_dec.get('label') or '自訂角度'}"
                 pick = {"kind": "semi", "target": None, "fallback": "", "route": None}
             else:
+                stall = None
+                if os.environ.get("MS_TRAP_COLLECT") and aim == "smart" and screens is not T:
+                    # 收圖模式（預設關；只為 12/8 收陷阱截圖，使用者授權的例外，見 ms/battle/collect.py）：沒設環境變數時不 import、不呼叫。
+                    # 只限書庫關：畫面模組是 ms.screens.library（farm_event 書庫傳 L、活動傳 E）而且關卡 source＝library_sweep
+                    try:
+                        from ms.screens import library as LIB
+                        if screens is LIB and target.get("source") == "library_sweep":
+                            from ms.battle import collect as CL
+                            stall = CL.stall(dev, mem, mem_acc, slot, balls, battle, eyes.turn_id, log_)
+                    except Exception as e:
+                        log_(f"[{dev.name}] 收圖模式載入失敗，照智慧戰術：{type(e).__name__}: {e}")
                 pick, why = TC.choose(slot, balls, aim, dev.aspect(), foes, int(mem_acc.get("aim_slot") or 3),
                                       mem_acc.get("lucifer_slots") or (), lambda: TC.plan_route(dev, target, slot, balls),
                                       lambda: TC.plan_combo(dev, target, slot, balls, mem_acc.get("key") or "",
                                                                          mem.get("helper_kind") or ""),
                                       smart=lambda: SM.plan_smart(dev, target, slot, balls, mem_acc.get("key") or "",
-                                                                  mem.get("helper_kind") or ""))
+                                                                  mem.get("helper_kind") or "")) if not stall else (stall, "")
                 if not pick:
                     stuck_s += waited
                     if why != mem.get("no_basis_why"):
@@ -493,7 +504,7 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
             src = balls[slot][3] if slot in balls else ""
             ss_done = False
             # 半自動：只有使用者這一發勾了 SS 才放（不看關卡的自動 SS 設定）；全自動：關卡開了 ss 而且是 BOSS 戰（ss_boss）
-            want_ss = bool(semi_dec.get("ss")) if semi_dec else bool(mem_acc.get("ss")) and ss_boss(items, pick)
+            want_ss = bool(semi_dec.get("ss")) if semi_dec else bool(mem_acc.get("ss")) and ss_boss(items, pick) and pick["kind"] != "collect"
             ss = dev.ss() if want_ss else None
             if ss and any(
                     S.norm(i["text"]).upper() == "OK" and ss["ok_y"][0] <= i["y"] <= ss["ok_y"][1]
