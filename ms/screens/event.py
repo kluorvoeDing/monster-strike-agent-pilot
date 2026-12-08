@@ -89,10 +89,13 @@ def load_stage(sid: str) -> Optional[Dict[str, Any]]:
     out["items"] = {"chest": it.get("chest") is not False, "hp10": it.get("hp10") is True}   # 寶箱+2 預設開（和舊腳本一樣）、HP−10% 預設關
     out["stamina_cans"] = _config().get("allow_stamina_cans") is not False                    # 指揮艙的「體力罐」開關（全部關卡共用）
     if source == "library_sweep":
-        # 書庫的陷阱設定沿用指揮艙「追憶書庫」卡片寫進 config.json 的三個鍵（每一場重讀，改了下一場生效）
+        # 書庫的陷阱設定沿用指揮艙「追憶書庫」卡片寫進 config.json 的三個鍵（每一場重讀，改了下一場生效）；
+        # 關卡檔 nav 有寫 filter_traps／allow_traps／check_traps 的鍵就用關卡檔的（逐鍵看「有沒有寫」，check_traps: false 也算），
+        # 沒寫的鍵照舊讀 config.json。型別不在這裡改，library.validate 會擋不合格的。
         cfg = _config()
-        out.update(filter_traps=cfg.get("library_filter_traps", ["無陷阱"]), allow_traps=cfg.get("library_allow_traps", []),
-                   check_traps=cfg.get("library_check_traps") is not False,
+        out.update(filter_traps=nav["filter_traps"] if "filter_traps" in nav else cfg.get("library_filter_traps", ["無陷阱"]),
+                   allow_traps=nav["allow_traps"] if "allow_traps" in nav else cfg.get("library_allow_traps", []),
+                   check_traps=(nav["check_traps"] if "check_traps" in nav else cfg.get("library_check_traps")) is not False,
                    # nav.reward = "any"：初次過關獎勵篩「全部」、可以重打已過關的關卡（2026-12-06 使用者同意，收反射資料用）；
                    # 一輪裡每關只打一次（打過的記進跳過清單，下一場點下一個）。沒寫＝只打獎勵未領取的
                    reward_any=nav.get("reward") == "any")

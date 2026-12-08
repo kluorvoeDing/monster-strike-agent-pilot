@@ -1,0 +1,32 @@
+{
+  "id": "lib_dw",
+  "quest_name": "追憶書庫 傷害壁 · 極（素材收集）",
+  "engine": "unified",
+  "scenario": "sweep",
+  "difficulty": "極",
+  "nav": {
+    "source": "library_sweep",
+    "filter_traps": [
+      "傷害壁"
+    ],
+    "allow_traps": [
+      "重力護罩",
+      "傷害壁",
+      "傳送",
+      "地雷",
+      "板塊",
+      "魔法陣",
+      "風扇",
+      "減速壁",
+      "移轉壁"
+    ],
+    "check_traps": false
+  },
+  "aim": "smart",
+  "aim_slot": 3,
+  "lucifer_slots": [],
+  "shot_ms": 440,
+  "ss": false,
+  "team": "",
+  "notes": "2026-12-08 使用者授權：替 board_v2 收 damage_wall（傷害壁）真實截圖；沿用目前隊伍（不換隊）、只打獎勵未領取（不寫 nav.reward）、1～2 場。陷阱篩選寫在 nav（蓋過指揮艙書庫卡片的 config.json 設定）；check_traps=false 不讀陷阱詳情（iPhone 7／8 沒量過詳情的「?」）。球型不知道，沒寫 ball_types。"
+}

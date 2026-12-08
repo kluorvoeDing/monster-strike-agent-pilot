@@ -197,6 +197,47 @@ lsyn = TR.find_universal(a8, "", det=syn)
 check("find_universal：合成 det 的傷害壁進 damage_walls；盾信心 0.44 < 0.45 不算；愛心進 hearts",
       [s["side"] for s in lsyn["damage_walls"]] == ["top"] and lsyn["shields"] == [] and len(lsyn["hearts"]) == 1, lsyn)
 
+# 重力護罩半徑上限 GRAVITY_MAX_R（2026-12-08）：真實重力圈全保留、BOSS 招式特效的超大框丟掉。全部真實截圖。
+GRAV_REAL = [("iphone8", "countdown/iphone8/20261204-084404_008_before.jpg", 250),     # 訓練冒險 BOSS 大圈 r≈258.6（v1 272.2）
+             ("iphone8", "countdown/iphone7/20261204-090204_018_before.jpg", 240),     # 同關 iPhone 7 r≈250.2
+             ("iphone8", "countdown/iphone7/20261204-090204_019_before.jpg", 230),     # v2 r≈241.7＋114.4；v1 r≈280.7（v1 真實最大）
+             ("iphone8", "board/kemono_boss3_shift.jpg", 245),                          # kemono 大圈 r≈254.8＋三個小圈
+             ("ipad", "training/demo/ipad/121721.png", 140)]                            # iPad r≈151.7
+
+
+def grav_raw(a, det):
+    h = a.shape[0]
+    return [round((float(b["w"]) * 750 + float(b["h"]) * h) / 4, 1) for b in det.by_class.get("gravity") or []
+            if float(b["conf"]) >= TR.ONNX_GRAVITY_MIN]
+
+
+check("GRAVITY_MAX_R 在真實最大（v1 280.7）與 162 誤判框（336.9）之間", 280.7 < TR.GRAVITY_MAX_R < 336.9, TR.GRAVITY_MAX_R)
+for dev, rel, big in GRAV_REAL:
+    a = arr(dev, os.path.join(FX, rel))
+    for tag, dt in (("v2", DT.BoardDetector() if HAS_V2 else None), ("v1", DT.BoardDetector(DT.MODEL_V1, DT.INFO_V1))):
+        if dt is None:
+            continue
+        det = dt.detect(a, SM.det_conf())
+        raw = grav_raw(a, det)
+        kept = [g["r"] for g in TR.find_universal(a, "", det=det)["gravities"]]
+        if not raw:
+            # v2 是主力模型：這幾張一定要認到圈，不然底下的「全保留」等於沒測（模型換了要重看）；v1 只是退回用，沒認到就跳過
+            check(f"真實重力圈 {rel}（{tag}）：原始輸出有過門檻的 gravity 框（前提）", tag != "v2", raw)
+            continue
+        floor = big if tag == "v2" else 0          # 大圈的大小下限是照 v2 量的；v1 框大小不同（iPad 121721 v1 只有 129.3），只驗全保留
+        check(f"真實重力圈 {rel}（{tag}）：原始框全部保留" + (f"、最大圈 >= {big}u" if floor else "") + f"（原始 {sorted(raw)}）",
+              sorted(kept) == sorted(raw) and max(kept) >= floor, (raw, kept))
+if HAS_V2:
+    a162 = sync("iphone8", "162")
+    det162 = DT.BoardDetector().detect(a162, SM.det_conf())
+    raw162 = grav_raw(a162, det162)
+    check("162（iPhone 8，BOSS 招式特效）：v2 原始輸出真的有過門檻、半徑超過上限的 gravity 框（前提，模型換了要重看）",
+          any(r > TR.GRAVITY_MAX_R for r in raw162), raw162)
+    check("162（iPhone 8）：find_universal 把超大框丟掉，gravities 是空的",
+          TR.find_universal(a162, "", det=det162)["gravities"] == [], TR.find_universal(a162, "", det=det162)["gravities"])
+    for d in ("ipad", "main16pm"):
+        check(f"162（{d}，同一場）：沒有重力圈", TR.find_universal(sync(d, "162"), "")["gravities"] == [])
+
 # ================================================================ 3. planner：盾、傷害壁、愛心
 ASP = 750 / 1334
 START = (375 / 750, 900 / 1334)

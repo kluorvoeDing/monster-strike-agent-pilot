@@ -126,6 +126,14 @@ def complete(land: Dict[str, List[Dict[str, float]]], stage: str) -> Dict[str, A
 ONNX_WARP_MIN = 0.50
 ONNX_BLOCK_MIN = 0.50
 ONNX_GRAVITY_MIN = 0.55
+# 重力護罩半徑上限（u，r＝框半寬、半高平均，和 find_universal 的 gravities 同一個算法）：超過就丟掉，不當重力圈。
+# 依據（2026-12-08，只讀硬碟截圖：tools/fixtures、.debug_captures/shots、ml_work/dataset_v2，信心 >=ONNX_GRAVITY_MIN）：
+# 真實重力圈 v2 236 框（同圖不同檔有重複；大圈只來自訓練冒險 BOSS 與 kemono 等約 14 場）最小 67.3、中位數 230.0、最大 267.6；
+# 退回用的 v1 最大 280.7（countdown/iphone7/20261204-090204_019_before）。誤判：bond/20261104-224806/iphone8/162.png
+# （BOSS 招式特效的白色大圓，前後張都沒有）v2 信心 0.849、r 336.9；主手機 127／191／193 等同類特效 r≈333（信心 <0.55）。
+# 取 310：比 v1 真實最大多 29u、比 v2 真實最大多 42u，比 162 的誤判框小 27u。已知漏網：.debug_captures/shots/iphone7/
+# 20261204-083320_020_end.jpg 的特效圓 r 283.1（信心 0.749，前後張沒有圈），和真實圈分不開，不擋。
+GRAVITY_MAX_R = 310.0
 # 弱點 0.45→0.30（2026-12-07 實機複盤）：val 93 張（Gemini 標註、IoU≥0.5）0.45 時 P 1.000／R 0.819（59/72）、0.30 時 P 0.955／R 0.875
 # （63/72；多出的 3 個誤報都在 BOSS 身上：爪子 2 個、真弱點旁 30u 的重複框 1 個）。P≥0.95 的最低門檻落在 0.26～0.30 之間
 # （0.25 時多一個誤報、P 0.940），這一段和 0.30 的結果完全一樣，取使用者建議的 0.30。實機 10 張 BOSS／中頭目畫面：0.45 認到 5 張
@@ -245,7 +253,7 @@ def find_universal(a: Any, stage: str = "", det: Any = None, balls: Any = None, 
       或任何弱點板（亮或灰）ONNX_DEDUP 以內的不加。新加的每筆 {x, y, v＝信心, src="onnx"}。認出固定盤面時不加（見上）。
       balls（這一回合我方的球，遊戲座標 0～1，{第幾顆: (x, y, …)} 或串列）：離任一球心 < WARP_BALL_D 而且信心 < WARP_BALL_CONF 的
       ONNX warp 是球身上的特效，不加。沒給 balls（None）行為和以前一樣。
-    - gravities：[{x, y, r, v}]，r＝框半寬、半高平均（u）；weakpoints：[{x, y, v}]（信心 >= ONNX_WEAKPOINT_MIN，而且中心落在某個
+    - gravities：[{x, y, r, v}]，r＝框半寬、半高平均（u），r > GRAVITY_MAX_R 的丟掉（招式特效）；weakpoints：[{x, y, v}]（信心 >= ONNX_WEAKPOINT_MIN，而且中心落在某個
       boss／enemy 框（信心 >= WP_HOST_MIN）外擴 WP_HOST_PAD 以內；門檻依模型 ONNX_WEAKPOINT_MIN_BY_MODEL）；
       move_panels：[{x, y, hw, hh, v}]（hw、hh 半寬半高，u）。
     - board_v2 新類別：shields：[{x, y, hw, hh, v}]（>= ONNX_SHIELD_MIN；反射球的障礙物）；hearts：[{x, y, r, v}]（>= ONNX_HEART_MIN）；
@@ -283,9 +291,10 @@ def find_universal(a: Any, stage: str = "", det: Any = None, balls: Any = None, 
                     have.append(p)
                     new.append({"x": round(p[0], 1), "y": round(p[1], 1), "v": round(float(b["conf"]), 3), "src": "onnx"})
                 add[key] = list(land.get(key, ())) + new
-        grav = [{"x": round(xy(b)[0], 1), "y": round(xy(b)[1], 1),
-                 "r": round((float(b["w"]) * w + float(b["h"]) * h) / 4, 1), "v": round(float(b["conf"]), 3)}
-                for b in got("gravity", ONNX_GRAVITY_MIN)]
+        grav = [g for g in ({"x": round(xy(b)[0], 1), "y": round(xy(b)[1], 1),
+                             "r": round((float(b["w"]) * w + float(b["h"]) * h) / 4, 1), "v": round(float(b["conf"]), 3)}
+                            for b in got("gravity", ONNX_GRAVITY_MIN))
+                if g["r"] <= GRAVITY_MAX_R]          # 罩住大半個戰場的是招式特效，不是重力護罩（見 GRAVITY_MAX_R）
         hosts = [(float(o["x0"]) * w - WP_HOST_PAD, float(o["y0"]) * h - WP_HOST_PAD,
                   float(o["x1"]) * w + WP_HOST_PAD, float(o["y1"]) * h + WP_HOST_PAD)
                  for o in got("boss", WP_HOST_MIN) + got("enemy", WP_HOST_MIN)]

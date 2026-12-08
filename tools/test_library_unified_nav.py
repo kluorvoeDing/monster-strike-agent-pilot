@@ -75,6 +75,53 @@ for n, want in (("02_library_list", "lib_list"), ("03_filter_panel", "lib_filter
     check(f"分類 {n} -> {want}", L.classify(fx(n)) == want, L.classify(fx(n)))
 check("書庫設定檔讀得到", (E.load_stage("lib_sweep") or {}).get("source") == "library_sweep"
       and isinstance(E.load_stage("lib_sweep").get("filter_traps"), list))
+
+
+# ---------- 關卡檔 nav 覆寫陷阱篩選（2026-12-08）：逐鍵看 nav 有沒有寫，沒寫的照舊讀 config.json ----------
+def _load_with(nav, cfg):
+    """暫存根目錄（stages/t.json＋config.json），換掉 STAGES_DIR 讀一次；_config() 讀的是 STAGES_DIR 上一層的 config.json。"""
+    import tempfile
+    root = tempfile.mkdtemp(prefix="ms_stage_")
+    os.makedirs(os.path.join(root, "stages"))
+    with open(os.path.join(root, "stages", "t.json"), "w", encoding="utf-8") as f:
+        json.dump({"engine": "unified", "scenario": "sweep", "difficulty": "極", "nav": dict(source="library_sweep", **nav)}, f, ensure_ascii=False)
+    if cfg is not None:
+        with open(os.path.join(root, "config.json"), "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False)
+    old, E.STAGES_DIR = E.STAGES_DIR, os.path.join(root, "stages")
+    try:
+        return E.load_stage("t")
+    finally:
+        E.STAGES_DIR = old
+
+
+def _traps(d):
+    return d["filter_traps"], d["allow_traps"], d["check_traps"], d["reward_any"]
+
+
+CFG = {"library_filter_traps": ["重力護罩"], "library_allow_traps": ["風扇"], "library_check_traps": True}
+check("nav 三鍵都寫：全用關卡檔（check_traps: false 生效）",
+      _traps(_load_with({"filter_traps": ["傷害壁"], "allow_traps": ["傷害壁", "地雷"], "check_traps": False}, CFG))
+      == (["傷害壁"], ["傷害壁", "地雷"], False, False))
+check("nav 只寫 filter_traps：allow／check 照 config.json",
+      _traps(_load_with({"filter_traps": ["地雷"]}, CFG)) == (["地雷"], ["風扇"], True, False))
+check("nav 只寫 check_traps: false：篩選／允許照 config.json、不讀陷阱",
+      _traps(_load_with({"check_traps": False}, CFG)) == (["重力護罩"], ["風扇"], False, False))
+check("nav 寫 check_traps: true 蓋過 config 的 false",
+      _load_with({"check_traps": True}, dict(CFG, library_check_traps=False))["check_traps"] is True)
+check("nav 寫空清單 allow_traps: []：用空清單（鍵存在就算），不退回 config",
+      _load_with({"allow_traps": []}, CFG)["allow_traps"] == [])
+check("nav 沒寫：三鍵都照 config.json（和改之前一樣）", _traps(_load_with({}, CFG)) == (["重力護罩"], ["風扇"], True, False))
+check("nav 沒寫、config.json 也沒有：預設 無陷阱／[]／要檢查", _traps(_load_with({}, None)) == (["無陷阱"], [], True, False))
+check("nav.reward 照舊只看 reward（覆寫陷阱不影響重打模式判斷）",
+      _load_with({"reward": "any", "filter_traps": ["傷害壁"]}, CFG)["reward_any"] is True
+      and _load_with({"filter_traps": ["傷害壁"], "check_traps": False}, CFG)["reward_any"] is False)
+for sid, trap in (("lib_dw", "傷害壁"), ("lib_mine", "地雷")):
+    st = E.load_stage(sid) or {}
+    check(f"{sid}.json：只篩「{trap}」、不讀陷阱詳情、只打獎勵未領取、不換隊、smart、設定合格",
+          st.get("filter_traps") == [trap] and st.get("check_traps") is False and st.get("reward_any") is False
+          and st.get("team") == "" and st.get("aim") == "smart" and st.get("source") == "library_sweep"
+          and list(st.get("allow_traps") or []) == list(L.TRAP_NAMES) and L.validate(st) == "", st)
 check("書庫掃蕩只開放有位置設定的主手機、iPhone 7、iPhone 8（沿用 iPhone 7）", L.DEVICES == ("main16pm", "iphone7", "iphone8")
       and __import__("web_console").LIB_DEVICES == L.DEVICES and all(PROFILES[d].get("library") for d in L.DEVICES))
 check("沒有書庫位置的裝置（iPad）-> 不操作", L.step("lib_list", fx("07_list_filtered"),

@@ -120,6 +120,7 @@
 
 每發看當下那張截圖決定打法，純計算、不碰手機；`tactics.AIMS` 含 `smart`（`AIM_NAME`＝智慧戰術），指揮艙 `/api/stage_aim` 接受（`validate_stage_aim`）。只用在量過牆的裝置，只接在單人主迴圈（`loop.py`）。
 - **盤面來源**：`terrain.find_universal`＝固定盤面（洞、方塊）＋ONNX 通用地形（重力護罩、弱點；沒認出固定盤面時才補 ONNX 的洞、方塊）。v2 新鍵 `shields`（盾牌，反射球的障礙物）、`hearts`（愛心）、`damage_walls`（傷害壁）；`move_panels` 在 v2 下一律是空的（不可靠類別）。
+  - 重力護罩半徑上限 `GRAVITY_MAX_R`＝310 u（`terrain.py`，r＝框半寬、半高平均）：超過的 gravity 框丟掉。依據：真實圈 v2 最大 267.6、v1 最大 280.7；BOSS 招式特效的白色大圓（`bond/20261104-224806/iphone8/162.png`）v2 信心 0.849、r 336.9。r≈283 的特效圓（信心 0.749）和真實圈分不開，不擋；大圈只來自訓練冒險 BOSS 與 kemono 等少數關。
   - 弱點門檻依模型（`ONNX_WEAKPOINT_MIN_BY_MODEL`）：v1 0.30（`ONNX_WEAKPOINT_MIN`，12/7 由 0.45 下調：val 93 張 R 0.819→0.875、P 1.000→0.955）、v2 0.50。
     另要中心落在 ONNX boss／enemy 框（信心 ≥`WP_HOST_MIN` 0.30）外擴 `WP_HOST_PAD` 20u 內；現有資料擋掉 0 個，是新關卡的保險。
   - `balls`（`smart.scene`／`plan_smart` 會傳這一回合的球位）：離我方球心 <`WARP_BALL_D` 45u 且信心 <`WARP_BALL_CONF` 0.72 的 ONNX warp 是球身上的紫色特效，不當傳送洞；不傳時行為不變。`planner.plan` 把重力圈（圈內路程以 `GRAV_DRAG`＝2.5 倍扣）和弱點（球心進 `WP_R`＝45 u 內算命中一次，`wp_hits`）算進去。有 `gravity`／`warp`／`block` 能力的球無視對應地形。
@@ -149,6 +150,6 @@
   - 反射球的 `wp_hits` 多半是 0（弱點在敵人框裡太深，球心停在框外 `BALL_R`），反射卡點主要靠「同一隻命中次數」。
   - 重力圈只有合成資料驗證路程扣減（真實 kemono 圖偵測得到圈，但沒對照錄影）；移動板偵測到了也沒模擬，只在 `why` 註明。
   - 門檻與權重都是暫定值，沒有實機驗證；不要把它們當成已調準。
-  - 連線、刷羈絆還沒接 smart（`tactics.choose` 沒給 `smart` 就退回最近隊友）。
+  - 刷羈絆還沒接 smart（`tactics.choose` 沒給 `smart` 就退回最近隊友）。
   - 抽檢：`python3 tools/smart_preview.py` 產 `.debug_captures/vision_audit/smart_preview.jpg`（12 格）；曾看到反射卡點是「球貼著 BOSS／牆來回彈」的窄軌跡，貼牆處對位置誤差很敏感（現在卡點須同時過 `p25_boss` 門檻，仍是模擬、沒實機驗證）。 Milestone 5 另有 `python3 tools/vision/milestone5_preview.py` 產 `milestone5_preview.jpg`（三台各 4 格：11 類框＋路線＋why）。
 - **測試**：`tools/test_smart_tactics.py`（真實截圖，不碰手機）、`tools/test_smart_live_1207.py`（12/7 實機 19 張出手前截圖：卡點否決、弱點召回／誤報、球上特效不當洞）；`tools/test_board_v2.py`（v2 模型選擇、盾／愛心／傷害壁、HP 條、主手機／iPad 離線決策）、`tools/test_device_y.py`（y 平移）；`check_nav.py --fast` 改到 `smart.py`、`terrain.py`、`planner.py`、`tactics.py`、`web_console.py` 會觸發。
