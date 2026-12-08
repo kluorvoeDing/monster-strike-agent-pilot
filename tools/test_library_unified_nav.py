@@ -859,6 +859,40 @@ check("iPad 稀有度是「★5」（改過文字）-> 停", a["kind"] == "stop"
 it = [i for i in jp("11_banner") if "未領取" not in i["text"]]
 a = actp("11_banner", MP(tgt=WARP, filter_done=True), it)[1]
 check("iPad 橫幅沒有「未領取獎勵」（拿掉字）-> 停，不出擊", a["kind"] == "stop", a)
+# 20_banner_new_stop（2026-12-08 12:10 iPad lib_warp 真實畫面）：極列 y0.478，正上方 NEW 小標讀成「CNEW」（x0.110 y0.448，差 0.030）；
+# 橫幅左上另有大「NEW」（y0.324，差 0.154）、上級／中級上方的「NEW.」「NEW」在極列下面。沒有「未領取獎勵」
+_nw = lambda i: L.field_word(i).upper()
+check("iPad 20_banner_new_stop 是橫幅", L.classify(jp("20_banner_new_stop")) == "lib_banner")
+m = MP(tgt=WARP, filter_done=True)
+sc, a = actp("20_banner_new_stop", m)
+check("iPad 20_banner_new_stop 真圖：極列上方「CNEW」（多讀開頭的 C）-> 認得是沒打過，lib_warp 點「極」那一列",
+      at(a, 0.35, 0.478) and m.get("lib_ok") and m.get("stage") == "其劍、猛如烈火", a)
+m = MP(filter_done=True)
+sc, a = actp("20_banner_new_stop", m)
+check("iPad 20_banner_new_stop 真圖（要讀陷阱）-> 點極的詳情、還不允許出擊", at(a, 0.841, 0.478 + LYP["detail_dy"]) and not m.get("lib_ok"), a)
+it = [i for i in jp("20_banner_new_stop") if _nw(i) not in ("NEW", "CNEW") or i["y"] > 0.5]
+a = actp("20_banner_new_stop", MP(tgt=WARP, filter_done=True), it)[1]
+check("iPad 20 拿掉左上 NEW 和 CNEW（只剩上級／中級的 NEW，改過文字）-> 停，不出擊", a["kind"] == "stop" and "NEW" in a["why"], a)
+it = [i for i in jp("20_banner_new_stop") if _nw(i) != "CNEW"]
+a = actp("20_banner_new_stop", MP(tgt=WARP, filter_done=True), it)[1]
+check("iPad 20 只留左上大 NEW（拿掉 CNEW，改過文字）-> 停，不出擊", a["kind"] == "stop" and "NEW" in a["why"], a)
+for _y, _w in ((0.5577, "上級上方"), (0.6684, "中級上方"), (0.40, "極列上方太遠")):
+    it = [dict(i, y=_y) if _nw(i) == "CNEW" else i for i in jp("20_banner_new_stop")]
+    a = actp("20_banner_new_stop", MP(tgt=WARP, filter_done=True), it)[1]
+    check(f"iPad 20 把 CNEW 移到 y{_y}（{_w}，改過文字）-> 停，不出擊", a["kind"] == "stop" and "NEW" in a["why"], a)
+for _t in ("RENEW", "NEWS", "CCNEW", "NEWC", "新NEW", "1NEW", "ONEW", "ANEW", "XNEW"):     # 只容許開頭多讀的「C」
+    it = [dict(i, text=_t) if _nw(i) == "CNEW" else i for i in jp("20_banner_new_stop")]
+    a = actp("20_banner_new_stop", MP(tgt=WARP, filter_done=True), it)[1]
+    check(f"iPad 20 極列上方那一格改成「{_t}」（改過文字）-> 不當成 NEW，停", a["kind"] == "stop" and "NEW" in a["why"], a)
+m = MP(tgt=WARP, filter_done=True)
+m["acc"]["dev"] = "iphone8"          # 同一張 iPad 橫幅，裝置不在 OCR_LOOSE
+a = actp("20_banner_new_stop", m)[1]
+check("不放寬的裝置：「CNEW」不算 NEW -> 停，不出擊", a["kind"] == "stop" and "NEW" in a["why"] and not m.get("lib_ok"), a)
+for _t in ("cnew", "C NEW", "CNEW."):         # 大小寫、空白、標點：field_word 去掉非字元、轉大寫後仍是 CNEW
+    it = [dict(i, text=_t) if _nw(i) == "CNEW" else i for i in jp("20_banner_new_stop")]
+    m = MP(tgt=WARP, filter_done=True)
+    a = actp("20_banner_new_stop", m, it)[1]
+    check(f"iPad 20 極列上方那一格改成「{_t}」（改過文字）-> 也算 NEW，點極那一列", at(a, 0.35, 0.478) and m.get("lib_ok"), a)
 it = [i for i in jp("10_filtered") if not (L.norm(i["text"]) == "極" and i["x"] < 0.15)]
 a = actp("10_filtered", MP(tgt=WARP, filter_done=True), it)[1]
 check("iPad 篩選後沒有「極」標頭（拿掉字）-> 掃蕩結束不點", a["kind"] == "no_new", a)

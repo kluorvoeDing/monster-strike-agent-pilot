@@ -84,6 +84,9 @@ SERIAL_GROUPS = [
     ["test_event_nav.py", "test_training_nav.py", "test_battle_rules.py"],
     ["test_vision_detector.py", "test_smart_live_1207.py"],
 ]
+# 獨佔清單：清單內的測試先單獨跑（此時沒有任何其他測試在跑），跑完才並行其餘。
+# test_vision_detector 的「單幀延遲中位數 < 50 ms」是 CPU 敏感基準（單獨 21～30 ms，與重測試並行量到 87～91 ms）；門檻不放寬。
+EXCLUSIVE_TESTS = ["test_vision_detector.py"]
 TEST_TIMEOUT = 300   # test_battle_rules 約 170 秒（2026-12-05）
 
 # 紅線檔：改到就要使用者或 opus-worker 審 diff（AGENTS.md 第 2 節）。ms/... 是未來路徑。
@@ -516,18 +519,25 @@ def run_tests(tests, jobs):
     if not tests:
         print("沒有要跑的測試")
         return 0, 0
-    units = plan_units(tests)
-    n = jobs or min(os.cpu_count() or 4, len(units))
-    n = max(1, min(n, len(units)))
-    print(f"並行跑 {len(tests)} 支測試（{n} 個 worker）：{', '.join(t for u in units for t in u)}")
+    excl = [t for t in dict.fromkeys(tests) if t in EXCLUSIVE_TESTS]
+    rest = [t for t in tests if t not in EXCLUSIVE_TESTS]
+    units = plan_units(rest)
+    n = jobs or min(os.cpu_count() or 4, max(1, len(units)))
+    n = max(1, min(n, max(1, len(units))))
+    print(f"並行跑 {len(tests)} 支測試（{n} 個 worker）：{', '.join(excl + [t for u in units for t in u])}")
+    if excl:
+        print(f"  獨佔（先單獨跑，期間沒有其他測試）：{', '.join(excl)}")
     for u in units:
         if len(u) > 1:
             print(f"  串行組（同一個 worker 依序跑）：{' → '.join(u)}")
     results = []
-    with ThreadPoolExecutor(max_workers=n) as ex:
-        futs = [ex.submit(run_unit, u) for u in units]   # 送出順序 = 開跑順序（LPT）
-        for f in as_completed(futs):
-            results += f.result()
+    for t in excl:                                        # 獨佔測試：不與任何測試並行
+        results.append(run_one(t))
+    if units:
+        with ThreadPoolExecutor(max_workers=n) as ex:
+            futs = [ex.submit(run_unit, u) for u in units]   # 送出順序 = 開跑順序（LPT）
+            for f in as_completed(futs):
+                results += f.result()
     # 全部收齊才印，避免並行輸出交錯
     passed = failed = 0
     for r in sorted(results, key=lambda r: r["name"]):

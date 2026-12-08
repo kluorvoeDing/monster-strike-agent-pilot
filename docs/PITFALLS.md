@@ -19,6 +19,7 @@
 - 「和大家一起」讀成「和大家一超」→ 只認「大家」；募集方法只點左邊。
 - 稀有度「全部」讀成「全部*」→ 去掉標點符號再比（`library_screens.field_text`）。
 - 橫幅「NEW」讀成「NEW.」→ 也算 NEW。
+- iPad 的「極」列上方 NEW 小標連左邊圖示讀成「CNEW」→ 只有 iPad（`library.OCR_LOOSE`）容許開頭多讀的「C」；位置條件不變（這一列正上方、x<0.25、y 差 0.02～0.045），橫幅左上大 NEW 與別列的 NEW 不算。
 - 「連線中斷了」含「連線中」→ 判成房間關閉（`room_closed`），不是讀取中。
 - 同一張靜止畫面每次辨識的字會跳 → 判斷「畫面停穩」用位置＋個數，不比整串文字。
 - 橫幅左上「NEW／適合度」標籤會輪播 → 清單是否停穩看目標橫幅與難度列位置＋6 成字一致。
@@ -50,6 +51,13 @@
 - 點數不到 10 或跳「書庫點數不足」（`lib_no_points`）→ 正常收尾、不點按鈕；點數每天午夜回 180pt，一場 10pt。
 - 篩選後沒有關卡 → 要看到列表搜尋列才判 `no_new`（掃蕩結束，不算失敗）。
 - 書庫換隊（iPhone 7／8 `team_swipe`）→ 在角色列橫向滑，兩邊三角形點了不會換隊；號碼沒變、越滑越遠或超過 6 次（`TEAM_SWITCH_MAX`）就停，換到後連續兩張都對才出擊。
+- iPad 書庫（2026-12-08 起）→ 已在書庫裝置白名單（`library.DEVICES`、`farm_event` 開頭檢查）；不在名單的裝置一律不跑。
+- iPad 的 OCR 讀錯字（「無降阱」「決足」「邋擇遊玩類型」）→ 只在固定畫面、固定位置放寬（`library.OCR_LOOSE`），篩選面板變暗（選單開著）顏色看不準先等、等太久停；其他裝置照舊精確比對。
+- iPad 帶 `--account` → 退出（`can_switch` 是 False，不換帳號）；書庫也沒有 `team_swipe`，不換隊。
+- iPad 體力不夠 → 一律停，不管指揮艙「體力罐」開關（`farm_event.NO_CAN_DEVICES`）。
+- iPad 開跑 → 前景不是怪物彈珠就不送點擊、不拉弓（`farm_event.GUARD_DEVICES`）。
+- 書庫關卡檔 `nav.filter_traps`／`allow_traps`／`check_traps` 有寫的鍵 → 蓋過指揮艙（`config.json`）設定，沒寫的鍵照舊；`check_traps: false` 不點詳情、不讀陷阱（`event.load_stage`）。
+- 陷阱詳情的「?」只有主手機量過（`library.DETAIL_HELP`）→ iPad 要讀陷阱、遇到有陷阱的關卡就停；`lib_warp` 設 `check_traps: false` 不讀。
 - 還不支援：列表往下捲、「極」以外難度、指定關周回、EX 挑戰（一律放棄）。
 
 ## 4. 彈窗處理

@@ -277,7 +277,10 @@ def banner_step(items: List[Item], mem: Dict[str, Any], tgt: Dict[str, Any], lay
     # 沒打過的關卡沒有「未領取獎勵」，而是每一列上面有「NEW」（2026-12-02 iPhone 7）：沒打過＝初次過關獎勵一定還沒領。
     # 只認「這一列」正上方的 NEW，而且這一場的篩選已經確認過「獎勵未領取」（filter_done，上面已經擋過）
     # 「NEW.」也算（2026-12-02 23:54 OCR 多讀一個點）
-    new = any(re.sub(r"[^\w]", "", norm(i["text"])).upper() == "NEW" and i["x"] < 0.25 and 0.02 <= row["y"] - i["y"] <= 0.045 for i in items)
+    # iPad（OCR_LOOSE）會把 NEW 左邊的小圖示多讀成開頭的「C」（「CNEW」，tools/fixtures/library_ipad/20_banner_new_stop）：
+    # 實證只看過「C」，只放寬這一個字母（其他字母照樣不算）；只在這一列正上方同一格，位置範圍不變
+    new_pat = r"C?NEW" if loose(mem) else r"NEW"
+    new = any(re.fullmatch(new_pat, field_word(i).upper()) and i["x"] < 0.25 and 0.02 <= row["y"] - i["y"] <= 0.045 for i in items)
     if not unclaimed and not new and not tgt.get("reward_any"):
         return stop("關卡橫幅沒有「未領取獎勵」，這一列也沒有「NEW」（可能已領過或篩選不對），不出擊")
     name = banner_name(items, lay["name_y"])

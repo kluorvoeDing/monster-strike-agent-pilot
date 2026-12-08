@@ -31,7 +31,7 @@
 - 換關（BATTLE +1）球會重排（跨關中位數移 73 px），別人回合也可能被推開：只用這一回合看到的位置。
 - **各裝置 field**（`PROFILES[*]["field"]`）：main16pm `(0.04667, 0.95333, 0.19448, 0.66931)`、ipad `(0.04667, 0.95333, 0.0944, 0.69845)`。
   推導（2026-12-08，`tools/measure_device_fields.py`，只讀硬碟截圖）：兩台縮成寬 750 後大小與 iPhone 8 相同、只是上下平移；用同場同秒（bond 20261104-224806）背景配準量平移，main16pm +146.79 u（64 組）、iPad −49.31 u（54 組），三種方法交叉差 ≤1 u；iPhone 8 的 field 平移後即得。左右牆不變。
-  `view.y_shift(h)`／`ball_y`／`label_dy` 把 iPhone 8 的 y 常數換成別台（球心固定在球號下方 40.02 u）；`TOP_Y`、`LABEL_Y`、`BALL_Y_MAX` 同理。三台都能用 `aim: "route"`／`smart`；**主手機、iPad 的路線只用離線截圖驗證過，沒有實機。**
+  `view.y_shift(h)`／`ball_y`／`label_dy` 把 iPhone 8 的 y 常數換成別台（球心固定在球號下方 40.02 u）；`TOP_Y`、`LABEL_Y`、`BALL_Y_MAX` 同理。三台都能用 `aim: "route"`／`smart`；**main16pm 的路線只用離線截圖驗證過，沒有實機；iPad 2026-12-08 書庫 `lib_warp`（極）實機 1 場過關（過關不代表路線準）。**
 
 ## 2. 引擎準度基線
 
@@ -114,6 +114,7 @@
   - 標註是 Gemini 自動標註，沒有人工逐框校正；指標是對自動標註的一致度，不等於真實準度；val 是同場景切分，偏樂觀。
   - BOSS 框是整張立繪，碰撞半寬用係數 0.55 估，誤差約 29 u。
   - 盾牌只有 iPhone 8 一張實圖（`tools/fixtures/smart_1207/200037_002_before.jpg`）驗證；傷害壁、move_panel、mine 沒有可信實測。
+  - 書庫陷阱關「極」難度友情技常 1 發清場，敵人來不及放陷阱：2026-12-08 iPhone 7 `lib_dw`×2、`lib_mine`×2 與 iPad `lib_warp`×1 共 5 場，拍到的傷害壁／地雷／傳送洞為 0 張；`damage_wall`、`mine`、iPad `warp` 仍無可信實測。
 - **重訓**：`python3 tools/vision/build_dataset.py` → `python3 tools/vision/auto_label_gemini.py label`（花 API 費用）→ `python3 tools/vision/auto_label_gemini.py convert` → `.venv-ml/bin/python tools/vision/train_yolo.py`。`.venv-ml/`、`ml_work/`、`.env` 都不進版控。
 
 ## 6. 智慧戰術 `aim="smart"`（2026-12-07，`ms/battle/smart.py`）
@@ -128,7 +129,7 @@
 - **v2 戰術（2026-12-08）**：
   - 盾牌（信心 ≥`ONNX_SHIELD_MIN` 0.45）：`planner` 算進反射球的反彈（貫通穿過），`why` 註明；框沒校準、盾被打掉也當成還在。主手機／iPad 的 `smart.targets_in` 會用 ONNX 補血條找不全的小怪，但盾牌框裡的不算小怪。
   - 殘血吃愛心 `heal_heart`（`hp.read` 讀 HP 條，`hp.LOW`＝0.35；愛心 ≥`ONNX_HEART_MIN` 0.45、`HEART_W`＝4、吃到機率 ≥`HEART_REACH_MIN` 0.6、標稱線要吃到）：HP 確定 <35% 且看得到愛心才最先試，`why` 寫「殘血優先吃愛心補血」；HP 看不清楚（None）時完全照舊。HP 條只在 iPhone 7／8、main16pm 驗證過。
-  - **預設關閉／未驗證**：傷害壁扣分（`damage_wall` 是不可靠類別，`damage_walls` 平常是空的，要自己把 `unreliable` 放進 `by_class` 才啟用，只用合成輸入測過）；iPad 的殘血判斷（硬碟上沒有 iPad 半血以下的戰鬥截圖，一律未知、不觸發）；v2 下的 `move_panel`。盾牌、愛心路線只有離線截圖與合成輸入測過，**沒有實機驗證**；main16pm／iPad 的 `plan_smart` 同樣只離線。
+  - **預設關閉／未驗證**：傷害壁扣分（`damage_wall` 是不可靠類別，`damage_walls` 平常是空的，要自己把 `unreliable` 放進 `by_class` 才啟用，只用合成輸入測過）；iPad 的殘血判斷（硬碟上沒有 iPad 半血以下的戰鬥截圖，一律未知、不觸發）；v2 下的 `move_panel`。盾牌、愛心路線只有離線截圖與合成輸入測過，**沒有實機驗證**；main16pm 的 `plan_smart` 同樣只離線；iPad 2026-12-08 書庫 `lib_warp`（極）實機 1 場過關（過關不代表路線準）。
 - **每發單次 ONNX**：`smart.scene()` 只呼叫一次 `view.detect_board(a, smart.det_conf())`，同一份結果給 `view.targets(..., det=)`（BOSS）和 `terrain.find_universal(..., det=)`；`MS_USE_ONNX=0` 為 0 次。
 - **四種情境（mode）**
   - 小怪波（沒 BOSS）：`combo`（撞 ≥2 隊友）→ `clear_balance`（清怪＋帶隊友）→ 無解。
