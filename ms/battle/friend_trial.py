@@ -19,7 +19,7 @@
    - 進入下一波（BATTLE 變大）、damage()＝layer_change → 有效。
    - damage()＝ok：drop ≥ boss_hp.FRIEND_EFFECTIVE_DROP（暫定 0.216，不另訂門檻）→ 有效，否則效果差。
    - damage()＝unknown：停球後畫面完全沒有大血條（boss_hp.cleared＝True，友情把這一段打光時就是這樣）→ 有效；
-     有外框讀不到（被擋）、讀不到圖、沒驗證的裝置（main16pm）→ 未知（不當零傷）。
+     有外框讀不到（被擋）、讀不到圖、沒驗證的裝置（boss_hp.VERIFIED 以外）→ 未知（不當零傷）。
    - 試打那一發放了 SS → 未知（分不出是誰打的）。中間夾了別的出手（例如收圖拖回合）才量 → 未知。
    - 畫面整個變暗（暫停、對話框）時 cleared 可能誤回 True：end 量到 cleared 的，下一次決策再核對一次——同一波、出手前又讀到
      **同一個層色**（一種顏色＝BOSS 的一段，打光了就不會再出現同色）＝那一段其實沒打光，改用這張重算（measure="next_turn"）。

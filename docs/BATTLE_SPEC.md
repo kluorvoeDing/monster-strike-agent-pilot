@@ -167,7 +167,7 @@
   2. 量傷害：出手前 vs 停球後、敵人還沒動的那一刻（loop 的 end 時刻＝四張卡都回原位，和 `shot_log.settled` 同一張畫面，`measure="end"`）；沒有 end（例如已經輪到別人）就用下一次決策的出手前畫面（`measure="next_turn"`）。
      - 進入下一波、`damage()=layer_change`、停球後畫面完全沒有大血條（`cleared=True`，友情打光一段時都是這樣）、停球後 BOSS 條還在但這一段整條黑（`layer=None`，`via=emptied`）→ 有效。
      - `damage()=ok`：`drop ≥ boss_hp.FRIEND_EFFECTIVE_DROP`（0.216，**暫定**，友情部分扣血 n=0）→ 有效，否則效果差；但出手前剩血已低於門檻時沒打光就量不出夠不夠力 → 未知（照未知規則補試）；這時完全沒扣（`drop ≤ boss_hp.TOL`＝沒碰到 BOSS）仍算效果差。end 已量到、不是 cleared 的結論，之後夾了別的出手也照用。
-     - 血條被擋、讀不到、main16pm（沒驗證，讀值一律 None ⇒ 等於不試）、試打那發放了 SS、中間夾了別的出手 → 未知（不當零傷）。
+     - 血條被擋、讀不到、試打那發放了 SS、中間夾了別的出手 → 未知（不當零傷）。`boss_hp` 驗證過 iPhone 7／8、iPad、main16pm（main16pm 只有離線真圖，沒有實機試打）；其他裝置讀值一律 None ⇒ 等於不試。
      - 防畫面變暗誤判：end 量到 cleared 的，下一次決策若同一波又讀到**同一個層色**，改用那一張重算。
   3. 有效 → 本波有合理友情就繼續用（`phase="follow"`），沒有就 smart；效果差 → 本波照一般 smart、不再試；未知 → 本波最多補試 1 次（共 2 發），之後照一般 smart。同一顆球重拉不重算：loop 以 `fired_slot` 判重拉，中間夾了認不出輪到誰的畫面時 `eyes.turn_id` 會變，所以「同一顆球、之後沒再拉過（`mem["shots"]` 沒變）」也當重拉——回同一發試打（不放 SS）、不量，之前（例如球還沒飛時誤判 all_down）量到的作廢。沿用快取角度前一定核對球還在出手位置（每軸 ≤ `eyes.STILL` 0.012，和 `eyes.still` 判沒動同一個值），球動過就用這一張量、重新決策（紅線 5）。
 - **紀錄**：每發 `shots.jsonl` 多 `friend={wave, phase: trial|follow|skip, trial_n, before, layer, after, drop, result, reason, measure, ss, last}`（只在範圍內的 BOSS 波）；日誌寫試打、量到的結果與切換原因。

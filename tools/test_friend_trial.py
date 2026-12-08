@@ -4,8 +4,9 @@
    layer_change 有效（沒有真實樣本，合成讀值）、血條被擋未知、放了 SS 未知、進入下一波有效、end 的 cleared 下一回合核對（變暗誤判）。
 2. 狀態機 step（注入假的 combo／smart）：有效後本波跟著友情、效果差本波改 smart 不再試、未知補試 1 次後走 smart（不無限重試）、
    換波重新待試、BATTLE 讀不到不換波也不開始試打、找不到合理友情不算試打也不記無效、smart 自己選撞兩個隊友不算試打（照原本 smart）、
-   同一回合重拉不重算、中間夾了別的出手記未知、main16pm 讀不到血條＝不介入。
-3. 真圖＋真的 plan_combo（FakeDev）：找得到友情的出手前畫面開始試打、找不到的照 smart；end 時刻 on_end 用真的停球後畫面量。
+   同一回合重拉不重算、中間夾了別的出手記未知、沒有大血條（例：main16pm BOSS 離場）＝不介入。
+3. 真圖＋真的 plan_combo（FakeDev）：找得到友情的出手前畫面開始試打、找不到的照 smart；end 時刻 on_end 用真的停球後畫面量；
+   main16pm 真圖（12/8 起讀得到血條）：BOSS 條 → 試打、停球後血條消失 → 有效。
 4. 範圍判斷 in_scope、collect.wave_step 和原本的換波式子逐值相同。
 5. 掛點整合（子行程，--loop-harness）：借 tools/test_battle_flow.py 的假裝置真的跑 loop.play_stage：試打那一發不放 SS、
    end 量測寫進那一發的紀錄、有效後跟著友情、next_turn 量測、收圖模式優先（stall 有 pick 時不試、不消耗狀態，交回後才試）、
@@ -625,12 +626,29 @@ FT.on_end(dev, mem, FakeRec(fr(p)), 5, logs.append)
 check("真圖 000718_006 before→end（青 1.0→0.444，出手其實是 ally，借它的真實讀值）：on_end 量到扣 0.556 → 有效",
       fr(p)["result"] == "effective" and abs(fr(p)["drop"] - 0.5564) < 0.002 and fr(p)["measure"] == "end", fr(p))
 
-dev = FakeDev(fx("iphone8_20261205-174038_004_before"), "main16pm")
+# main16pm（12/8 起 boss_hp 已驗證）：真圖 20261208-213205 第 5 發（BATTLE 5、BOSS 條 green 0.2386）。combo 用假的（撞 2 顆隊友）。
+B16 = balls_of({'1': [0.9517, 0.4589], '4': [0.6933, 0.6387], '3': [0.5673, 0.4239], '2': [0.1458, 0.3509]})
+M16 = os.path.join(FX_BH, "main16pm_20261208-213205_")
+dev = FakeDev(M16 + "005_before.jpg", "main16pm")
 mem = {"shots": 0}
 CC = []
 SMARTS.clear()
-p, _ = FT.choose(dev, mem, 4, B174, 4, "t1", smart_spy, lambda: CC.append(1) or (None, ""), logs.append)
-check("main16pm（boss_hp 沒驗證、read 一律 None）：不試、照 smart、沒有 friend 欄位、不呼叫 combo",
+p, _ = FT.choose(dev, mem, 1, B16, 5, "t1", smart_spy,
+                 lambda: CC.append(1) or ({"deg": 30.0, "allies": [3, 4], "tier": "short"}, ""), logs.append)
+check("main16pm 真圖 005_before（BOSS 條 green 0.2386）：讀得到血條 → 試打（kind combo）、有呼叫 combo、沒有呼叫 smart",
+      p and p["kind"] == "combo" and fr(p)["phase"] == "trial" and abs(fr(p)["before"] - 0.2386) < 0.01
+      and fr(p)["layer"] == "green" and CC and not SMARTS, (p, logs))
+mem["shots"] = 1
+dev.last_png = M16 + "005_end.jpg"
+FT.on_end(dev, mem, FakeRec(fr(p)), 5, logs.append)
+check("main16pm on_end（真的停球後畫面，綠段打光、血條消失）：量到有效、measure end、via cleared",
+      fr(p)["result"] == "effective" and fr(p)["measure"] == "end" and mem[FT.KEY]["pending"]["m"]["via"] == "cleared", (fr(p), logs))
+dev = FakeDev(M16 + "006_before.jpg", "main16pm")
+mem = {"shots": 0}
+CC = []
+SMARTS.clear()
+p, _ = FT.choose(dev, mem, 2, B16, 5, "t1", smart_spy, lambda: CC.append(1) or (None, ""), logs.append)
+check("main16pm 真圖 006_before（BATTLE 5、BOSS 離場沒有大血條）：不試、照 smart、沒有 friend 欄位、不呼叫 combo",
       BH.read(dev.last_png, "main16pm") is None and p == SMART and not CC and SMARTS, p)
 
 # ================= 4. in_scope、wave_step =================

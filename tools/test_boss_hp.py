@@ -1,10 +1,13 @@
 """上方紫色大血條讀值（ms/battle/boss_hp.py，2026-12-08）的離線測試。不碰手機、不啟動伺服器、不讀 .debug_captures。
 
-只用 tools/fixtures/boss_hp_1208/ 的真實截圖（來源見該目錄 README），外加在真圖陣列上畫的合成遮擋：
+只用 tools/fixtures/boss_hp_1208/ 的真實截圖（來源見該目錄 README）和已版控的 tools/fixtures/bond/20261104-224806/main16pm/170.png，
+外加在真圖陣列上畫的合成遮擋：
 1. 正常讀值：iPhone 8、iPhone 7、iPad 各至少 1 張（檔名、陣列兩種輸入）；殘血閃暗紅、剛扣血亮紅、整條打光、iPad 外框放大動畫。
 2. 讀不到一律 None（不是 0.0）：沒有大血條、真實特效遮擋、合成遮擋、ENEMY 條（預設）、沒驗證的裝置、圖的大小不對。
 3. cleared()：打完的停球後畫面 True、遮擋 False、沒驗證的裝置 None。
 4. damage()：真實部分扣血 ok、任一 None → unknown、after 比 before 多 → layer_change、層色不同 → layer_change、條種不同 → unknown。
+6. main16pm（552x1200，2026-12-08 單人書庫極真圖）：青／綠／黃各層、ENEMY 條、沒有大血條、STAGE CLEAR、真實部分扣血、
+   end→下一發 before 差 0；四人羈絆有外框但顏色認不得 → None；合成遮擋與整張變暗 → None。
 5. 常數：FRIEND_EFFECTIVE_DROP 是 (TOL, 1) 之間的數字。
 """
 import os
@@ -81,8 +84,9 @@ check(B.read(a, "iphone8") is None, "合成遮擋：彩色方塊蓋住白線 →
 a = base.copy()
 a[116:134, 120:124] = (30, 160, 230)            # 合成：黃色中間插一段別的顏色（同層斷成兩段）
 check(B.read(a, "iphone8") is None, "合成：黃色斷成兩段（中間夾別色）→ None")
-check(B.read(base, "main16pm") is None, "沒驗證過的裝置 main16pm → None")
+check(B.read(base, "nodev") is None and B.explain(base, "nodev")[0] is None, "沒驗證過的裝置（不在 VERIFIED）→ None")
 check(B.read(base, "ipad") is None, "iPhone 的圖當成 iPad（圖高不符）→ None")
+check(B.read(base, "main16pm") is None, "iPhone 的圖當成 main16pm（圖高不符）→ None")
 check(B.read(base[:, :700], "iphone8") is None, "寬不是 750 → None")
 check(B.read(os.path.join(FX, "沒有這張.jpg"), "iphone8") is None, "檔案不存在 → None（不丟例外）")
 
@@ -91,7 +95,8 @@ check(B.cleared(fx("iphone8_20261206-000348_006_end"), "iphone8") is True, "友�
 check(B.cleared(fx("iphone7_20261204-090204_011_end"), "iphone7") is True, "BOSS 段打完的停球後畫面 → cleared True")
 check(B.cleared(fx("iphone7_20261208-140846_008_end"), "iphone7") is False, "有外框但被特效擋住 → cleared False（不是打完）")
 check(B.cleared(fx("iphone8_20261205-173600_007_before"), "iphone8") is False, "血條還在 → cleared False")
-check(B.cleared(base, "main16pm") is None, "沒驗證過的裝置 → cleared None")
+check(B.cleared(base, "nodev") is None, "沒驗證過的裝置 → cleared None")
+check(B.cleared(base, "main16pm") is None, "iPhone 的圖當成 main16pm（圖高不符）→ cleared None")
 
 # ---------- 4. damage ----------
 b0 = B.read(fx("iphone8_20261205-201012_007_before"), "iphone8")
@@ -120,6 +125,47 @@ d = B.damage(mk(0.50), mk(0.40, label="ENEMY"))
 check(d["state"] == "unknown", f"合成 條種 BOSS→ENEMY → unknown：{d}")
 for k in ("state", "drop", "why"):
     check(k in B.damage(b0, e0), f"damage 回傳有 {k}")
+
+# ---------- 6. main16pm（552x1200 真圖；版面同 iPhone 8 平移 view.y_shift +146.8） ----------
+M = "main16pm_20261208-213205_"
+check("main16pm" in B.VERIFIED, "main16pm 在 VERIFIED")
+expect_read(M + "004_before", "cyan", 0.827, "high")                           # 青、右邊露出綠
+expect_read(M + "005_before", "green", 0.239, "high")                          # 綠、右邊露出黃
+expect_read(M + "007_before", "yellow", 0.182, "high")                         # 黃、右邊暗紅／黑（扣掉的血）
+expect_read(M + "007_end", "yellow", 0.053, "high")
+expect_read(M + "008_before", "yellow", 0.053, "high")
+check(B.read(fx(M + "002_before"), "main16pm") is None, "main16pm ENEMY 條（中頭目）→ read 預設 None")
+expect_read(M + "002_before", "yellow", 1.0, "high", label="ENEMY", allow_enemy=True)
+for n, why in (("004_end", "青段打光、停球後血條消失"), ("005_end", "綠段打光、停球後血條消失"),
+               ("006_before", "BATTLE 5、BOSS 離場沒有大血條"), ("008_end", "STAGE CLEAR")):
+    r = B.read(fx(M + n), "main16pm")
+    check(r is None, f"main16pm {n}：{why} → None（讀到 {r}）")
+for n in ("004_end", "005_end", "006_before"):
+    check(B.cleared(fx(M + n), "main16pm") is True, f"main16pm {n}：沒有紫色外框 → cleared True")
+check(B.cleared(fx(M + "007_end"), "main16pm") is False, "main16pm 007_end：血條還在 → cleared False")
+d = B.damage(B.read(fx(M + "007_before"), "main16pm"), B.read(fx(M + "007_end"), "main16pm"))
+check(d["state"] == "ok" and d["drop"] is not None and abs(d["drop"] - 0.130) <= 0.01,
+      f"main16pm 真實部分扣血（黃 0.182 → 0.053）→ ok、drop≈0.130：{d}")
+d = B.damage(B.read(fx(M + "007_end"), "main16pm"), B.read(fx(M + "008_before"), "main16pm"))
+check(d["state"] == "ok" and d["drop"] == 0.0, f"main16pm 停球後 → 下一發出手前（中間沒有我方出手）差 0：{d}")
+d = B.damage(B.read(fx(M + "004_before"), "main16pm"), B.read(fx(M + "004_end"), "main16pm"))
+check(d["state"] == "unknown", f"main16pm 青段打光：停球後讀不到 → unknown（要靠 cleared 判）：{d}")
+B170 = os.path.join(ROOT, "tools", "fixtures", "bond", "20261104-224806", "main16pm", "170.png")
+r, why = B.explain(B170, "main16pm")
+check(r is None and "不認得" in why, f"main16pm 四人羈絆 170：有外框、整條淡青灰色認不得 → None（{why}）")
+check(B.cleared(B170, "main16pm") is False, "main16pm 170：有外框讀不到 → cleared False（不是打完）")
+m16 = V.load(fx(M + "007_before"), PROFILES["main16pm"]["rect"])
+check(m16.shape[:2] == (1630, 750) and B.read(m16, "main16pm") == B.read(fx(M + "007_before"), "main16pm"),
+      "main16pm 陣列輸入（750x1630）和檔名輸入結果一樣")
+a = m16.copy()
+a[263:281, 300:340] = 255                       # 合成：白色方塊蓋住填色中段（iPhone 8 的 116～134 ＋147）
+check(B.read(a, "main16pm") is None, "main16pm 合成遮擋：白色方塊蓋住填色中段 → None")
+a = m16.copy()
+a[252:282, 200:260] = (200, 60, 200)            # 合成：彩色方塊蓋住白線和填色
+check(B.read(a, "main16pm") is None, "main16pm 合成遮擋：彩色方塊蓋住白線 → None")
+a = (m16 * 0.5).astype(m16.dtype)               # 合成：整張變暗（暫停、對話框）
+check(B.read(a, "main16pm") is None, "main16pm 合成：整張變暗 ×0.5 → None")
+check(B.read(fx(M + "007_before"), "iphone8") is None, "main16pm 的圖當成 iPhone 8（圖高不符）→ None")
 
 # ---------- 5. 常數 ----------
 x = B.FRIEND_EFFECTIVE_DROP
