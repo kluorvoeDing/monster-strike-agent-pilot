@@ -19,7 +19,7 @@ AGENTS.md 紅線 5「禁止固定角度、盲射」對一般情況完全有效�
 交回正常 smart（tactics.choose）：
 1. 整場已拖 < TOTAL_MAX、當波已拖 < 每波上限。波次＝左下角 BATTLE 數字（eyes.battle_no，loop 每張戰鬥畫面都讀）；
    數字**變大**才算換波、當波計數歸零；變小（2↔3 誤讀跳動）或讀不到（None）一律沿用上一個（不歸零也不換波），
-   誤讀不能繞過每波上限。
+   誤讀不能繞過每波上限（wave_step；ms/battle/friend_trial.py 的弱關 BOSS 友情試打共用同一個規則）。
 2. 當波還沒拍夠：ONNX（detector.detect(include_unreliable=True)，目標類別門檻 DET_CONF＝0.35）在當波 ≥SEEN_ENOUGH（3）個回合的
    出手前畫面認到目標類別就不再拖。只是提早停的提示（這幾類模型不可靠），主要煞車是上限。
 3. HP 鎖存：這一場（mem["trap_collect"]）只要讀到過一次「讀得出比例、但不是 at_least」（hp.read 這種讀法一定 <約 52%），
@@ -244,6 +244,39 @@ def choose_dir(start: Tuple[float, float], allies: Dict[int, Tuple[float, float]
     return None, "；".join(fails) + f"；best-effort 也沒有：每個方向都會碰到至少 {BE_MAX_ALLIES + 1} 顆隊友或路線提早停"
 
 
+def wave_step(cur: Optional[int], seen: Optional[int]) -> Tuple[Optional[int], bool]:
+    """換波規則（收圖模式和弱關 BOSS 友情試打 friend_trial 共用）：(目前這一波, 這張讀到的 BATTLE 數字) →（這一波, 是不是換波）。
+    數字**變大**（或還沒有目前這一波）才算換波；變小（2↔3 誤讀跳動）或讀不到（None）沿用上一個、不換波。"""
+    if seen is not None and (cur is None or seen > cur):
+        return seen, True
+    return cur, False
+
+
+def wave_open(mem: Dict[str, Any], wave: Optional[int], environ: Optional[Dict[str, str]] = None) -> Tuple[bool, str]:
+    """唯讀查詢（給 friend_trial 用；不改 mem、不影響出手）：收圖模式對這一波還沒結束？→（還沒結束, 說明）。
+    結束＝開關沒開（MS_TRAP_COLLECT 沒設或不合法）、整場已拖到 TOTAL_MAX、HP 鎖存、當波已拖到每波上限、當波已認到目標類別
+    SEEN_ENOUGH 個回合（拍夠了）。其他「這一發不拖」（BOSS 倒數 1、HP 讀不到、看不到隊友、方向都擋住…）都是暫時的＝還沒結束。
+    這一場還沒有收圖狀態（stall 還沒判斷過）當成還沒結束；wave 比狀態裡的大＝下一次 decide 會換波、計數歸零＝還沒結束。"""
+    if not target_class(environ):
+        return False, "收圖模式沒開"
+    st = mem.get("trap_collect")
+    if not isinstance(st, dict):
+        return True, "收圖模式開著，這一場還沒有收圖狀態"
+    if st.get("total", 0) >= TOTAL_MAX:
+        return False, f"整場已拖 {st.get('total', 0)}/{TOTAL_MAX} 發"
+    if st.get("hp_latch"):
+        return False, f"HP 鎖存（{st['hp_latch']}），整場不再拖"
+    _, changed = wave_step(st.get("wave"), wave)
+    if changed:
+        return True, f"BATTLE {wave} 是新的一波，收圖計數會歸零"
+    cap = per_wave_max(environ)
+    if st.get("wave_n", 0) >= cap:
+        return False, f"這一波已拖 {st.get('wave_n', 0)}/{cap} 發"
+    if st.get("wave_seen", 0) >= SEEN_ENOUGH:
+        return False, f"這一波已有 {st.get('wave_seen', 0)} 個回合認到目標類別，拍夠了"
+    return True, f"這一波已拖 {st.get('wave_n', 0)}/{cap} 發、認到 {st.get('wave_seen', 0)}/{SEEN_ENOUGH} 個回合，還沒結束"
+
+
 def new_state() -> Dict[str, Any]:
     return {"wave": None, "wave_n": 0, "wave_seen": 0, "total": 0, "turn": None, "pick": None, "counted": None, "last_why": "",
             "hp_latch": ""}
@@ -280,8 +313,9 @@ def decide(state: Dict[str, Any], cls: str, cap: int, *, wave: Optional[int], tu
     回 (pick, "")：pick 的格式同 tactics.choose（deg, kind="collect", target, why, fallback, route）；或 (None, 不拖的原因)。"""
     st = state
     cap = max(1, min(PER_WAVE_HARD, int(cap)))
-    if wave is not None and (st["wave"] is None or wave > st["wave"]):
-        st.update(wave=wave, wave_n=0, wave_seen=0)        # 只有變大才換波；變小（誤讀跳動）沿用，不能繞過每波上限
+    w, changed = wave_step(st["wave"], wave)
+    if changed:
+        st.update(wave=w, wave_n=0, wave_seen=0)           # 只有變大才換波；變小（誤讀跳動）沿用，不能繞過每波上限
     if turn is not None and st.get("turn") == turn and st.get("pick"):
         p = dict(st["pick"])
         p["why"] = p["why"] + "（同一回合重拉，不重算次數）"

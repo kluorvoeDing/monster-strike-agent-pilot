@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ms.core import runner as R
 from ms.battle import eyes as BE
+from ms.battle import friend_trial as FT
 from ms.battle import view as V
 from ms.core import devices as D
 from ms.screens import common as S
@@ -384,6 +385,8 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
             n_labels = sum(1 for p in eyes.pos.values() if p[2] == t_cap and "球圖" not in p[3])
             if fired_t and eyes.all_down and now - fired_t >= AIM_FRESH_S:
                 rec.settled(eyes.balls(t_cap))              # 四張卡都回到原位：球停了，敵人還沒動
+                if FT.KEY in mem:
+                    FT.on_end(dev, mem, rec, battle, log_)  # 弱關 BOSS 友情試打：這一刻量停球後的 BOSS 血條（只量一次）
             other = slot if slot and slot != fired_slot else None
             rec.observe({n: (p[0], p[1], p[2], dev.name) for n, p in eyes.balls().items()} if other else {}, other, battle)
             if slot is None:
@@ -476,12 +479,18 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
                             stall = CL.stall(dev, mem, mem_acc, slot, balls, battle, eyes.turn_id, log_)
                     except Exception as e:
                         log_(f"[{dev.name}] 收圖模式載入失敗，照智慧戰術：{type(e).__name__}: {e}")
-                pick, why = TC.choose(slot, balls, aim, dev.aspect(), foes, int(mem_acc.get("aim_slot") or 3),
-                                      mem_acc.get("lucifer_slots") or (), lambda: TC.plan_route(dev, target, slot, balls),
-                                      lambda: TC.plan_combo(dev, target, slot, balls, mem_acc.get("key") or "",
-                                                                         mem.get("helper_kind") or ""),
-                                      smart=lambda: SM.plan_smart(dev, target, slot, balls, mem_acc.get("key") or "",
-                                                                  mem.get("helper_kind") or "")) if not stall else (stall, "")
+                combo = lambda: TC.plan_combo(dev, target, slot, balls, mem_acc.get("key") or "", mem.get("helper_kind") or "")
+                choose = lambda: TC.choose(slot, balls, aim, dev.aspect(), foes, int(mem_acc.get("aim_slot") or 3),
+                                           mem_acc.get("lucifer_slots") or (), lambda: TC.plan_route(dev, target, slot, balls), combo,
+                                           smart=lambda: SM.plan_smart(dev, target, slot, balls, mem_acc.get("key") or "",
+                                                                       mem.get("helper_kind") or ""))
+                if stall:
+                    pick, why = stall, ""
+                elif FT.in_scope(screens, target, aim):
+                    # 弱關 BOSS 先試友情（只限書庫「極」、smart、全自動；收圖模式接手的那一發不會走到這裡），見 ms/battle/friend_trial.py
+                    pick, why = FT.choose(dev, mem, slot, balls, battle, eyes.turn_id, choose, combo, log_)
+                else:
+                    pick, why = choose()
                 if not pick:
                     stuck_s += waited
                     if why != mem.get("no_basis_why"):
@@ -504,7 +513,9 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
             src = balls[slot][3] if slot in balls else ""
             ss_done = False
             # 半自動：只有使用者這一發勾了 SS 才放（不看關卡的自動 SS 設定）；全自動：關卡開了 ss 而且是 BOSS 戰（ss_boss）
-            want_ss = bool(semi_dec.get("ss")) if semi_dec else bool(mem_acc.get("ss")) and ss_boss(items, pick) and pick["kind"] != "collect"
+            # 友情試打那一發（friend.phase＝trial）也不放 SS：要量的是友情本身的傷害
+            want_ss = bool(semi_dec.get("ss")) if semi_dec else bool(mem_acc.get("ss")) and ss_boss(items, pick) and pick["kind"] != "collect" \
+                and (pick.get("friend") or {}).get("phase") != "trial"
             ss = dev.ss() if want_ss else None
             if ss and any(
                     S.norm(i["text"]).upper() == "OK" and ss["ok_y"][0] <= i["y"] <= ss["ok_y"][1]
@@ -521,9 +532,12 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
                     pass
             retry = "（上一發沒射出去，再拉一次）" if again else ""
             seen = {n: (p[0], p[1], p[2], dev.name) for n, p in balls.items()}
+            fr = {"friend": pick["friend"]} if pick.get("friend") else {}       # 友情試打的紀錄（範圍外沒有這個鍵，紀錄和以前一樣）
+            if fr:
+                fr["friend"]["ss"] = ss_done
             rec.fire(slot, a, b, shot_ms, how, seen, slot, seen, True,
                      {"battle": battle, "aim": aim, "kind": pick["kind"], "target": pick["target"], "fallback": pick["fallback"],
-                      "route": pick["route"], "turn_how": eyes.how, "src": {str(n): p[3] for n, p in balls.items()}, "ss": ss_done})
+                      "route": pick["route"], "turn_how": eyes.how, "src": {str(n): p[3] for n, p in balls.items()}, "ss": ss_done, **fr})
             eyes.opening = eyes.fresh = False
             save_eyes()                      # 拉之前就存：拉完馬上當掉，也不會再當成開場
             film = mem_acc.get("film")           # True＝每一發；清單＝只錄這幾顆

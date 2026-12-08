@@ -114,7 +114,7 @@
   - 標註是 Gemini 自動標註，沒有人工逐框校正；指標是對自動標註的一致度，不等於真實準度；val 是同場景切分，偏樂觀。
   - BOSS 框是整張立繪，碰撞半寬用係數 0.55 估，誤差約 29 u。
   - 盾牌只有 iPhone 8 一張實圖（`tools/fixtures/smart_1207/200037_002_before.jpg`）驗證；傷害壁、move_panel、mine 沒有可信實測。
-  - 書庫陷阱關「極」難度友情技常 1 發清場，敵人來不及放陷阱：2026-12-08 iPhone 7 `lib_dw`×2、`lib_mine`×2 與 iPad `lib_warp`×1 共 5 場，拍到的傷害壁／地雷／傳送洞為 0 張；`damage_wall`、`mine`、iPad `warp` 仍無可信實測。
+  - 書庫陷阱關「極」難度友情技常 1 發清場，敵人來不及放陷阱，所以 12/8 另開收圖模式（`ms/battle/collect.py`，拖回合）。12/8 實際核驗：iPhone 7 收到地雷 7 張（2 個獨立盤面）、傷害壁 4 張確定＋3 張綠牆待確認（同一場）；iPad 傳送洞 0 張。張數少、盤面集中，`damage_wall`、`mine` 仍是不可靠類別，iPad `warp` 仍無可信實測。
 - **重訓**：`python3 tools/vision/build_dataset.py` → `python3 tools/vision/auto_label_gemini.py label`（花 API 費用）→ `python3 tools/vision/auto_label_gemini.py convert` → `.venv-ml/bin/python tools/vision/train_yolo.py`。`.venv-ml/`、`ml_work/`、`.env` 都不進版控。
 
 ## 6. 智慧戰術 `aim="smart"`（2026-12-07，`ms/battle/smart.py`）
@@ -153,4 +153,22 @@
   - 門檻與權重都是暫定值，沒有實機驗證；不要把它們當成已調準。
   - 刷羈絆還沒接 smart（`tactics.choose` 沒給 `smart` 就退回最近隊友）。
   - 抽檢：`python3 tools/smart_preview.py` 產 `.debug_captures/vision_audit/smart_preview.jpg`（12 格）；曾看到反射卡點是「球貼著 BOSS／牆來回彈」的窄軌跡，貼牆處對位置誤差很敏感（現在卡點須同時過 `p25_boss` 門檻，仍是模擬、沒實機驗證）。 Milestone 5 另有 `python3 tools/vision/milestone5_preview.py` 產 `milestone5_preview.jpg`（三台各 4 格：11 類框＋路線＋why）。
+- **弱關 BOSS 友情試打**：見第 7 節（只限書庫「極」）。
 - **測試**：`tools/test_smart_tactics.py`（真實截圖，不碰手機）、`tools/test_smart_live_1207.py`（12/7 實機 19 張出手前截圖：卡點否決、弱點召回／誤報、球上特效不當洞）；`tools/test_board_v2.py`（v2 模型選擇、盾／愛心／傷害壁、HP 條、主手機／iPad 離線決策）、`tools/test_device_y.py`（y 平移）；`check_nav.py --fast` 改到 `smart.py`、`terrain.py`、`planner.py`、`tactics.py`、`web_console.py` 會觸發。
+
+## 7. 弱關 BOSS 友情試打（2026-12-08，`ms/battle/friend_trial.py`）
+
+使用者規則：弱關 BOSS 先試友情，再依實測傷害決定。程式說明在模組開頭；測試 `tools/test_friend_trial.py`（圖在 `tools/fixtures/friend_trial_1208/`）。
+
+- **範圍**：書庫關（畫面模組 `ms.screens.library`、關卡 `source="library_sweep"`、`difficulty="極"`）＋`aim="smart"`＋全自動。究極、活動、訓練冒險、半自動、連線、刷羈絆一律不變（`loop.py` 不呼叫、不讀血條、紀錄沒有 `friend` 鍵）。
+- **收圖模式優先**：`collect.stall()` 回 pick 的那一發不呼叫試打、不消耗狀態；拖回合（`kind="collect"`）不算試打。stall 回 None 但收圖對本波還沒結束（`collect.wave_open`，唯讀：上限沒用完、HP 沒鎖存、還沒拍夠；例如 BOSS 倒數 1 暫時不拖）也不接手：照原本 smart、不量、不動試打狀態。收圖對本波結束（拍夠／拖滿本波上限／HP 鎖存／整場上限）或 `MS_TRAP_COLLECT` 沒設（或不合法）才開始試。
+- **每一波**（BATTLE 數字，和收圖模式共用 `collect.wave_step`：只有變大才換波；讀不到 None 不換波、這張也不開始試打）：
+  1. 待試：出手前 `boss_hp.read` 讀到 BOSS 條（有層色），而且 `tactics.plan_combo`（`planner.combo`）真的找到撞 ≥2 顆隊友的方向 → 試打（`kind="combo"`，**不放 SS**）。退回「撞最近一顆隊友」不算；找不到就這回合完全照原本 smart（smart 自己選了 `mode=combo` 也一樣，不登記、不量、SS 照原規則）、維持待試、不記無效。
+  2. 量傷害：出手前 vs 停球後、敵人還沒動的那一刻（loop 的 end 時刻＝四張卡都回原位，和 `shot_log.settled` 同一張畫面，`measure="end"`）；沒有 end（例如已經輪到別人）就用下一次決策的出手前畫面（`measure="next_turn"`）。
+     - 進入下一波、`damage()=layer_change`、停球後畫面完全沒有大血條（`cleared=True`，友情打光一段時都是這樣）、停球後 BOSS 條還在但這一段整條黑（`layer=None`，`via=emptied`）→ 有效。
+     - `damage()=ok`：`drop ≥ boss_hp.FRIEND_EFFECTIVE_DROP`（0.216，**暫定**，友情部分扣血 n=0）→ 有效，否則效果差；但出手前剩血已低於門檻時沒打光就量不出夠不夠力 → 未知（照未知規則補試）；這時完全沒扣（`drop ≤ boss_hp.TOL`＝沒碰到 BOSS）仍算效果差。end 已量到、不是 cleared 的結論，之後夾了別的出手也照用。
+     - 血條被擋、讀不到、main16pm（沒驗證，讀值一律 None ⇒ 等於不試）、試打那發放了 SS、中間夾了別的出手 → 未知（不當零傷）。
+     - 防畫面變暗誤判：end 量到 cleared 的，下一次決策若同一波又讀到**同一個層色**，改用那一張重算。
+  3. 有效 → 本波有合理友情就繼續用（`phase="follow"`），沒有就 smart；效果差 → 本波照一般 smart、不再試；未知 → 本波最多補試 1 次（共 2 發），之後照一般 smart。同一顆球重拉不重算：loop 以 `fired_slot` 判重拉，中間夾了認不出輪到誰的畫面時 `eyes.turn_id` 會變，所以「同一顆球、之後沒再拉過（`mem["shots"]` 沒變）」也當重拉——回同一發試打（不放 SS）、不量，之前（例如球還沒飛時誤判 all_down）量到的作廢。沿用快取角度前一定核對球還在出手位置（每軸 ≤ `eyes.STILL` 0.012，和 `eyes.still` 判沒動同一個值），球動過就用這一張量、重新決策（紅線 5）。
+- **紀錄**：每發 `shots.jsonl` 多 `friend={wave, phase: trial|follow|skip, trial_n, before, layer, after, drop, result, reason, measure, ss, last}`（只在範圍內的 BOSS 波）；日誌寫試打、量到的結果與切換原因。
+- **已知限制**：慢裝置停球後的第一張 end 可能已經在敵人行動之後（BOSS 回血會讓扣血量偏少）；門檻暫定；書庫友情部分扣血沒有真實樣本（fixture 的部分扣血借非友情的讀值）；變暗只靠「下一回合同一層色」核對；**沒有實機驗證**。
