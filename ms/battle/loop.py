@@ -345,9 +345,12 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
             T.note_forward(act["why"], mem, last_tap_t)
             if "重開中斷" in act["why"]:
                 got = eyes.load(eyes_file(dev, mem_acc), last_tap_t)    # 接回打到一半的關卡：位置和輪次都重新看
+                mem.pop("wave", None)       # 接回：不知道打到第幾關，第一個讀到的 BATTLE 數字照收（BE.wave_step）
+                mem.pop("wave_fresh", None)
                 log_(f"[{dev.name}] 接回中斷的關卡：{got or '沒有上次記住的樣子'}")
             if act["why"].startswith("選擇隊伍：出擊"):
                 eyes.start(last_tap_t)
+                mem["wave"], mem["wave_fresh"] = 1, True     # 自己按出擊的新一場從 BATTLE 1 開始：之後只收 +1、+2（BE.wave_step）
                 if os.path.exists(eyes_file(dev, mem_acc)):
                     os.remove(eyes_file(dev, mem_acc))      # 開新的一場：上一場記的不能用
                 if last_eyes_file(dev, mem_acc) and os.path.exists(last_eyes_file(dev, mem_acc)):
@@ -378,8 +381,11 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
                 strip = deck_slot(dev.last_png, dev.name) if dev.last_png else None
             except Exception as e:
                 mem.setdefault("strip_err", log_(f"[{dev.name}] 橘色條讀不到：{e}") or True)
-            battle = BE.battle_no(items)
-            slot = eyes.see(dev.last_png, items, t_cap, strip)
+            battle = BE.battle_no(items)            # 這張讀到的（紀錄照原樣寫）
+            # 換算過的波次：讀不到 None、不合理（變小、跳太多）沿用目前這一波；開場、收圖、友情試打都用這個（BE.wave_read）
+            # 新的一場還沒有人射過（eyes.fresh；射過、中斷、兩張不像開場都會關掉）：波次不可能變，目前波次不動
+            mem["wave"], wave = BE.wave_read(mem.get("wave"), battle, hold=bool(mem.get("wave_fresh")) and eyes.fresh)
+            slot = eyes.see(dev.last_png, items, t_cap, strip, wave=wave)
             save_eyes()
             if eyes.used_old and not mem.get("old_logged"):
                 mem["old_logged"] = True
@@ -393,7 +399,7 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
             if fired_t and eyes.all_down and now - fired_t >= AIM_FRESH_S:
                 rec.settled(eyes.balls(t_cap))              # 四張卡都回到原位：球停了，敵人還沒動
                 if FT.KEY in mem:
-                    FT.on_end(dev, mem, rec, battle, log_)  # 弱關 BOSS 友情試打：這一刻量停球後的 BOSS 血條（只量一次）
+                    FT.on_end(dev, mem, rec, wave, log_)  # 弱關 BOSS 友情試打：這一刻量停球後的 BOSS 血條（只量一次）
             other = slot if slot and slot != fired_slot else None
             rec.observe({n: (p[0], p[1], p[2], dev.name) for n, p in eyes.balls().items()} if other else {}, other, battle)
             if slot is None:
@@ -483,7 +489,7 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
                         from ms.screens import library as LIB
                         if screens is LIB and target.get("source") == "library_sweep":
                             from ms.battle import collect as CL
-                            stall = CL.stall(dev, mem, mem_acc, slot, balls, battle, eyes.turn_id, log_)
+                            stall = CL.stall(dev, mem, mem_acc, slot, balls, wave, eyes.turn_id, log_)
                     except Exception as e:
                         log_(f"[{dev.name}] 收圖模式載入失敗，照智慧戰術：{type(e).__name__}: {e}")
                 combo = lambda: TC.plan_combo(dev, target, slot, balls, mem_acc.get("key") or "", mem.get("helper_kind") or "")
@@ -495,7 +501,7 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
                     pick, why = stall, ""
                 elif FT.in_scope(screens, target, aim):
                     # 弱關 BOSS 先試友情（只限書庫「極」、smart、全自動；收圖模式接手的那一發不會走到這裡），見 ms/battle/friend_trial.py
-                    pick, why = FT.choose(dev, mem, slot, balls, battle, eyes.turn_id, choose, combo, log_)
+                    pick, why = FT.choose(dev, mem, slot, balls, wave, eyes.turn_id, choose, combo, log_)
                 else:
                     pick, why = choose()
                 if not pick:

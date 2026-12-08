@@ -265,6 +265,9 @@ OPEN_CASES = (
     ("離開戰鬥畫面很久", [b(None)] + [{"screen": "loading"}] * 10 + [b(1, tag="x")] * 3, None, False),
     ("開場時很久沒看", [b(None), b(1, dt=BE.OPEN_GAP_S + 1, tag="x"), b(1, tag="x")], None, False),
     ("按出擊後很久才看到戰鬥", [{"screen": "loading", "dt": BE.OPEN_WAIT_S + 5}, b(1, tag="x"), b(1, tag="x")], None, False),
+    # 2026-12-08 main16pm：Vision 把 BATTLE 1 讀成 7（tools/fixtures/live_16pm_1208）。新的一場從 1 開始、只收 +1／+2：7 當成第 1 關
+    ("開場前兩張讀成 7（16PM 把 1 讀成 7）", [b(1, battle=7)] * 2 + [b(1, tag="x")] * 3, None, True),
+    ("開場一直讀成 7", [b(1, battle=7, tag="x")] * 3, None, True),
 )
 for what, vs, how, want_ in OPEN_CASES:
     LEARN.clear()
@@ -280,6 +283,40 @@ LEARN.clear()
 skips = []
 solo([b(1)] * 3 + [b(1, tag="x")] * 20, semi=lambda i: None if i.get("peek") else (skips.append(1) or {"skip": True}))
 check("開場：半自動選「我自己打」→ 之後不記", skips and not [x for x in LEARN if x[1] == "x"], (skips, LEARN))
+
+# ---------- 2b. 波次（BE.wave_read）：新的一場從 1 開始、還沒射過不動；接回第一個讀到的照收 ----------
+WAVES = []
+_wave_read = BE.wave_read
+
+
+def _spy_wave_read(cur, seen, hold=False):
+    out = _wave_read(cur, seen, hold)
+    WAVES.append((seen, hold, out))
+    return out
+
+
+BE.wave_read = _spy_wave_read
+LEARN.clear()
+solo([b(1, battle=7)] + [b(1, battle=2)] * 2 + [b(1, tag="x")] * 3)
+check("開場：讀成 7（當第 1 關）之後連續兩張第 2 關 → 之後不記", not [x for x in LEARN if x[1] == "x"], LEARN)
+WAVES.clear()
+solo([b(1, both, battle=2), b(1, both)] + [b(2, both, battle=2)] * 3)
+check("波次：開場第一張讀成 2（還沒射過，不動）→ 射過之後真的 2 照收",
+      WAVES and WAVES[0][1] is True and WAVES[0][2] == (1, 2) and WAVES[-1][2] == (2, 2) and not WAVES[-1][1], WAVES)
+WAVES.clear()
+solo([b(1, battle=7)] * 3 + [b(2, battle=3)] * 2, semi=lambda i: None if i.get("peek") else {"skip": True})
+check("波次：半自動「我自己打」之後不再當開場（hold 解除），讀到 3（+2）照收", WAVES and WAVES[-1][2] == (3, 3) and not WAVES[-1][1], WAVES)
+WAVES.clear()
+solo([b(1, battle=7)] * 2 + [b(1, battle=3)] * 2, paused=pause_at(3, 3))
+check("波次：開場暫停過（中斷）→ hold 解除，讀到 3 照收", WAVES and WAVES[-1][2] == (3, 3), WAVES)
+WAVES.clear()
+solo([{"screen": "resume"}] + [b(1, battle=3)] * 2 + [b(1, battle=2), b(1, battle=4)], start=False)
+check("波次：接回（不知道打到第幾關）→ 第一個讀到的 3 照收、2 不換、4 換",
+      [w[2][0] for w in WAVES] == [3, 3, 3, 4] and not any(w[1] for w in WAVES), WAVES)
+WAVES.clear()
+solo([b(1, battle=7)] * 2, start=False)
+check("波次：沒有按出擊（接續上一場）→ 第一個讀到的照收（7，和以前一樣）", WAVES and WAVES[0][2] == (7, 7), WAVES)
+BE.wave_read = _wave_read
 
 # 接回：記憶檔跟著帳號走，開新的一場和過關都要刪掉；真的射過就不能再當開場
 F.EYES_DIR = P.F.EYES_DIR = tempfile.mkdtemp()      # P.F＝ms.battle.loop：主迴圈本體在那裡（2026-12-07），patch 要打在那裡才生效

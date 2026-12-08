@@ -8,6 +8,7 @@
 3. 真圖＋真的 plan_combo（FakeDev）：找得到友情的出手前畫面開始試打、找不到的照 smart；end 時刻 on_end 用真的停球後畫面量；
    main16pm 真圖（12/8 起讀得到血條）：BOSS 條 → 試打、停球後血條消失 → 有效。
 4. 範圍判斷 in_scope、collect.wave_step 和原本的換波式子逐值相同。
+   （loop 傳進來的波次已經用 eyes.wave_read 換算過：新的一場從 1 開始、只收 +1／+2；整合測試第 6 節用 12/8 16PM live 讀值核對）
 5. 掛點整合（子行程，--loop-harness）：借 tools/test_battle_flow.py 的假裝置真的跑 loop.play_stage：試打那一發不放 SS、
    end 量測寫進那一發的紀錄、有效後跟著友情、next_turn 量測、收圖模式優先（stall 有 pick 時不試、不消耗狀態，交回後才試）、
    範圍外（非書庫／非極／非 smart／半自動／訓練冒險）完全不介入：不呼叫 friend_trial、紀錄沒有 friend 鍵、拉弓和沒有這個功能時一樣。
@@ -219,6 +220,33 @@ def _loop_harness() -> int:
         if aim == "smart" and not semi:
             ok(f"範圍外（{name}）：拉弓和一般單人完全一樣（智慧戰術 45°）、SS 照常問",
                ends(d) == ends(base) == [P45, P45] and d.ss_asked == base.ss_asked == 2, (ends(d), ends(base), d.ss_asked))
+    # 6. 波次（2026-12-08 16PM：BATTLE 1 讀成 7、4 讀不到；tools/fixtures/live_16pm_1208）：loop 把換算過的讀值給友情試打和收圖模式，
+    #    每發的波次照真的 BATTLE 走（開場那一發讀不到時下游還是 None）。每一顆：出手前兩張＋停球後一張，三張讀值一樣（N＝None）
+    def seq_views(raw):
+        vs = []
+        for k, r in enumerate(raw):
+            vs += turn(k % 4 + 1, bar=Y1, combo=False, battle=r) + end(bar=Y1, battle=r)
+        return vs
+
+    N_ = None
+    for name, raw, want in (("213205", [7, 2, 3, N_, 5, 5, 6, 6], [1, 2, 3, 3, 5, 5, 6, 6]),
+                            ("220005", [N_, 2, 3, N_, 5, 6], [N_, 2, 3, 3, 5, 6])):
+        d6 = play(L, LIBX, seq_views(raw))
+        fw = [(r.get("friend") or {}).get("wave") for r in d6.rows]
+        ok(f"波次（友情試打，{name} 的 live 讀值 {raw}）：每發 friend.wave＝{want}；紀錄的 battle 仍是原始讀值",
+           fw == want and [r.get("battle") for r in d6.rows] == raw, (fw, [r.get("battle") for r in d6.rows], d6.logs[-5:]))
+        WV = []
+
+        def rec_stall(dev, mem, mem_acc, slot, balls, battle, turn_, log):
+            st = mem.setdefault("trap_collect", CLX.new_state())
+            CLX.decide(st, "mine", 3, wave=battle, turn=turn_, me=slot, balls=balls,
+                       look=lambda: {"seen": False, "hp": None, "targets": [], "land": {}}, aspect=asp, field=None)
+            WV.append(st["wave"])
+            return None
+        d6c = play(L, LIBX, seq_views(raw), env="mine", stall=rec_stall)
+        ok(f"波次（收圖模式 collect.decide，{name}）：每發的波次＝{want}", WV == want and len(d6c.rows) == len(raw), (WV, len(d6c.rows)))
+    os.environ.pop("MS_TRAP_COLLECT", None)
+
     # 5. friend_trial 出錯：照智慧戰術、之後不再介入
     FTX.step = lambda st, **k: STEPS.append(1) or 1 / 0
     d5 = play(L, LIBX, turn(1, bar=G1, combo=True) + turn(2, bar=Y1, combo=True))

@@ -150,7 +150,7 @@ TEST_MAP = {
     'library_screens.py': ['test_library_unified_nav.py'],
     'ms/battle/loop.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_bond_nav.py', 'test_coop_nav.py',
                           'test_event_nav.py', 'test_route.py', 'test_training_nav.py', 'test_trap_collect.py',
-                          'test_friend_trial.py', 'test_tap_guard.py'],
+                          'test_friend_trial.py', 'test_tap_guard.py', 'test_wave_step.py'],
     'ms/core/safety.py': ['test_373_nav.py', 'test_battle_view.py', 'test_bond_nav.py', 'test_coop_nav.py',
                           'test_fujin_nav.py', 'test_ios_home_nav.py', 'test_library_nav.py', 'test_reizetsu_nav.py',
                           'test_rewards_nav.py', 'test_training_nav.py', 'test_zen_nav.py'],
@@ -183,7 +183,7 @@ TEST_MAP = {
     'turn_view.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_training_nav.py'],
     # Phase 3B：實體檔搬進 ms/ 後的路徑（測試仍是 import 根目錄舊名 shim，所以清單照舊名；舊 key 保留給 shim 被改時用）
     'ms/battle/eyes.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_bond_nav.py', 'test_event_nav.py', 'test_route.py',
-                          'test_device_y.py'],
+                          'test_device_y.py', 'test_wave_step.py', 'test_friend_trial.py'],
     'ms/battle/planner.py': ['test_battle_rules.py', 'test_route.py', 'test_smart_tactics.py', 'test_smart_live_1207.py', 'test_board_v2.py',
                              'test_trap_collect.py'],
     'ms/battle/review.py': ['test_battle_rules.py'],
@@ -195,9 +195,9 @@ TEST_MAP = {
     'ms/battle/smart.py': ['test_smart_tactics.py', 'test_smart_live_1207.py', 'test_countdown.py', 'test_board_v2.py',
                            'test_trap_collect.py'],
     # 2026-12-08 陷阱收集（collect.py，會決定拉弓方向；紅線檔）
-    'ms/battle/collect.py': ['test_trap_collect.py', 'test_friend_trial.py'],
+    'ms/battle/collect.py': ['test_trap_collect.py', 'test_friend_trial.py', 'test_wave_step.py'],
     # 2026-12-08 弱關 BOSS 友情試打（friend_trial.py，會決定拉弓方向、不放 SS；紅線檔）
-    'ms/battle/friend_trial.py': ['test_friend_trial.py'],
+    'ms/battle/friend_trial.py': ['test_friend_trial.py', 'test_wave_step.py'],
     # 2026-12-08 連點沒進展即停（tap_guard.py，loop 點擊前呼叫；AGENTS 紅線 5 SAME_TAP_LIMIT）
     'ms/battle/tap_guard.py': ['test_tap_guard.py', 'test_event_nav.py', 'test_training_nav.py', 'test_battle_flow.py'],
     # 2026-12-08 血量／愛心判斷（hp.py）；Milestone 5

@@ -1,6 +1,7 @@
 # live_16pm_1208：2026-12-08 晚上 16 Pro Max（main16pm）lib_sweep 實機的兩個異常
 
-兩案都還沒修（只存 fixture，沒有測試；修的時候再補會失敗→修好通過的測試）。
+A 案沒修（引擎安全停止是正確行為）。B 案的換波合理性已套用（下面「建議的最小修法」第 1 點）：`ms/battle/eyes.py` 的 `wave_step`／`wave_read`，
+測試 `tools/test_wave_step.py`（含本資料夾真圖 OCR）、`tools/test_battle_flow.py`（開場）、`tools/test_friend_trial.py`（loop 整合）。第 2 點（字形比對）沒做。
 座標都是遊戲座標（main16pm 的 rect 是 (0,0,1,1)，截圖 552×1200，等於原圖比例）。
 OCR 是引擎同一條路：`ms.core.devices.vision_ocr(png)` → 換遊戲座標（`Device.to_game`）→ `ms.battle.eyes.battle_no(items)`。
 jpg 是 `shot_log._jpg` 從當時的 `now.png` 轉存（quality 92）。重跑 jpg 的 OCR 和當時 shots.jsonl 記的 `battle` 大多一致，
@@ -55,7 +56,7 @@ jpg 是 `shot_log._jpg` 從當時的 `now.png` 轉存（quality 92）。重跑 j
 - `Eyes` 開場：讀到 7 算不像開場（見 A 的次要因素）。
 - 4 讀不到只會讓那一波晚一點／不被認出（3→5），不會鎖死。
 
-### 建議的最小修法（未套用，待另一輪審）
+### 建議的最小修法（第 1 點已套用；另加：新的一場還沒有人射過時目前波次不動，開場只讀錯一張 2 不會鎖在 2；第 2 點沒做）
 
 1. 換波合理性（`wave_step` 或呼叫端）：新開的單人場（按出擊、不是接回）目前波次直接當成 1；之後只接受 cur+1、cur+2
    （保留 4 讀不到時 3→5 合法），變小或跳太多照舊不換（保留 2↔3 跳動防護）。接回時沒有目前波次，第一個讀到的照舊接受。

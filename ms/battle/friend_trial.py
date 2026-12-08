@@ -9,7 +9,8 @@
   stall 回 None 但收圖對這一波還沒結束（collect.wave_open：上限沒用完、HP 沒鎖存、還沒拍夠；例如 BOSS 倒數 1 暫時不拖）
   也不接手：照原本 smart、不量、不動試打狀態。收圖對本波結束（拍夠／拖滿／HP 鎖存／整場上限）或 MS_TRAP_COLLECT 沒設才開始試打。
 
-每一波（波次＝左下角 BATTLE 數字，換波規則和收圖模式共用 collect.wave_step：只有變大才換波；讀不到 None 不換波）：
+每一波（波次＝loop 換算過的 BATTLE 數字 eyes.wave_read：新的一場從 1 開始、只收 +1／+2、誤讀沿用目前這一波；
+換波規則和收圖模式共用 collect.wave_step：只有變大才換波；讀不到 None 不換波）：
 1. 待試（pending）：出手前 boss_hp.read 讀到 BOSS 條（有層色）、這張讀得到 BATTLE 數字，而且 planner.combo 真的找到撞 ≥2 顆
    隊友的方向（tactics.plan_combo；退回「撞最近一顆隊友」不算）→ 這一發就是試打（kind="combo"、不放 SS）。
    找不到合理友情：這回合完全照原本 smart（smart 自己選了撞兩個隊友也一樣：不登記、不量、SS 照原本規則）、狀態維持待試、

@@ -17,8 +17,9 @@ AGENTS.md 紅線 5「禁止固定角度、盲射」對一般情況完全有效�
 
 每一發出手前（loop 已經有這一回合的截圖、球位、輪到誰；*_before.jpg 照常由 shot_log 存）依序判斷，任一條不過就「不拖」，
 交回正常 smart（tactics.choose）：
-1. 整場已拖 < TOTAL_MAX、當波已拖 < 每波上限。波次＝左下角 BATTLE 數字（eyes.battle_no，loop 每張戰鬥畫面都讀）；
-   數字**變大**才算換波、當波計數歸零；變小（2↔3 誤讀跳動）或讀不到（None）一律沿用上一個（不歸零也不換波），
+1. 整場已拖 < TOTAL_MAX、當波已拖 < 每波上限。波次＝loop 換算過的 BATTLE 數字（eyes.wave_read，每張戰鬥畫面都算：
+   自己按出擊的新一場從 1 開始、只收 +1／+2，開場 1 讀成 7 這種誤讀換成目前這一波；讀不到是 None）；
+   數字**變大**才算換波、當波計數歸零；變小或讀不到（None）一律沿用上一個（不歸零也不換波），
    誤讀不能繞過每波上限（wave_step；ms/battle/friend_trial.py 的弱關 BOSS 友情試打共用同一個規則）。
 2. 當波還沒拍夠：ONNX（detector.detect(include_unreliable=True)，目標類別門檻 DET_CONF＝0.35）在當波 ≥SEEN_ENOUGH（3）個回合的
    出手前畫面認到目標類別就不再拖。只是提早停的提示（這幾類模型不可靠），主要煞車是上限。
@@ -245,8 +246,10 @@ def choose_dir(start: Tuple[float, float], allies: Dict[int, Tuple[float, float]
 
 
 def wave_step(cur: Optional[int], seen: Optional[int]) -> Tuple[Optional[int], bool]:
-    """換波規則（收圖模式和弱關 BOSS 友情試打 friend_trial 共用）：(目前這一波, 這張讀到的 BATTLE 數字) →（這一波, 是不是換波）。
-    數字**變大**（或還沒有目前這一波）才算換波；變小（2↔3 誤讀跳動）或讀不到（None）沿用上一個、不換波。"""
+    """換波規則（收圖模式和弱關 BOSS 友情試打 friend_trial 共用）：(目前這一波, 這張的波次) →（這一波, 是不是換波）。
+    這張的波次是 loop 換算過的（eyes.wave_read：+1／+2 合理性在那裡，只會變大），不是單張 OCR；
+    數字**變大**（或還沒有目前這一波）才算換波；變小或讀不到（None）沿用上一個、不換波。
+    這裡不再限制 +1／+2：收圖、試打不是每張都會被呼叫（中間幾波可能都沒輪到），限制了會漏掉真的換波。"""
     if seen is not None and (cur is None or seen > cur):
         return seen, True
     return cur, False

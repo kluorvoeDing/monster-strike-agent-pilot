@@ -13,13 +13,14 @@
   離開過＝射出去了（就算又停回原位附近），同一回合不管多久都不能再拉，不然可能剛好換人、用舊方向射了下一顆。
   多人房可能漏看別人，所以輪次變過、滿 MOVED_S 秒才能再拉；單人四顆都看得到，要中斷過（暫停…）才行。
 - 開場只在自己按了出擊之後到「第一次出手、輪到別顆、不是第 1 關、中斷」之前算（opening），關掉就不會再打開。
+- 第幾關用呼叫端換算過的波次（see 的 wave＝wave_read 的讀值）；沒給才用這張的 battle_no（連線、刷羈絆）。
 """
 import os
 import pickle
 import re
 import sys
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from ms import ROOT as HERE
 sys.path.insert(0, HERE)
@@ -46,6 +47,30 @@ def battle_no(items: List[Dict[str, Any]]) -> Optional[int]:
         return None
     n = next((S.norm(i["text"]) for i in items if i is not b and i["x"] < 0.15 and 0 < i["y"] - b["y"] < 0.035), "")
     return int(n) if re.fullmatch(r"[0-9]{1,2}", n) and 1 <= int(n) <= 20 else None      # 「①」的 isdigit() 也是 True
+
+
+WAVE_JUMPS = (1, 2)      # 換波只收比目前大 1 或 2（4 讀不到時 3→5 合法）
+OCR = object()           # Eyes.see 的 wave 沒給：用這張的 battle_no
+
+
+def wave_step(cur: Optional[int], seen: Optional[int]) -> Tuple[Optional[int], bool]:
+    """BATTLE 數字合理性（單人主迴圈每張戰鬥畫面用一次）：(目前的波次, 這張讀到的 battle_no) →（波次, 是不是換波）。
+    目前的波次：自己按出擊的新一場從 1 開始；接回、還沒讀到過（None）時第一個讀到的照收。
+    之後只收 cur+1、cur+2；變小（2↔3 跳動）、跳太多（main16pm 開場把 1 讀成 7）、讀不到（None）都不換波。"""
+    if seen is None:
+        return cur, False
+    if cur is None or seen - cur in WAVE_JUMPS:
+        return seen, True
+    return cur, False
+
+
+def wave_read(cur: Optional[int], seen: Optional[int], hold: bool = False) -> Tuple[Optional[int], Optional[int]]:
+    """→（新的目前波次, 這張給下游用的讀值）。讀值：讀不到＝None（下游照「讀不到」處理）；讀到但不合理＝目前波次；
+    合理＝讀到的。下游（Eyes 開場、收圖模式、友情試打）拿到的讀值不會比目前波次小，所以它們「變大才換波」不會被誤讀卡住。
+    hold：自己按出擊的新一場、還沒有人射過（單人只有自己會射，波次不可能變）：讀值照算，目前波次不動
+    （開場只讀錯一張 2 時，Eyes 照舊只算一張不像開場，不會把整場鎖在 2）。"""
+    w, _ = wave_step(cur, seen)
+    return (cur if hold else w), (None if seen is None else w)
 
 
 class Eyes:
@@ -227,9 +252,11 @@ class Eyes:
             if self.misses >= OLD_TRIES:
                 self.old = None
 
-    def see(self, png: str, items: List[Dict[str, Any]], t: float, strip_slot: Optional[int] = None) -> Optional[int]:
+    def see(self, png: str, items: List[Dict[str, Any]], t: float, strip_slot: Optional[int] = None, wave: Any = OCR) -> Optional[int]:
         """t：開始截圖的時間。strip_slot：橘色條（deck_slot）認到的。回輪到第幾顆。
+        wave：這張是第幾關（單人主迴圈傳 wave_read 換算過的讀值，None＝讀不到）；沒給就用這張的 battle_no（連線、刷羈絆）。
         讀圖失敗就不知道輪到誰（回 None，不能只靠橘色條），原因放在 err。"""
+        bn = battle_no(items) if wave is OCR else wave
         done = time.time()
         gap = max(t - self.seen_t, done - self.done_t) if self.seen_t else 0.0
         self.done_t = done
@@ -259,14 +286,14 @@ class Eyes:
             known = {**text, **labels}
             # 單人只有自己會射（fired() 會關掉），所以要看到兩張不像開場（中間沒有清楚看到第 1 關、第 1 顆）才算：2026-12-01 17:01 iPhone 8
             # 卡片還在進場，第一張就認錯，之後永遠不記球的樣子，一發都沒射。多人房別人可能已經射過，一張就算
-            odd = slot not in (None, 1) or battle_no(items) not in (None, 1)
+            odd = slot not in (None, 1) or bn not in (None, 1)
             if odd:
                 self.odd += 1
                 self.tracker._open = []              # 前後的畫面不能混在一起記
-            elif slot == 1 and battle_no(items) == 1:
+            elif slot == 1 and bn == 1:
                 self.odd = 0                         # 清楚看到第 1 關、第 1 顆才重算，認不出的不算
             if odd and self.opening:
-                self.open_why = f"第 {self.odd} 張看到輪到第 {slot or '?'} 顆、第 {battle_no(items) or '?'} 關"
+                self.open_why = f"第 {self.odd} 張看到輪到第 {slot or '?'} 顆、第 {bn or '?'} 關"
             if self.odd >= (2 if self.solo else 1):
                 self.opening = self.fresh = False
         except Exception as e:
@@ -282,7 +309,7 @@ class Eyes:
                     self.next_slot = slot
                 else:
                     self.next_slot = None
-                if self.opening and slot == 1 and battle_no(items) == 1:
+                if self.opening and slot == 1 and bn == 1:
                     self.tracker.learn(a, known, self.round if self.round_slot == slot else self.round + 1)
                 if self.solo and slot is not None and slot == self.round_slot:
                     self.tracker.learn_labels(a, labels, self.round)
