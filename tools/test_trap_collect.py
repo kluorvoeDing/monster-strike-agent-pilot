@@ -2,7 +2,8 @@
 
 1. 開關沒開（MS_TRAP_COLLECT 沒設或不合法）：stall() 什麼都不做（不碰裝置、不寫 mem）；loop.py 沒有在模組層 import collect；
    智慧戰術對真實出手前截圖（tools/fixtures/smart_1208、smart_1207）的決定和有沒有設環境變數無關（smart.py 不看這個開關）。
-2. 開啟時：方向避開隊友（真實截圖＋合成球位，獨立重算路線離隊友的距離）、兩個方向都擋住不拖、每波上限、換波歸零
+2. 開啟時：方向避開隊友（真實截圖＋合成球位，獨立重算前 1500u 路線離隊友的距離；clean＞85u、best-effort 只碰 1 顆、
+   ≥2 顆不拖、best-effort 排序；回歸 tools/fixtures/trap_collect_1208 iPhone 7 實機圖）、兩個方向都擋住不拖、每波上限、換波歸零
    （只有 BATTLE 數字變大才換波，2↔3 誤讀跳動不能繞過上限）、整場上限、HP 低／讀不到不拖、HP 鎖存（讀到一次 <52% 整場不拖）、
    BOSS 攻擊倒數 1 不拖（小怪倒數 1、讀不到不擋）、當波認到目標類別 3 個回合後不拖、同一回合重拉不重算、少一顆隊友不拖、
    只限書庫關（source＝library_sweep）、例外接住。
@@ -209,11 +210,42 @@ def rows1208():
 ROWS = rows1208()
 
 
-def min_clear(start, deg, allies, targets, kind, land=None):
-    """獨立重算：這個方向（CHECK_U 長的路線）離每顆隊友最近的球心距（u）。"""
-    path = RP.trace(start, deg, targets, kind, ASP, max_hits=CL.MAX_SEG, field=FIELD, path_u=CL.check_u(), land=land or {})
-    pts = [RP.to_u(x, y, ASP) for x, y in path]
-    return min(min(RP._seg_d(RP.to_u(a[0], a[1], ASP), p, q)[0] for p, q in zip(pts, pts[1:])) for a in allies.values())
+AVOID = 1500.0                  # 規格（2026-12-08）：只看路線前 1500u；門檻 2×BALL_R＋5＝85u（這裡獨立寫死，不讀 collect 的常數）
+THR = 2 * RP.BALL_R + 5
+
+
+def ally_d(start, deg, allies, targets, kind, land=None, asp=ASP, field=FIELD):
+    """獨立重算：這個方向（前 AVOID 長的路線）離每顆隊友最近的球心距 {隊友號: u}；路線提早停回 None。"""
+    path = RP.trace(start, deg, targets, kind, asp, max_hits=CL.MAX_SEG, field=field, path_u=AVOID, land=land or {})
+    pts = [RP.to_u(x, y, asp) for x, y in path]
+    if sum(math.dist(p, q) for p, q in zip(pts, pts[1:])) < AVOID - 5:
+        return None
+    return {n: min(RP._seg_d(RP.to_u(a[0], a[1], asp), p, q)[0] for p, q in zip(pts, pts[1:])) for n, a in allies.items()}
+
+
+def min_clear(start, deg, allies, targets, kind, land=None, asp=ASP, field=FIELD):
+    d = ally_d(start, deg, allies, targets, kind, land, asp, field)
+    return -1.0 if d is None else min(d.values())
+
+
+def verify_pick(p, start, allies, targets, kinds, land=None, asp=ASP, field=FIELD):
+    """獨立驗證選到的方向（前後 1° × 球型）：回 (通過?, 說明)。clean＝每條都離隊友 >85u；best_effort＝聯集只碰 1 顆、就是 why 寫的那顆。"""
+    if min(abs(p["deg"] - 90), abs(p["deg"] - 270)) > 10:
+        return False, f"方向 {p['deg']} 超出 90°/270° ±10°"
+    hit, lo = set(), math.inf
+    for k in kinds:
+        for j in (-1, 0, 1):
+            d = ally_d(start, (p["deg"] + j) % 360, allies, targets, k, land, asp, field)
+            if d is None:
+                return False, f"{k} {p['deg'] + j}° 路線提早停"
+            hit |= {n for n, v in d.items() if v <= THR}
+            lo = min(lo, min(d.values()))
+    tier, why = p["collect"]["tier"], p["why"]           # decide() 回的 pick
+    if tier == "clean":
+        return (not hit and lo > THR and "best-effort" not in why), f"clean：最近 {lo:.0f}u、碰到 {sorted(hit)}"
+    if tier == "best_effort":
+        return (len(hit) == 1 and f"best-effort：可能碰到第 {next(iter(hit))} 顆隊友（約 " in why), f"best-effort：碰到 {sorted(hit)}；{why}"
+    return False, f"tier 不明 {tier}"
 
 
 FULL_HP = {"ratio": 0.518, "at_least": True, "low": None, "why": "HP 至少 52%"}
@@ -299,20 +331,91 @@ check("合成球位：正上的垂直走廊空著 → 拖，方向 90°", p is n
 if p:
     allies = {n: b for n, b in SYN.items() if n != 1}
     cl = min(min_clear(SYN[1], (p["deg"] + j) % 360, allies, [], k) for j in (-1, 0, 1) for k in ("bounce", "pierce"))
-    check(f"獨立重算：前後 1° 離隊友最近 {cl:.0f}u > {CL.clear_u():g}u", cl > CL.clear_u(), cl)
+    check(f"獨立重算：前後 1°、前 {AVOID:g}u 離隊友最近 {cl:.0f}u > {THR:g}u", cl > THR, cl)
+    check("常數照規格：只看前 1500u、門檻 85u（2×BALL_R＋5）、best-effort 最多 1 顆",
+          CL.check_u() == AVOID and CL.clear_u() == THR and CL.BE_MAX_ALLIES == 1, (CL.check_u(), CL.clear_u(), CL.BE_MAX_ALLIES))
     check("pick 格式同 tactics.choose、kind＝collect、可轉 JSON",
           set(p) >= {"deg", "kind", "target", "why", "fallback", "route"} and p["kind"] == "collect"
           and p["fallback"] == "" and json.dumps(p, allow_nan=False) is not None, p)
     check("why 明寫「收圖模式：拖回合（第 1/3 發，目標 mine，方向 90°）」",
           "收圖模式：拖回合（第 1/3 發，目標 mine，方向 90°）" in p["why"], p["why"])
+    check("clean：tier＝clean、why 沒有 best-effort", p["collect"]["tier"] == "clean" and "best-effort" not in p["why"], p["why"])
 
-# 隊友擋在自己正上方的走廊（同一直行）：正上正下來回都會經過它，±10° 也會掃到 → 不拖
+# 隊友在自己正上方同一直行：正上（90°）一定碰到；前 1500u 內偏角可以避開 → clean，但不會選 90°
 SYN2 = {1: (0.15, 0.55), 2: (0.15, 0.30), 3: (0.75, 0.50), 4: (0.90, 0.40)}
 p2, why2 = run(CL.new_state(), 1, balls=SYN2)
-check("隊友在同一直行：兩個方向都不行 → 不拖（原因寫明第 2 顆）", p2 is None and "都會碰到隊友" in why2 and "第 2 顆" in why2, why2)
+c2 = CL.dir_check(SYN2[1], 90.0, {n: b for n, b in SYN2.items() if n != 1}, [], ("bounce",), ASP, FIELD, {}, ())
+ok2, info2 = verify_pick(p2, SYN2[1], {n: b for n, b in SYN2.items() if n != 1}, [], ("bounce",)) if p2 else (False, why2)
+check("隊友在同一直行：90° 會碰到第 2 顆（不 clean）；改選的方向獨立重算 clean", not c2["ok"] and 2 in c2["hits"] and p2 is not None
+      and p2["deg"] != 90.0 and p2["collect"]["tier"] == "clean" and ok2, (c2["why"], info2))
 
-# 真實截圖（smart_1208，iPhone 8 A28 反射隊）：每一張，選到的方向獨立重算都不碰隊友；擋住的回 None
-n_pick = n_none = 0
+# best-effort：隊友在正上、正下各一顆 → 沒有 clean；有方向只碰 1 顆 → 拖，why 寫「best-effort：可能碰到第 N 顆隊友（約 Xu 處）」
+SYN3 = {1: (0.5, 0.45), 2: (0.5, 0.25), 3: (0.5, 0.65), 4: (0.9, 0.40)}
+al3 = {n: b for n, b in SYN3.items() if n != 1}
+st3 = CL.new_state()
+p3b, why3b = run(st3, 1, balls=SYN3)
+ok3, info3 = verify_pick(p3b, SYN3[1], al3, [], ("bounce",)) if p3b else (False, why3b)
+check("best-effort（上下各一顆隊友）：拖、tier＝best_effort、獨立重算前後 1° 合起來只碰 1 顆、why 寫明是哪一顆", p3b is not None
+      and p3b["collect"]["tier"] == "best_effort" and ok3 and st3["total"] == 1, info3)
+if p3b:
+    import re  # noqa: E402
+    m = re.search(r"best-effort：可能碰到第 (\d) 顆隊友（約 (\d+)u 處）", p3b["why"])
+    check("best-effort why 字樣「best-effort：可能碰到第 N 顆隊友（約 Xu 處）」，Xu ≤ 1500", m is not None and 0 <= int(m.group(2)) <= AVOID,
+          p3b["why"])
+    check("best-effort 方向仍在 90°／270° ±10° 內", min(abs(p3b["deg"] - 90), abs(p3b["deg"] - 270)) <= 10, p3b["deg"])
+# 球型未知（貫通、反射都算）也一樣只碰 1 顆
+p3u, _ = run(CL.new_state(), 1, balls=SYN3, kind="")
+ok3u, info3u = verify_pick(p3u, SYN3[1], al3, [], ("pierce", "bounce")) if p3u else (False, "不拖")
+check("best-effort、球型未知：兩種球型 × 前後 1° 合起來只碰 1 顆", ok3u, info3u)
+
+# ≥2 顆：左邊緊貼一顆（每個方向一出手就擦到）＋上下各一顆 → 每個方向都碰 ≥2 顆 → 不拖、不計次數
+SYN4 = {1: (0.5, 0.45), 2: (0.5, 0.25), 3: (0.5, 0.65), 4: (0.43, 0.45)}
+st4 = CL.new_state()
+p4b, why4b = run(st4, 1, balls=SYN4)
+al4 = {n: b for n, b in SYN4.items() if n != 1}
+two = all(len({n for n, v in (ally_d(SYN4[1], (b0 + s * o + j) % 360, al4, [], "bounce") or {}).items() if v <= THR}) >= 2
+          for b0 in (90, 270) for o in CL.OFFSETS for s in (1, -1) for j in (0,))
+check("獨立重算：合成球位每個候選方向都碰 ≥2 顆隊友", two)
+check("每個方向都碰 ≥2 顆隊友（combo 友情會清場）→ 不拖、不計次數，原因寫「都會碰到隊友」「至少 2 顆」",
+      p4b is None and "都會碰到隊友" in why4b and "至少 2 顆" in why4b and st4["total"] == 0 and st4["wave_n"] == 0, why4b)
+
+# best-effort 排序（換掉 dir_check，直接給每個方向的結果）
+_real_dc = CL.dir_check
+
+
+def fake_dc(table):
+    def f(start, deg, *a, **k):
+        r = table.get(round(deg % 360, 1), {"hits": {2: 10.0, 3: 20.0}})      # 沒列的方向：碰 2 顆（不可用）
+        r = dict({"ok": False, "stop": False, "clear": 0.0, "foes": 0, "path": [], "why": f"{deg:g}° 測試"}, **r)
+        return r
+    return f
+
+
+def be_pick(table):
+    CL.dir_check = fake_dc(table)
+    try:
+        return CL.choose_dir((0.5, 0.5), {2: (0, 0), 3: (0, 0), 4: (0, 0)}, [], ("bounce",), ASP, FIELD, {}, ())
+    finally:
+        CL.dir_check = _real_dc
+
+
+for name, table, want in (
+        ("1 顆可用、2 顆不可用", {92.0: {"hits": {2: 50.0, 3: 900.0}}, 95.0: {"hits": {3: 100.0}}}, 95.0),
+        ("同樣碰 1 顆：第一次碰到的路程遠的優先", {92.0: {"hits": {3: 300.0}}, 265.0: {"hits": {2: 900.0}}}, 265.0),
+        ("路程一樣：經過敵人少的優先", {92.0: {"hits": {3: 300.0}, "foes": 3}, 100.0: {"hits": {2: 300.0}, "foes": 1}}, 100.0),
+        ("全部同分：偏角小的優先（就算是 270° 那邊）", {98.0: {"hits": {3: 300.0}}, 273.0: {"hits": {2: 300.0}}}, 273.0),
+        ("偏角也一樣：90° 優先", {93.0: {"hits": {3: 300.0}}, 273.0: {"hits": {2: 300.0}}}, 93.0),
+        ("路線提早停（傳送洞）的不用，就算只碰 1 顆", {92.0: {"hits": {3: 900.0}, "stop": True}, 95.0: {"hits": {3: 100.0}}}, 95.0),
+        ("有 clean 就用 clean（就算偏角大、best-effort 偏角小）", {90.0: {"hits": {3: 900.0}}, 280.0: {"ok": True, "hits": {}}}, 280.0),
+        ("全部 ≥2 顆或提早停 → 不拖", {92.0: {"hits": {3: 900.0}, "stop": True}}, None)):
+    got, w = be_pick(table)
+    check(f"best-effort 排序：{name} → {want}", (got and got["deg"]) == want and (want is None or got["tier"] == (
+        "clean" if table.get(want, {}).get("ok") else "best_effort")) and (want is not None or "至少 2 顆" in w), (got and got["deg"], w))
+got, _ = be_pick({92.0: {"hits": {3: 300.0}}, 265.0: {"hits": {2: 900.0}}})
+check("best-effort 結果帶 ally（第幾顆）、at（約幾 u 處）", got and got["ally"] == 2 and got["at"] == 900.0, got)
+
+# 真實截圖（smart_1208，iPhone 8 A28 反射隊）：每一張，選到的方向依 tier 獨立驗證；擋住的回 None
+n_pick = n_none = n_be = 0
 for r in ROWS:
     a = V.load(r["png"], FULL)
     targets, land = SM.scene(a, "lib_notrap", balls=r["balls"])
@@ -322,20 +425,22 @@ for r in ROWS:
     allies = {n: b for n, b in r["balls"].items() if n != r["me"]}
     if p:
         n_pick += 1
-        cl = min(min_clear(r["balls"][r["me"]], (p["deg"] + j) % 360, allies, targets, "bounce", land) for j in (-1, 0, 1))
-        check(f"真實截圖第 {r['n']} 發（第 {r['me']} 顆）：選 {p['deg']:g}°，獨立重算離隊友 {cl:.0f}u > {CL.clear_u():g}u",
-              cl > CL.clear_u() and min(abs(p["deg"] - 90), abs(p["deg"] - 270)) <= 10, (p["deg"], cl))
+        n_be += p["collect"]["tier"] == "best_effort"
+        okv, info = verify_pick(p, r["balls"][r["me"]], allies, targets, ("bounce",), land)
+        check(f"真實截圖第 {r['n']} 發（第 {r['me']} 顆）：選 {p['deg']:g}°（{p['collect']['tier']}），獨立驗證通過", okv, info)
     else:
         n_none += 1
         check(f"真實截圖第 {r['n']} 發（第 {r['me']} 顆）：正上正下都會碰到隊友 → 不拖", "都會碰到隊友" in why, why)
-check(f"真實截圖 8 張：有拖得了的（{n_pick}），也有兩個方向都擋住的（{n_none}）", n_pick >= 1 and n_none >= 1, (n_pick, n_none))
-# 第 3 發（第 3 顆）已知兩個方向都擋住：固定成回歸
+check(f"真實截圖 8 張：拖得成 {n_pick} 張（best-effort {n_be}）≥ 6，也還有擋住的（{n_none}）", n_pick >= 6 and n_none >= 1,
+      (n_pick, n_none))
+# 第 3 發（第 3 顆）：上下都有隊友、每個方向都碰 ≥2 顆 → 固定成回歸
 r3 = ROWS[2]
 a3 = V.load(r3["png"], FULL)
 t3, l3 = SM.scene(a3, "lib_notrap", balls=r3["balls"])
 p3, why3 = CL.decide(CL.new_state(), "mine", 3, wave=3, turn=1, me=3, balls=r3["balls"], look=look_fn(targets=t3, land=l3),
                      aspect=ASP, field=FIELD, kind="bounce")
-check("真實截圖第 3 發：兩個方向都擋住 → 不拖、不計次數", p3 is None and "都會碰到隊友" in why3, why3)
+check("真實截圖第 3 發：兩個方向都擋住、best-effort 也都碰 ≥2 顆 → 不拖、不計次數", p3 is None and "都會碰到隊友" in why3
+      and "至少 2 顆" in why3, why3)
 # 真實截圖第 1 發（第 1 顆）：正 90° 前後 1° 會碰到隊友，偏 +2° 才安全 → 選最小偏角 92°
 r1 = ROWS[0]
 a1 = V.load(r1["png"], FULL)
@@ -347,10 +452,36 @@ p1r, _ = CL.decide(CL.new_state(), "mine", 3, wave=1, turn=1, me=1, balls=r1["ba
 check("真實截圖第 1 發：正 90° 不安全、改選最小偏角 92°（why 寫「偏上 +2°」）",
       not c90["ok"] and p1r is not None and p1r["deg"] == 92.0 and "偏上 +2°" in p1r["why"], (c90["why"], p1r and p1r["why"]))
 
-# 傳送洞擋在路上：路線提早停 → 之後去哪算不出來，當成不安全
+# 回歸（tools/fixtures/trap_collect_1208）：iPhone 7 lib_dw 實機 131416，舊規則 6 發全擋、陷阱 0 張；新規則要拖得成
+D_TC = os.path.join(FX, "trap_collect_1208")
+P7 = PROFILES["iphone7"]
+for line in open(os.path.join(D_TC, "shots.jsonl"), encoding="utf-8"):
+    d = json.loads(line)
+    bl = {int(k): tuple(v[:2]) for k, v in d["balls"].items()}
+    a = V.load(os.path.join(D_TC, f"20261208-131416_{d['n']:03d}_before.jpg"), FULL)
+    tg, ld = SM.scene(a, d["stage"], balls=bl)
+    st7 = CL.new_state()
+    p, why = CL.decide(st7, "damage_wall", 3, wave=d["battle"], turn=1, me=d["me"], balls=bl, look=look_fn(targets=tg, land=ld),
+                       aspect=P7["aspect"], field=P7["field"], kind="")
+    want_tier = "clean" if d["n"] == 1 else "best_effort"
+    okv, info = verify_pick(p, bl[d["me"]], {n: b for n, b in bl.items() if n != d["me"]}, tg, ("pierce", "bounce"), ld,
+                            P7["aspect"], P7["field"]) if p else (False, why)
+    check(f"回歸 iPhone 7 131416 第 {d['n']} 發（第 {d['me']} 顆、球型未知）：拖得成（{want_tier}）、方向在 90°/270° ±10°、獨立驗證通過",
+          p is not None and p["collect"]["tier"] == want_tier and okv and st7["total"] == 1, info)
+
+# 傳送洞擋在路上：路線提早停 → 之後去哪算不出來，當成不安全（clean、best-effort 都不用）
 hole_land = {"holes": [{"x": 0.15 * 750, "y": 0.30 * 1334}, {"x": 0.15 * 750, "y": 0.68 * 1334}]}     # land 的座標是 u
+for d0 in (90.0, 270.0):
+    ch = CL.dir_check(SYN[1], d0, {n: b for n, b in SYN.items() if n != 1}, [], ("bounce",), ASP, FIELD, hole_land, ())
+    check(f"走廊有傳送洞：{d0:g}° 路線提早停 → 不 clean、標 stop", not ch["ok"] and ch["stop"] and "傳送洞" in ch["why"], ch["why"])
 p_h, why_h = run(CL.new_state(), 1, look=look_fn(land=hole_land))
-check("正上、正下的走廊都有傳送洞：路線算不完 → 不拖", p_h is None and "傳送洞" in why_h, why_h)
+okh, infoh = verify_pick(p_h, SYN[1], {n: b for n, b in SYN.items() if n != 1}, [], ("bounce",), hole_land) if p_h else (True, why_h)
+check("走廊有傳送洞：若有選方向，獨立重算前 1500u 都沒有提早停（選的不是撞洞的方向）", okh, infoh)
+# 洞緊貼在自己正上、正下 150u：±10° 都會掉進去 → 兩層都不可用 → 不拖
+y0 = 0.55 * 1334
+near_holes = {"holes": [{"x": 0.15 * 750, "y": y0 - 150}, {"x": 0.15 * 750, "y": y0 + 150}]}
+p_h, why_h = run(CL.new_state(), 1, look=look_fn(land=near_holes))
+check("傳送洞緊貼在正上、正下：每個方向都提早停 → 不拖（best-effort 也不用）", p_h is None and "傳送洞" in why_h, why_h)
 
 # ================= 3. 上限、波次、HP、提示 =================
 print("— 上限與條件 —")

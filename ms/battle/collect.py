@@ -31,11 +31,16 @@ AGENTS.md 紅線 5「禁止固定角度、盲射」對一般情況完全有效�
 4. BOSS 攻擊倒數：盤面敵人用 countdown.attach_countdowns 寫入 cd；任何 boss=True 的目標 cd==1（下一回合就攻擊）就不拖。
    小怪 cd==1 不擋（要靠小怪行動放陷阱）；倒數讀不到（None）不擋。
    另外要看得到自己的球和另外 3 顆隊友（少一顆就不能保證不撞到）。
-5. 方向（choose_dir）：正上 90°、正下 270°，各自先試正的，不行再試 ±2°～±10° 找最小偏角。每個方向的前後 1°（JITTER）
-   都要不碰任何隊友：planner.trace 畫 CHECK_U（planner.PATHS 最長的一發 3637u）的路線，球型已知照球型、未知兩種都算
-   （反射的會被敵人框、盾彈開；貫通只看牆、方塊），每顆隊友球心離路線 > CLEAR_U（2×BALL_R＋15＝95u）。
-   路線在 CHECK_U 前就停（碰到傳送洞、轉送牆）＝之後去哪算不出來，當成不安全。兩個方向都找不到就不拖。
-   兩個方向都可以時，優先選路線經過的敵人較少的（次要），再選偏角小的，再選 90°。
+5. 方向（choose_dir）：只看正上 90°、正下 270° 各自 0、±2°～±10°（不會擴大到別的方向）。每個方向的前後 1°（JITTER）、
+   球型已知照球型、未知兩種都算（反射的會被敵人框、盾彈開；貫通只看牆、方塊），planner.trace 畫 AVOID_U（1500u，約上下來回一趟多）
+   長的路線。2026-12-08 改：原本要整條 3637u 都離隊友 >95u，實機 iPhone 7 lib_dw 6 發全擋、45 張真圖只 22% 拖得成；
+   一發實際走多遠本來就說不準（planner.PATHS 604～3637u），所以只管前 AVOID_U。分兩層：
+   - clean：所有變體（前後 1° × 球型）前 AVOID_U 內每顆隊友球心離路線 > CLEAR_U（2×BALL_R＋5＝85u），而且路線沒有提早停
+     （碰到傳送洞、轉送牆＝之後去哪算不出來，當成不安全）。每個基準方向取最小偏角；兩個都可以時，優先經過敵人少的，再偏角小的，再 90°。
+   - best-effort（clean 都找不到時）：同一批候選方向裡，所有變體前 AVOID_U 內會碰到的「不同隊友」取聯集，聯集 ≤1 顆才可用
+     （碰 ≥2 顆＝combo 友情、會清場，一律不用）；任一變體在 AVOID_U 內提早停也不可用。排序：碰到的隊友少 → 第一次碰到的路程遠
+     （各變體取最近的）→ 經過敵人少 → 偏角小 → 90°。why 寫「best-effort：可能碰到第 N 顆隊友（約 Xu 處）」。
+   兩層都找不到就不拖。
 6. 拖回合那一發：kind＝"collect"（loop 看到就不放 SS），why 明寫「收圖模式：拖回合（第 k/上限 發，目標 <類別>，方向 <角度>°）」；
    拉弓照 loop 原本的 pull_deg＋dev.drag（寫日誌的包裝）。同一回合重拉（球沒射出去）回同一發、不重算次數。
 7. 模組內任何例外都接住、回 None（交回正常 smart），loop.py 的掛點另外再包一層。
@@ -61,8 +66,10 @@ DET_CONF = 0.35
 BASES = (90.0, 270.0)           # 正上、正下
 OFFSETS = (0, 2, 3, 4, 5, 6, 7, 8, 9, 10)     # 偏角（度）：先正的，再 ±2～±10
 JITTER = (-1.0, 0.0, 1.0)       # 出手方向實測誤差約 1 度（同 planner.COMBO_JITTER）：前後 1 度都要不碰隊友
-CLEAR_MARGIN_U = 15.0
-MAX_SEG = 120                   # trace 最多幾段（正上正下 3637u 約 5 段；偏角撞側牆會多很多）
+CLEAR_MARGIN_U = 5.0            # 門檻＝2×BALL_R＋5＝85u（球心距；兩顆球碰得到是 2×BALL_R）
+AVOID_U = 1500.0                # 只檢查路線前這麼長（u）：約上下來回一趟多
+BE_MAX_ALLIES = 1               # best-effort 最多可能碰到幾顆不同隊友（≥2 顆＝combo 友情，不用）
+MAX_SEG = 120                   # trace 最多幾段（偏角撞側牆會多很多）
 
 
 def target_class(environ: Optional[Dict[str, str]] = None) -> Optional[str]:
@@ -88,8 +95,8 @@ def clear_u() -> float:
 
 
 def check_u() -> float:
-    from ms.battle import planner as RP
-    return float(max(RP.PATHS))
+    """方向檢查畫多長的路線（u）＝AVOID_U。"""
+    return float(AVOID_U)
 
 
 def hp_ok(hp: Any) -> Tuple[bool, str]:
@@ -119,24 +126,43 @@ def det_has(det: Any, cls: str, conf: float = DET_CONF) -> bool:
     return False
 
 
+def _first_hits(pts: List[Tuple[float, float]], allies: Dict[int, Tuple[float, float]], aspect: float,
+                thr: float) -> Tuple[Dict[int, float], float, Optional[int]]:
+    """路線（u 座標的轉折點）→（{隊友號: 第一次進入 thr 的路程 u}, 離最近隊友的球心距, 最近的是第幾顆）。"""
+    from ms.battle import planner as RP
+    hits: Dict[int, float] = {}
+    clear, near = math.inf, None
+    for n, b in allies.items():
+        au = RP.to_u(b[0], b[1], aspect)
+        cum = 0.0
+        for p, q in zip(pts, pts[1:]):
+            seg = math.dist(p, q)
+            d, t = RP._seg_d(au, p, q)
+            if d < clear:
+                clear, near = d, n
+            if n not in hits and d <= thr:
+                back = math.sqrt(max(0.0, thr * thr - d * d))
+                hits[n] = round(cum + max(0.0, t * seg - back), 1)
+            cum += seg
+    return hits, clear, near
+
+
 def _path_check(start: Tuple[float, float], deg: float, allies: Dict[int, Tuple[float, float]], targets: List[Dict[str, Any]],
                 kind: str, aspect: float, field: Sequence[float], land: Dict[str, Any], skills: Sequence[str]) -> Dict[str, Any]:
-    """一個方向、一種球型：{ok, clear（離最近隊友幾 u）, near（最近的是第幾顆）, foes（經過幾隻敵人）, path, why}。"""
+    """一個方向、一種球型，只看前 AVOID_U：{ok, stop（提早停）, clear（離最近隊友幾 u）, near（最近的是第幾顆）,
+    hits（{隊友號: 第一次進入 CLEAR_U 的路程}）, foes（經過幾隻敵人）, path, why}。"""
     from ms.battle import planner as RP
     want = check_u()
     path = RP.trace(start, deg, targets, kind, aspect, max_hits=MAX_SEG, field=field, path_u=want, land=land, skills=skills)
     pts = [RP.to_u(x, y, aspect) for x, y in path]
     L = sum(math.dist(p, q) for p, q in zip(pts, pts[1:]))
-    out: Dict[str, Any] = {"ok": False, "clear": 0.0, "near": None, "foes": 0, "path": path, "why": ""}
+    out: Dict[str, Any] = {"ok": False, "stop": False, "clear": 0.0, "near": None, "hits": {}, "foes": 0, "path": path, "why": ""}
     if len(pts) < 2 or L < want - 5.0:
+        out["stop"] = True
         out["why"] = f"{deg:g}° 路線只算得到 {L:.0f}u（碰到傳送洞／轉送牆或卡住），之後去哪算不出來"
         return out
-    clear, near = math.inf, None
-    for n, b in allies.items():
-        au = RP.to_u(b[0], b[1], aspect)
-        d = min(RP._seg_d(au, p, q)[0] for p, q in zip(pts, pts[1:]))
-        if d < clear:
-            clear, near = d, n
+    hits, clear, near = _first_hits(pts, allies, aspect, clear_u())
+    out["hits"] = hits
     out["clear"], out["near"] = (round(clear, 1) if math.isfinite(clear) else 9999.0), near
     foes = 0
     for e in targets:
@@ -144,7 +170,7 @@ def _path_check(start: Tuple[float, float], deg: float, allies: Dict[int, Tuple[
         if min(RP._seg_d((cx, cy), p, q)[0] for p, q in zip(pts, pts[1:])) <= max(hw, hh) + RP.BALL_R:
             foes += 1
     out["foes"] = foes
-    if clear <= clear_u():
+    if hits:
         out["why"] = f"{deg:g}° 會經過第 {near} 顆隊友（球心距 {clear:.0f}u ≤ {clear_u():g}u）"
         return out
     out["ok"] = True
@@ -153,27 +179,41 @@ def _path_check(start: Tuple[float, float], deg: float, allies: Dict[int, Tuple[
 
 def dir_check(start: Tuple[float, float], deg: float, allies: Dict[int, Tuple[float, float]], targets: List[Dict[str, Any]],
               kinds: Sequence[str], aspect: float, field: Sequence[float], land: Dict[str, Any], skills: Sequence[str]) -> Dict[str, Any]:
-    """一個方向：前後 JITTER 度、每一種可能的球型都要不碰隊友。回 {ok, clear（最小）, foes（最多）, path（正中、第一種球型）, why}。"""
-    worst: Dict[str, Any] = {"ok": True, "clear": math.inf, "foes": 0, "path": [], "why": ""}
+    """一個方向：前後 JITTER 度 × 每一種可能的球型（全部都算，不提早結束）。
+    回 {ok（全部 clean）, stop（任一提早停）, clear（最小）, hits（各變體碰到的隊友聯集，路程取最近）, foes（最多）,
+    path（正中、第一種球型）, why（第一個不 clean 的變體為什麼）}。"""
+    agg: Dict[str, Any] = {"ok": True, "stop": False, "clear": math.inf, "hits": {}, "foes": 0, "path": [], "why": ""}
     for kd in kinds:
         for j in JITTER:
             r = _path_check(start, (deg + j) % 360, allies, targets, kd, aspect, field, land, skills)
+            if j == 0 and not agg["path"]:
+                agg["path"] = r["path"]
             if not r["ok"]:
-                return dict(r, ok=False, why=(f"{'反射' if kd == 'bounce' else '貫通'}時" if len(kinds) > 1 else "") + r["why"])
-            worst["clear"] = min(worst["clear"], r["clear"])
-            worst["foes"] = max(worst["foes"], r["foes"])
-            if j == 0 and not worst["path"]:
-                worst["path"] = r["path"]
-    return worst
+                if agg["ok"]:
+                    agg["why"] = (f"{'反射' if kd == 'bounce' else '貫通'}時" if len(kinds) > 1 else "") + r["why"]
+                agg["ok"] = False
+            if r["stop"]:
+                agg["stop"] = True
+                continue
+            agg["clear"] = min(agg["clear"], r["clear"])
+            agg["foes"] = max(agg["foes"], r["foes"])
+            for n, u in r["hits"].items():
+                agg["hits"][n] = min(u, agg["hits"].get(n, math.inf))
+    if not math.isfinite(agg["clear"]):
+        agg["clear"] = 0.0
+    return agg
 
 
 def choose_dir(start: Tuple[float, float], allies: Dict[int, Tuple[float, float]], targets: List[Dict[str, Any]],
                kinds: Sequence[str], aspect: float, field: Sequence[float], land: Optional[Dict[str, Any]] = None,
                skills: Sequence[str] = ()) -> Tuple[Optional[Dict[str, Any]], str]:
-    """正上／正下各找最小偏角的安全方向 →（{deg, base, off, clear, foes, path}, ""），都不行回 (None, 原因)。"""
+    """正上／正下 ±10° 找方向（見模組說明第 5 條）→（{deg, base, off, tier, clear, foes, hits, path[, ally, at]}, ""），
+    都不行回 (None, 原因)。tier：clean＝前 AVOID_U 內不碰隊友；best_effort＝可能碰到 1 顆（ally 第幾顆、at 約幾 u 處）。"""
     land = land or {}
-    got: List[Tuple[int, int, int, Dict[str, Any]]] = []
+    clean: List[Tuple[int, int, int, Dict[str, Any]]] = []
+    be: List[Tuple[int, float, int, int, int, int, Dict[str, Any]]] = []
     fails: List[str] = []
+    k = 0
     for bi, base in enumerate(BASES):
         last = ""
         found = None
@@ -181,20 +221,27 @@ def choose_dir(start: Tuple[float, float], allies: Dict[int, Tuple[float, float]
             for sgn in ((1,) if off == 0 else (1, -1)):
                 deg = (base + sgn * off) % 360
                 r = dir_check(start, deg, allies, targets, kinds, aspect, field, land, skills)
+                cand = dict(r, deg=deg, base=base, off=sgn * off)
+                k += 1
                 if r["ok"]:
-                    found = dict(r, deg=deg, base=base, off=sgn * off)
-                    break
+                    if found is None:
+                        found = cand
+                    continue
                 last = last or r["why"]          # 寫進原因的是正的那個方向為什麼不行
-            if found:
-                break
+                if not r["stop"] and 1 <= len(r["hits"]) <= BE_MAX_ALLIES:
+                    n, at = min(r["hits"].items(), key=lambda t: t[1])
+                    be.append((len(r["hits"]), -at, r["foes"], off, bi, k, dict(cand, ally=n, at=at)))
         if found:
-            got.append((found["foes"], abs(found["off"]), bi, found))
+            clean.append((found["foes"], abs(found["off"]), bi, found))
         else:
             fails.append(f"{base:g}°±10° 都不行（例：{last}）")
-    if not got:
-        return None, "；".join(fails)
-    got.sort(key=lambda t: t[:3])
-    return got[0][3], ""
+    if clean:
+        clean.sort(key=lambda t: t[:3])
+        return dict(clean[0][3], tier="clean"), ""
+    if be:
+        be.sort(key=lambda t: t[:6])
+        return dict(be[0][6], tier="best_effort"), ""
+    return None, "；".join(fails) + f"；best-effort 也沒有：每個方向都會碰到至少 {BE_MAX_ALLIES + 1} 顆隊友或路線提早停"
 
 
 def new_state() -> Dict[str, Any]:
@@ -289,11 +336,17 @@ def decide(state: Dict[str, Any], cls: str, cap: int, *, wave: Optional[int], tu
     kt = {"pierce": "貫通", "bounce": "反射"}.get(kind, "球型未知，貫通、反射都算")
     side = "上" if best["base"] == 90 else "下"
     off_txt = f"正{side}" if best["off"] == 0 else f"偏{side} {best['off']:+d}°"
+    if best.get("tier") == "best_effort":
+        near_txt = (f"best-effort：可能碰到第 {best['ally']} 顆隊友（約 {best['at']:.0f}u 處），"
+                    f"前 {AVOID_U:g}u 內不會碰到別顆隊友（正上正下都找不到完全不碰的方向）")
+    else:
+        near_txt = f"前後 1°、前 {AVOID_U:g}u 內離隊友最近 {best['clear']:.0f}u（> {clear_u():g}u）"
     detail = (f"{wtxt}；整場第 {st['total']}/{TOTAL_MAX} 發；{hp_txt}；{off_txt}，"
-              f"前後 1° 離隊友最近 {best['clear']:.0f}u（> {clear_u():g}u）、經過敵人 {best['foes']} 隻（{kt}）；"
+              f"{near_txt}、經過敵人 {best['foes']} 隻（{kt}）；"
               f"當波已認到{CLASS_ZH.get(cls, cls)} {st['wave_seen']} 個回合")
     pick = {"deg": deg, "kind": KIND, "target": None, "why": f"第 {me} 顆 {head}；{detail}", "fallback": "", "route": None,
-            "collect": {"cls": cls, "wave": st["wave"], "n": st["wave_n"], "cap": cap, "total": st["total"], "head": head}}
+            "collect": {"cls": cls, "wave": st["wave"], "n": st["wave_n"], "cap": cap, "total": st["total"], "head": head,
+                        "tier": best.get("tier", "clean")}}
     st["turn"], st["pick"] = turn, pick
     return dict(pick), ""
 
