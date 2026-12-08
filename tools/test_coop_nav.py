@@ -939,7 +939,7 @@ for role in ("host", "join"):
     a = go(it, mem(role))
     check(f"iPad 怪物箱已滿（真實，{role}）：停、不點擴充／合成／出售", C.classify(it) == "box_full" and a["kind"] == "stop", a)
 
-# 體力罐：使用者只同意主帳。每一台實際傳給畫面規則的 no_cans（2026-11-30 審查：A28 當房主原本會按體力罐）
+# 體力罐（2026-12-08 使用者改規則）：每一台、房主與加入者都可以用帳上已有的體力罐，不再傳 no_cans（舊規則只准主帳）
 _pr, _acc = P.play_round, {}
 P.play_round = lambda dev, acc, key: _acc.update({dev.name: dict(acc)}) or "done"
 P.HALT.clear()
@@ -947,14 +947,27 @@ for n_, sw in (("ipad", False), ("main16pm", False), ("iphone8", True), ("iphone
     d = Fake(n_, [[]])
     d.can_switch = sw
     P.play_all(d, "host", ["roa"], "device:cans", "", {"host": "ipad", "dry": False})
-    check(f"{n_} 當房主：{'可以' if n_ == 'main16pm' else '不可以'}用體力罐", _acc[n_]["no_cans"] is (n_ != "main16pm"), _acc[n_]["no_cans"])
+    check(f"{n_} 當房主：不再帶 no_cans（體力罐照指揮艙開關）", "no_cans" not in _acc[n_], _acc[n_].get("no_cans"))
     check(f"{n_}：{'小帳不用' if sw else '一定'}檢查前景 App", d.guard_app is (not sw), d.guard_app)
 P.play_round = _pr
 
-# 體力不夠：加入者、iPad 一律不點體力罐（開關是開的也一樣）
-for kw, what in (({"role": "join"}, "加入者"), ({"role": "join", "no_cans": True}, "iPad 當加入者"), ({"role": "host", "no_cans": True}, "iPad 當房主")):
-    a = C.step("stamina", [{"text": "體力罐", "x": 0.5, "y": 0.5}, {"text": "OK", "x": 0.5, "y": 0.6}], mem(tgt=dict(MAOU, stamina_cans=True), **kw))
-    check(f"體力不夠（體力罐開關開著），{what}：不點、停止", a["kind"] == "stop", a)
+# 體力不夠：房主／加入者 × iPad 真圖／iPhone 手動重建 × 體力罐開關（真圖 tools/fixtures/bond/ipad_stamina；
+# iPhone 版面是手動重建（AGENTS §2）tools/fixtures/stamina_1208/iphone_stamina.rebuilt.json，同一張真圖的遊戲座標）
+_ipad_st = load("bond/ipad_stamina.vision.json", "ipad")
+_ip_st = load("stamina_1208/iphone_stamina.rebuilt.json")
+for role in ("host", "join"):
+    for what, it in (("iPad 真圖", _ipad_st), ("iPhone 手動重建", _ip_st)):
+        a = go(it, mem(role, dict(MAOU, stamina_cans=True)))
+        check(f"體力不夠（{what}，{role}，體力罐開著）-> 點體力罐", C.classify(it) == "stamina" and a["kind"] == "tap" and "體力罐" in a["why"]
+              and abs(a["x"] - 0.515) < 0.02 and abs(a["y"] - 0.731) < 0.02, a)
+        a = go(it, mem(role, dict(MAOU, stamina_cans=False)))
+        check(f"體力不夠（{what}，{role}，體力罐關著）-> 停，不點", a["kind"] == "stop", a)
+a = C.step("stamina", [{"text": "體力罐", "x": 0.5, "y": 0.5}, {"text": "OK", "x": 0.5, "y": 0.6}], mem("join", dict(MAOU, stamina_cans=True)))
+check("手動重建：只有「體力罐」字、沒有持有數（加入者）-> 停，不點", a["kind"] == "stop" and "持有數" in a["why"], a)
+_orb = load("stamina_1208/orb_stamina.rebuilt.json")
+for role in ("host", "join"):
+    a = go(_orb, mem(role, dict(MAOU, stamina_cans=True)))
+    check(f"手動重建：寶珠回體力視窗（{role}）-> 危險、停，不點", C.classify(_orb) == "danger" and a["kind"] == "stop" and a.get("fatal"), a)
 for n in ("iphone8", "iphone7"):
     it = load(f"coop/{n}_after_cancel.vision.json")
     a = go(it, dict(mem("host", MAOU, host_name="A28"), from_list=False))

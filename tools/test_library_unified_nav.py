@@ -635,24 +635,60 @@ it = [i for i in j7("16_banner") if i["text"].strip().upper() != "NEW"]
 a = L.step(L.classify(it), it, m)
 check("重打模式：打過的關名稱只差一個字 -> 不當成同一關（照樣點「極」）", at(a, 0.35, 0.496) and m["cur"] == "您喜歡這樣的熱鬧嗎？", str(a))
 
-# ---------- 紅線 2：iPad 體力不夠一律停（farm_event 對 iPad 強制 stamina_cans=False，不看 config.json）----------
+# ---------- 紅線 2（2026-12-08 改）：體力不夠用帳上已有的體力罐，所有裝置含 iPad；指揮艙「體力罐」關＝停 ----------
 # 真實畫面：tools/fixtures/bond/ipad_stamina.vision.json（2026-11-05 iPad 體力回復視窗，截圖座標 → 套 iPad rect 換成遊戲座標）
+# iPhone 版面：tools/fixtures/stamina_1208/iphone_stamina.rebuilt.json（手動重建（AGENTS §2）：同一張真圖的遊戲座標）
 import farm_event as FE  # noqa: E402
 from bond_devices import GAME_RECTS  # noqa: E402
 _sx0, _sy0, _sx1, _sy1 = GAME_RECTS["ipad"]
 _st = [dict(i, x=(i["x"] - _sx0) / (_sx1 - _sx0), y=(i["y"] - _sy0) / (_sy1 - _sy0))
        for i in json.load(open(os.path.join(HERE, "fixtures", "bond", "ipad_stamina.vision.json"), encoding="utf-8")) if _sx0 <= i["x"] <= _sx1]
-_dt = getattr(FE, "device_target", lambda name, t: t)       # 修之前 farm_event 沒有這一步：目標原封不動（stamina_cans 照 config）
-for _src, _scr, _tg in (("書庫", L, TGT(stamina_cans=True)), ("活動", E, dict(id="roa", name="活動", difficulty="究極", source="event",
-                                                                              list_kw=("x",), title_kw="x", stamina_cans=True))):
-    _sc = _scr.classify(_st)
-    _a = _scr.step(_sc, _st, {"acc": {"target": _dt("ipad", _tg), "dev": "ipad", "lib_layout": PROFILES["ipad"].get("library")}})
-    check(f"iPad {_src}體力不夠（config 體力罐開著）-> 停，不點體力罐", _sc == "stamina" and _a["kind"] == "stop" and "體力" in _a["why"], f"{_sc} {_a}")
-    _a = _scr.step(_sc, _st, {"acc": {"target": _dt("iphone8", dict(_tg)), "dev": "iphone8", "lib_layout": PROFILES["iphone8"]["library"]}})
-    check(f"iPhone 8 {_src}體力不夠（體力罐開著）-> 照舊點體力罐", _a["kind"] == "tap" and "體力罐" in _a["why"], f"{_sc} {_a}")
-check("device_target 只改 iPad、不改到傳進來的目標", _dt("main16pm", {"stamina_cans": True}) == {"stamina_cans": True}
-      and _dt("iphone7", {"stamina_cans": True}) == {"stamina_cans": True}
-      and (lambda t: _dt("ipad", t)["stamina_cans"] is False and t["stamina_cans"] is True)({"stamina_cans": True}))
+_st_ip = json.load(open(os.path.join(HERE, "fixtures", "stamina_1208", "iphone_stamina.rebuilt.json"), encoding="utf-8"))["items"]
+_ev = dict(id="roa", name="活動", difficulty="究極", source="event", list_kw=("x",), title_kw="x")
+for _src, _scr, _tg in (("書庫", L, TGT()), ("活動", E, _ev)):
+    for _dev, _it, _what in (("ipad", _st, "真圖"), ("iphone8", _st_ip, "手動重建"), ("iphone7", _st_ip, "手動重建"), ("main16pm", _st_ip, "手動重建")):
+        _lay = PROFILES[_dev].get("library")
+        _sc = _scr.classify(_it)
+        _a = _scr.step(_sc, _it, {"acc": {"target": dict(_tg, stamina_cans=True), "dev": _dev, "lib_layout": _lay}})
+        check(f"{_dev} {_src}體力不夠（{_what}，體力罐開著）-> 點體力罐", _sc == "stamina" and _a["kind"] == "tap" and "體力罐" in _a["why"]
+              and abs(_a["x"] - 0.515) < 0.02 and abs(_a["y"] - 0.731) < 0.02, f"{_sc} {_a}")
+        _a = _scr.step(_sc, _it, {"acc": {"target": dict(_tg, stamina_cans=False), "dev": _dev, "lib_layout": _lay}})
+        check(f"{_dev} {_src}體力不夠，指揮艙體力罐關著 -> 停，不點", _a["kind"] == "stop" and "體力罐" in _a["why"], f"{_sc} {_a}")
+check("farm_event 不再對 iPad 強制關體力罐（沒有 NO_CAN_DEVICES／device_target）",
+      not hasattr(FE, "NO_CAN_DEVICES") and not hasattr(FE, "device_target"))
+
+
+# 走真正入口 farm_event.play_plan（每場重讀關卡檔、組 mem_acc 的那段），攔下傳給 play_stage 的 target：
+# iPad／iPhone 拿到的 stamina_cans 都等於指揮艙開關（config.json 的 allow_stamina_cans；這裡把讀 config 換成假值，不碰真檔）
+class _PlanDev:
+    def __init__(self, name):
+        self.name, self.pixel = name, None
+
+    def mean_rgb(self, *a):
+        return (0, 0, 0)
+
+
+_seen = []
+
+
+def _fake_play_stage(dev, mem_acc, my_name, screens=None, **kw):
+    _seen.append((dev.name, mem_acc["target"].get("id"), mem_acc["target"].get("stamina_cans")))
+    return "no_new" if screens is L else "done"
+
+
+_saved = (FE.F.play_stage, FE.log, FE.write_status, FE.mark, E._config)
+_cfg_real = E._config
+FE.F.play_stage, FE.log, FE.write_status, FE.mark = _fake_play_stage, (lambda *a, **k: None), (lambda **k: None), (lambda *a, **k: None)
+try:
+    for _on in (True, False):
+        E._config = lambda _on=_on: dict(_cfg_real(), allow_stamina_cans=_on)
+        for _dname in ("ipad", "iphone8", "main16pm"):
+            _seen.clear()
+            FE.play_plan(_PlanDev(_dname), [("lib_warp", 1), ("lib_sweep", 1), ("roa", 1)], "test:stamina", "")
+            check(f"farm_event.play_plan 真入口：{_dname} 書庫 lib_warp／lib_sweep、活動 roa 的 stamina_cans 都 = 開關（{_on}）",
+                  _seen == [(_dname, "lib_warp", _on), (_dname, "lib_sweep", _on), (_dname, "roa", _on)], _seen)
+finally:
+    FE.F.play_stage, FE.log, FE.write_status, FE.mark, E._config = _saved
 
 
 class _GuardDev:
@@ -693,7 +729,7 @@ def rgbp(n, fake=None):
     return f
 
 
-WARP = FE.device_target("ipad", E.load_stage("lib_warp") or {})
+WARP = E.load_stage("lib_warp") or {}
 ORANGE, BLUE = (214, 102, 3), (60, 96, 122)       # 05_notrap_on 無陷阱亮橘、04_filter 未選的真實取色
 
 
@@ -714,10 +750,10 @@ def actp(n, mem, items=None):
     return sc, a
 
 
-check("lib_warp.json：只篩「傳送」、不讀陷阱、只打獎勵未領取、不換隊、smart、設定合格；iPad 不用體力罐",
+check("lib_warp.json：只篩「傳送」、不讀陷阱、只打獎勵未領取、不換隊、smart、設定合格；體力罐跟指揮艙開關（iPad 也一樣）",
       WARP.get("filter_traps") == ["傳送"] and WARP.get("check_traps") is False and WARP.get("reward_any") is False
       and WARP.get("team") == "" and WARP.get("aim") == "smart" and WARP.get("difficulty") == "極" and WARP.get("source") == "library_sweep"
-      and list(WARP.get("allow_traps") or []) == list(L.TRAP_NAMES) and WARP.get("stamina_cans") is False and L.validate(WARP) == "", WARP)
+      and list(WARP.get("allow_traps") or []) == list(L.TRAP_NAMES) and WARP.get("stamina_cans") is (E._config().get("allow_stamina_cans") is not False) and L.validate(WARP) == "", WARP)
 for n, want in (("00_home", "home"), ("01_quest_grid", "quest_grid"), ("02_library", "lib_list"), ("04_filter", "lib_filter"),
                 ("05_notrap_on", "lib_filter"), ("06_diff_menu", "lib_filter"), ("07_diff_set", "lib_filter"),
                 ("08_reward_menu", "lib_filter"), ("09_reward_set", "lib_filter"), ("10_filtered", "lib_list"), ("11_banner", "lib_banner"),

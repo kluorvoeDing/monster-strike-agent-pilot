@@ -712,5 +712,33 @@ _m["early_result_t"] -= E.REMINDER_WAIT_S + 1
 check("單人：提醒等太久 -> 停", E.step("result", _res, _m)["kind"] == "stop")
 check("單人：打完後的結算照常點", E.step("result", _res, M(ROA, sortie=True, battled=True))["kind"] == "tap")
 
+# 紅線 2（2026-12-08）：活動／訓練的體力框。真圖 tools/fixtures/bond/ipad_stamina（套 iPad rect）；
+# iPhone 版面＝手動重建（AGENTS §2）tools/fixtures/stamina_1208/iphone_stamina.rebuilt.json（同一張真圖的遊戲座標）
+import training_screens as TS  # noqa: E402
+from bond_devices import GAME_RECTS as _GR  # noqa: E402
+_x0, _y0, _x1, _y1 = _GR["ipad"]
+_st_ipad = [dict(i, x=(i["x"] - _x0) / (_x1 - _x0), y=(i["y"] - _y0) / (_y1 - _y0)) for i in
+            json.load(open(os.path.join(FX, "bond", "ipad_stamina.vision.json"), encoding="utf-8")) if _x0 <= i["x"] <= _x1]
+_st_ip = json.load(open(os.path.join(FX, "stamina_1208", "iphone_stamina.rebuilt.json"), encoding="utf-8"))["items"]
+for _what, _it in (("iPad 真圖", _st_ipad), ("iPhone 手動重建", _st_ip)):
+    _a = TS.step(TS.classify(_it), _it, {"tried": [], "acc": {}})
+    check(f"訓練冒險體力不夠（{_what}）-> 點體力罐", TS.classify(_it) == "stamina" and _a["kind"] == "tap" and near(_a, 0.515, 0.731, 0.02), _a)
+    _sc, _a = act(_it, M(dict(ROA, stamina_cans=True)))
+    check(f"活動體力不夠（{_what}，體力罐開著）-> 點體力罐", _sc == "stamina" and _a["kind"] == "tap" and near(_a, 0.515, 0.731, 0.02), _a)
+    _sc, _a = act(_it, M(dict(ROA, stamina_cans=False)))
+    check(f"活動體力不夠（{_what}，體力罐關著）-> 停，不點", _a["kind"] == "stop", _a)
+_zero = [dict(i, text="體力罐持有數：0個") if "持有數" in i["text"] else i for i in _st_ip]
+_sc, _a = act(_zero, M(dict(ROA, stamina_cans=True)))
+check("改過文字：活動體力框持有數 0 -> 停，不點（不會改用寶珠）", _sc == "stamina" and _a["kind"] == "stop" and "0" in _a["why"], _a)
+_orb = json.load(open(os.path.join(FX, "stamina_1208", "orb_stamina.rebuilt.json"), encoding="utf-8"))["items"]
+_sc, _a = act(_orb, M(dict(ROA, stamina_cans=True)))
+check("手動重建：寶珠回體力視窗（活動，體力罐開著）-> 危險、停，不點", _sc == "danger" and _a["kind"] == "stop" and _a.get("fatal"), _a)
+_m = M(dict(ROA, stamina_cans=True))
+_ks = []
+for _k in range(5):
+    _ks.append(E.step("stamina", _st_ip, _m)["kind"])
+    _m["stamina_t"] = 0             # 模擬每張隔 2.5 秒以上
+check("活動同一場連續看到體力框：點 3 次後第 4 次停", _ks == ["tap", "tap", "tap", "stop", "stop"], _ks)
+
 print("\nALL TESTS PASSED" if not FAILS else f"\n{len(FAILS)} FAILED")
 sys.exit(1 if FAILS else 0)

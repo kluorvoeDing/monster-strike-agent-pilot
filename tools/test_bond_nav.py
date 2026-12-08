@@ -192,6 +192,98 @@ sc = S.classify(it)
 a = S.host_step(sc, it, {}, 2)
 check("體力回復 -> 體力罐（不看廣告、不用寶珠）", sc == "stamina" and a["kind"] == "tap" and "體力罐" in a["why"], f"{sc} {a}")
 
+# --- 紅線 2（2026-12-08）：所有裝置、房主／加入者都用帳上已有的體力罐；持有數 ≥1 才點，有寶珠字樣就停 ---
+# 真圖為主：上面的 ipad_stamina（it）。iPhone 版面是手動重建（AGENTS §2）：tools/fixtures/stamina_1208/iphone_stamina.rebuilt.json
+# ＝同一張真圖換成遊戲座標（iPhone 遊戲範圍是整個畫面）；寶珠回體力／混合版面也是手動重建（見該資料夾 README）
+ST = os.path.join(ROOT, "tools", "fixtures", "stamina_1208")
+st_ipad = it
+st_ip = json.load(open(os.path.join(ST, "iphone_stamina.rebuilt.json"), encoding="utf-8"))["items"]
+check("真圖體力框：沒有「體力不足」也不會先被判危險 -> stamina；持有數讀成 807",
+      S.classify(st_ipad) == "stamina" and S.stamina_cans_held(st_ipad) == 807 and S.stamina_red_flag(st_ipad) is None,
+      f"{S.classify(st_ipad)} {S.stamina_cans_held(st_ipad)} {S.stamina_red_flag(st_ipad)}")
+for what, items in (("iPad 真圖", st_ipad), ("iPhone 手動重建", st_ip)):
+    for role in ("host", "joiner"):
+        sc = S.classify(items)
+        a = S.host_step(sc, items, {}, 2) if role == "host" else S.joiner_step(sc, items, {})
+        check(f"羈絆 {role} 體力不夠（{what}）-> 點體力罐（中間那顆，不點觀看廣告／關閉）",
+              sc == "stamina" and a["kind"] == "tap" and abs(a["x"] - 0.515) < 0.02 and abs(a["y"] - 0.731) < 0.02, f"{sc} {a}")
+
+
+def st_edit(items, old, new):
+    """改過文字：把含 old 的字框換成 new（new=None 就拿掉）。"""
+    out = []
+    for i in items:
+        if old in i["text"]:
+            if new is not None:
+                out.append(dict(i, text=new))
+        else:
+            out.append(i)
+    return out
+
+
+for name, items, want in (
+        ("持有數 0 個", st_edit(st_ip, "持有數", "體力罐持有數：0個"), "0"),
+        ("持有數讀錯（8O7）", st_edit(st_ip, "持有數", "體力罐持有數：8O7個"), "讀不到"),
+        ("持有數那行沒讀到", st_edit(st_ip, "持有數", None), "讀不到"),
+        ("持有數拆成兩框、數字是 0", st_edit(st_ip, "持有數", "體力罐持有數：") + [{"text": "0個", "x": 0.42, "y": 0.526}], "0")):
+    sc = S.classify(items)
+    a = S.joiner_step(sc, items, {})
+    # farm_training.on_fail：原因含「體力罐」＝no_stamina（換下一個帳號、不算連續失敗）。只有「讀到 0」可以這樣記，
+    # 讀不到是異常（iPhone 版面不同時會一個個小帳被記成沒罐、整台不停），要算一般失敗
+    check(f"改過文字：{name} -> 停，不點；{'記成沒罐' if want == '0' else '不記成沒罐（算失敗）'}",
+          sc == "stamina" and a["kind"] == "stop" and want in a["why"] and (("體力罐" in a["why"]) is (want == "0")), f"{sc} {a}")
+items = st_edit(st_ip, "持有數", "體力罐持有數：") + [{"text": "1,051個", "x": 0.42, "y": 0.526}]
+a = S.joiner_step(S.classify(items), items, {})
+check("改過文字：持有數拆成兩框（1,051個）-> 讀成 1051、點體力罐", S.stamina_cans_held(items) == 1051 and a["kind"] == "tap", str(a))
+check("持有數只取「持有數」後面的數字（不是「消耗體力罐1個」的 1）", S.stamina_cans_held(st_edit(st_ip, "持有數", "體力罐持有數：個")) is None)
+for txt, extra, want in (("體力罐持有數：807個。", None, 807), ("體力罐持有數：807。", None, 807), ("體力罐持有數:1,051個.", None, 1051),
+                         ("體力罐持有數", {"text": "：807個", "x": 0.42, "y": 0.526}, 807),
+                         ("體力罐持有數：", {"text": "：0個。", "x": 0.42, "y": 0.526}, 0),
+                         ("體力罐持有數：8O7個。", None, None), ("體力罐持有數：807個體", None, None),
+                         ("體力罐持有數", {"text": "：8O7個", "x": 0.42, "y": 0.526}, None),
+                         ("體力罐持有數：", {"text": "：", "x": 0.42, "y": 0.526}, None)):
+    items = st_edit(st_ip, "持有數", txt) + ([extra] if extra else [])
+    check(f"改過文字：持有數「{txt}」{'＋「' + extra['text'] + '」' if extra else ''} -> {want}", S.stamina_cans_held(items) == want, S.stamina_cans_held(items))
+_ft = open(os.path.join(ROOT, "farm_training.py"), encoding="utf-8").read()
+check("farm_training 仍是「原因含體力罐＝no_stamina」（上面的字樣規則依這一條）", '"no_stamina" if "體力罐" in str(e)' in _ft)
+_nob = [i for i in st_ip if i["text"] != "體力罐"]
+for name, items, mem_ in (("找不到罐按鈕", _nob, {}), ("同一場點了 3 次還在", st_ip, {"stamina_n": 3})):
+    a = S.stamina_step(items, mem_)
+    check(f"改過文字：{name} -> 停，原因不含「體力罐」（訓練模式算失敗，不當成沒罐）", a["kind"] == "stop" and "體力罐" not in a["why"], str(a))
+
+# 寶珠／購買／商店：不管哪個角色都停，不點（體力罐框不會被當成寶珠框、寶珠框也不會被當成體力罐框）
+orb = json.load(open(os.path.join(ST, "orb_stamina.rebuilt.json"), encoding="utf-8"))["items"]
+mixed = json.load(open(os.path.join(ST, "mixed_can_orb.rebuilt.json"), encoding="utf-8"))["items"]
+for name, items in (("手動重建：寶珠回體力視窗（沒有體力罐鈕）", orb), ("手動重建：體力框上有「寶珠」鈕", mixed),
+                    ("改過文字：體力框彈窗裡有「前往商店」", st_ip + [{"text": "前往商店", "x": 0.5, "y": 0.66}]),
+                    ("改過文字：體力框上有「購買體力罐」", st_ip + [{"text": "購買體力罐", "x": 0.5, "y": 0.66}])):
+    sc = S.classify(items)
+    for role in ("host", "joiner"):
+        a = S.host_step(sc, items, {}, 2) if role == "host" else S.joiner_step(sc, items, {})
+        check(f"{name}（{role}）-> 危險、停，不點", sc == "danger" and a["kind"] == "stop" and a.get("fatal"), f"{sc} {a}")
+check("真圖底部分頁的「商店」不算危險（只看彈窗裡的商店）", any(i["text"] == "商店" and i["y"] > 0.9 for i in st_ipad) and S.classify(st_ipad) == "stamina")
+a = S.stamina_step(mixed, {})
+check("直接叫 stamina_step（不經 classify）也擋寶珠字樣，原因不含「體力罐」（訓練模式才不會降成沒體力）",
+      a["kind"] == "stop" and a["fatal"] and "體力罐" not in a["why"], str(a))
+# 接關（寶珠全員復活）真圖：不會被當成體力框，也不點
+cont = json.load(open(os.path.join(ROOT, "tools", "fixtures", "training", "live1119", "iphone7_continue_orbs.vision.json"), encoding="utf-8"))
+cont = cont if isinstance(cont, list) else cont["items"]
+sc = S.classify(cont)
+a = S.joiner_step(sc, cont, {"battled": True})
+check("接關真圖（繼續挑戰／寶珠全員復活）-> danger，停，不點、也不走體力罐", sc == "danger" and a["kind"] == "stop" and S.stamina_red_flag(cont), f"{sc} {a}")
+
+# 重試上限：同一場（同一個 mem）最多真的點 3 次；點完 2.5 秒內的舊畫面只等、不算次數；新的一場（新 mem）重新算
+m = {}
+acts = []
+for k in range(5):
+    acts.append(S.joiner_step("stamina", st_ip, m))
+    if k != 0:
+        m["stamina_t"] = 0          # 模擬過了 2.5 秒（k=0 點完緊接著的 k=1 是剛點完看到的舊畫面）
+check("同一場：第 1 次點、剛點完的舊畫面等、第 2～3 次點、第 4 次停",
+      [a["kind"] for a in acts] == ["tap", "wait", "tap", "tap", "stop"] and m["stamina_n"] == 4 and "3 次" in acts[-1]["why"], [a["kind"] for a in acts])
+a = S.joiner_step("stamina", st_ip, {})
+check("新的一場（每場新的 mem）-> 重新算，照樣點", a["kind"] == "tap" and "第 1 次" in a["why"], str(a))
+
 # --- 危險畫面不點 ---
 sc, a = act("ipad", 16, role="host")
 check("ipad 禮物箱（全部刪除）-> 停止", sc == "danger" and a["kind"] == "stop", f"{sc} {a}")

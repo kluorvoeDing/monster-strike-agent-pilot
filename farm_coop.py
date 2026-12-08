@@ -585,7 +585,7 @@ def play_all(dev: Any, role: str, schedule: List[str], key: str, my_name: str, o
         dev.drag_hold_ms = 30          # 聚能：按住 30ms＋拉 shot_ms（和 farm_event 相同；只改這個物件，不影響刷羈絆）
     dev.guard_app = not dev.can_switch     # 主手機、iPad 是日常用機：前景不是怪物彈珠就不截圖、不點、不拉
     acc: Dict[str, Any] = {"role": role, "host_name": NAMES[opts["host"]], "my_name": my_name, "dry": opts["dry"],
-                           "joiners": len(PARTY) - 1, "no_cans": dev.name != "main16pm", "no_open_tap": not dev.can_switch, "resume_risk": FE.last_risky(key),
+                           "joiners": len(PARTY) - 1, "no_open_tap": not dev.can_switch, "resume_risk": FE.last_risky(key),
                            "seen_home": resumed}       # 沿用的遊戲早就過了開場：認不出的畫面不能當開場動畫點中央
     for n, sid in enumerate(schedule, 1):
         while FE.paused() and not stopped() and not HALT.is_set():

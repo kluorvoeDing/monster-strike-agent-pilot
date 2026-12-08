@@ -54,7 +54,7 @@
 - iPad 書庫（2026-12-08 起）→ 已在書庫裝置白名單（`library.DEVICES`、`farm_event` 開頭檢查）；不在名單的裝置一律不跑。
 - iPad 的 OCR 讀錯字（「無降阱」「決足」「邋擇遊玩類型」）→ 只在固定畫面、固定位置放寬（`library.OCR_LOOSE`），篩選面板變暗（選單開著）顏色看不準先等、等太久停；其他裝置照舊精確比對。
 - iPad 帶 `--account` → 退出（`can_switch` 是 False，不換帳號）；書庫也沒有 `team_swipe`，不換隊。
-- iPad 體力不夠 → 一律停，不管指揮艙「體力罐」開關（`farm_event.NO_CAN_DEVICES`）。
+- 體力不夠（2026-12-08 起所有裝置含 iPad、連線房主與加入者一樣）→ 指揮艙「體力罐」關著就停（活動／書庫／連線，`event.step`）；開著只在讀到「體力罐持有數」≥1、按鈕是完整「體力罐」（在持有數那行下方、畫面中間）才點，每場最多點 3 次、點完 2.5 秒內不重點（`common.stamina_step`）。
 - iPad 開跑 → 前景不是怪物彈珠就不送點擊、不拉弓（`farm_event.GUARD_DEVICES`）。
 - 書庫關卡檔 `nav.filter_traps`／`allow_traps`／`check_traps` 有寫的鍵 → 蓋過指揮艙（`config.json`）設定，沒寫的鍵照舊；`check_traps: false` 不點詳情、不讀陷阱（`event.load_stage`）。
 - 陷阱詳情的「?」只有主手機量過（`library.DETAIL_HELP`）→ iPad 要讀陷阱、遇到有陷阱的關卡就停；`lib_warp` 設 `check_traps: false` 不讀。
@@ -65,6 +65,7 @@
 - 「選擇顯示模式〔確定〕〔關閉〕」（`display_mode`）→ 先點左邊「一覽」再按「確定」（只按關閉會一直跳）；超過 6 次就停。
 - 「所持徽章達到上限〔交換〕〔關閉〕」（`badge_full`）→ 只點右邊「關閉」，絕不點「交換」；同一場超過 12 次就停。
 - 「體力已回復。〔OK〕」蓋在關卡清單上 → `event_screens.classify` 要比清單先判斷。
+- 體力框上有「寶珠」「儲值」、彈窗裡的「商店」（底部分頁 y>0.90 的「商店」不算）或接關／購買字樣 → 當危險畫面停，絕不點；沒有體力罐鈕、只有寶珠的回體力視窗也算危險（`common.stamina_red_flag`）。持有數讀不到或是 0 → 停（不會改用寶珠）。
 - iOS「電量不足｜關閉／低耗電模式」（`ios_battery`）→ 只點「關閉」。
 - iOS 主畫面（讀到 4 個以上 App 名稱，`ios_home`）→ 只等不點，等太久就停。
 - 「怪物箱已滿」（`box_full`，擴充／合成／出售）→ 停止，三個按鈕都不點，請使用者整理。

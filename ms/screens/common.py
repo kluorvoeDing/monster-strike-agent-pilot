@@ -195,7 +195,11 @@ def classify(items: List[Item]) -> str:
     if "發生連線錯誤" in txt or "無法順利連線" in txt or "與伺服器的連線失敗" in txt or has(items, "連線錯誤"):   # 後者：點的房間剛關掉或滿了（2026-11-06 主手機卡 100 秒）
         return "conn_error"
     if "體力回復" in txt and "體力罐" in txt and "要回復體力" in txt:
-        return "stamina"             # 體力不夠：只能用體力罐（AGENTS 規則 2），不能看廣告、不能用寶珠
+        # 體力不夠：只能用帳上已有的體力罐（AGENTS 紅線 2），不能看廣告、不能用寶珠。
+        # 體力框裡出現寶珠／購買／彈窗內的「商店」字樣（底部分頁的「商店」不算）＝可能是寶珠回體力，當危險畫面
+        return "danger" if stamina_red_flag(items) else "stamina"
+    if not tip and ("要回復體力" in txt or "體力罐" in txt) and "寶珠" in txt:
+        return "danger"              # 用寶珠回體力的視窗（沒有「體力罐」按鈕或少了標題）：絕不當成體力罐框
     if has(items, "階級提升") and not ok_button(items) and "連線中" not in txt:   # 完整比對：攻略提示內文有「階級提升或使用寶珠」
         return "rank_up"             # 升級畫面「階級提升／體力回復了！」，點一下就關（2026-11-08 02:14 iPad 認不出，整輪停掉）
     if "體力已回復" in txt:
@@ -316,6 +320,81 @@ def ok_button(items: List[Item]) -> Optional[Item]:
     return min(btn, key=lambda i: i["y"]) if btn else None
 
 
+# ---------- 體力回復（AGENTS 紅線 2：只用帳上已有的體力罐） ----------
+# 所有裝置、所有模式（活動、書庫、羈絆、連線房主／加入者、訓練）都一樣；指揮艙「體力罐」開關由 event.step 先擋。
+# 規則：持有數要讀得到且 ≥1、按鈕要是完整的「體力罐」、畫面不能有寶珠／購買字樣；任一不符就停，不點。
+# 點完不追加任何「是」確認：之後的「體力已回復〔OK〕」走 popup，認不出的畫面照一般規則存圖停。
+STAMINA_TAP_MAX = 3          # 同一場最多真的點幾次「體力罐」（第 4 次看到體力框就停）
+STAMINA_TAP_GAP = 2.5        # 點完這麼久內看到的還是舊畫面：等，不算次數（和 rank_up 相同做法）
+STAMINA_RED_WORDS = ("寶珠", "儲值")   # 接關／購買／付款／CONTINUE／繼續挑戰／全員復活交給 is_continue_or_purchase（它會排除「無接關」等說明字）
+TAB_BAR_Y = 0.90             # 底部分頁列（主選單／怪物／商店／轉蛋…）在這之下；「商店」只在彈窗裡才算危險
+
+
+def stamina_red_flag(items: List[Item]) -> Optional[str]:
+    """體力框上不該出現的字（寶珠／購買／付款／接關…，以及彈窗裡的「商店」）。回傳讀到的那段字，沒有就 None。
+    真實體力框（tools/fixtures/bond/ipad_stamina）底部分頁就有「商店」，所以「商店」只看 y < TAB_BAR_Y。"""
+    if is_continue_or_purchase(items):
+        return next((i["text"] for i in items if re.search(r"購買|付款|CONTINUE|接關|繼續挑戰|全員復活|持有寶珠",
+                                                             i["text"], re.I)), "接關／購買")
+    for i in items:
+        t = norm(i["text"])
+        if any(w in t for w in STAMINA_RED_WORDS) or ("商店" in t and i["y"] < TAB_BAR_Y):
+            return i["text"]
+    return None
+
+
+def stamina_cans_held(items: List[Item]) -> Optional[int]:
+    """體力框上的「體力罐持有數：807個」。只取「持有數」後面的數字（不是「消耗體力罐1個」的 1）；
+    OCR 把數字拆成同一列右邊另一框（「807個」）也接受。千分位的 , . ，一律去掉。讀不到回 None。"""
+    num = r"([0-9](?:[0-9,，.]*[0-9])?)個?"
+    tail = re.compile(r"[。．.，,!！]+$")      # 結尾標點（「807個。」）
+
+    def value(t: str) -> Optional[re.Match]:
+        return re.fullmatch(num, tail.sub("", t.lstrip(":：")))
+    for i in items:
+        t = norm(i["text"])
+        if "體力罐持有數" not in t:
+            continue
+        rest = t.split("持有數", 1)[1]
+        if tail.sub("", rest.lstrip(":：")):
+            m = value(rest)
+            if not m:
+                return None          # 後面有字但不是數字（讀錯，例如「8O7個」）：當成讀不到
+        else:
+            nb = [j for j in items if j is not i and abs(j["y"] - i["y"]) < 0.012 and j["x"] > i["x"] and value(norm(j["text"]))]
+            if len(nb) != 1:
+                return None          # 數字拆到同一列右邊的另一框（可以帶開頭冒號「：807個」）；沒有或不只一個就當讀不到
+            m = value(norm(nb[0]["text"]))
+        return int(re.sub(r"[,，.]", "", m.group(1)))
+    return None
+
+
+def stamina_step(items: List[Item], mem: Dict[str, Any]) -> Action:
+    """體力不夠的視窗：確認是體力罐框、帳上有罐，才點「體力罐」。mem 每一場新建，所以上限是「同一場」。"""
+    bad = stamina_red_flag(items)
+    if bad:
+        # why 不寫「體力罐」三個字：farm_training.on_fail 只要原因含「體力罐」就記成 no_stamina（換下一個帳號、不算連續失敗）。
+        # 只有「持有數讀到 0」該這樣記；讀不到、找不到按鈕、點了還在、寶珠字樣都是異常，要算失敗（或 fatal）
+        return stop(f"體力回復視窗有寶珠／購買字樣（{bad.replace('體力罐', '體力…')}）：不點、停止", fatal=True)
+    held = stamina_cans_held(items)
+    if held is None:
+        return stop("體力框：持有數讀不到，不確定有沒有罐，不點、停止")
+    if held < 1:
+        return stop("體力回復：體力罐持有數是 0，沒有罐可用，不點、停止（不用寶珠）")
+    if time.time() - mem.get("stamina_t", 0) < STAMINA_TAP_GAP:
+        return wait("體力回復：剛點過體力罐，等畫面換掉")
+    line = max((i["y"] for i in items if re.search(r"體力罐持有數|要回復體力", norm(i["text"]))), default=1.0)
+    b = next((i for i in items if re.sub(r"[^\w]", "", norm(i["text"])) == "體力罐"
+              and line + 0.03 <= i["y"] < TAB_BAR_Y and 0.30 <= i["x"] <= 0.70), None)
+    if not b:
+        return stop("體力框：找不到可點的罐按鈕（說明文字下方、中間那顆），不點、停止")
+    n = mem["stamina_n"] = mem.get("stamina_n", 0) + 1
+    if n > STAMINA_TAP_MAX:
+        return stop(f"體力框：同一場已經點了 {STAMINA_TAP_MAX} 次罐還在這個畫面，停止")
+    mem["stamina_t"] = time.time()
+    return tap(b, f"體力回復：用體力罐（持有 {held} 個，這一場第 {n} 次）")
+
+
 # ---------- 共通：結算與彈窗 ----------
 def common_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Optional[Action]:
     """所有角色都一樣的畫面。回傳 None 表示交給角色自己處理。"""
@@ -417,11 +496,7 @@ def common_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Optional
             return stop("轉蛋推廣：試了 3 次回不到主選單，停止")
         return tap(find(items, "前往轉蛋", exact=False), "轉蛋推廣（沒有關閉鈕）：前往轉蛋，接著回主選單")
     if screen == "stamina":
-        mem["stamina_n"] = mem.get("stamina_n", 0) + 1
-        if mem["stamina_n"] > 3:
-            return stop("體力回復：用了 3 次體力罐還在這個畫面，停止")
-        b = find(items, "體力罐", y0=0.68)
-        return tap(b, "體力回復：用體力罐") if b else stop("體力回復視窗找不到「體力罐」按鈕")
+        return stamina_step(items, mem)
     if screen == "rank_up":
         # 只算真的點下去的次數：剛點完 2.5 秒內看到的還是舊畫面（2026-11-22 19:54 iPhone 7 只點了 3 下就被判 8 次）
         if time.time() - mem.get("rank_up_t", 0) < 2.5:

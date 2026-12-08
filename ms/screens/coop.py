@@ -145,9 +145,8 @@ def leave_menu(items: List[Item], mem: Dict[str, Any], what: str) -> Action:
 def step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Action:
     """mem["acc"]：target（關卡）、role（host／join）、host_name、ready（房主用：三台是不是都在房間裡）、dry、hold。"""
     acc = mem["acc"]
-    if screen == "stamina" and (acc["role"] != "host" or acc.get("no_cans")):
-        # 不管「體力罐」開關：加入者本來就不該付體力；使用者只同意主帳用體力罐（副帳、小帳都沒有）
-        return stop("體力不夠的畫面：" + ("這台是加入者，" if acc["role"] != "host" else "這個帳號沒有同意用體力罐，") + "不點、停止")
+    # 體力不夠（stamina）：房主、加入者、每一台都一樣（AGENTS 紅線 2）。host_step／join_step 不處理，落到 E.step：
+    # 指揮艙「體力罐」關著就停；開著由 common.stamina_step 確認持有數 ≥1、沒有寶珠字樣才點「體力罐」
     early = E.early_result(screen, mem, not mem.get("battled"))
     if early:
         return early
