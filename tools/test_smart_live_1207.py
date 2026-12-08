@@ -173,9 +173,15 @@ check("　宿主框信心低於 WP_HOST_MIN 不算宿主", TR.find_universal(a10
 # ================================================================ 3. 我方球上的紫光特效不當傳送洞
 b10 = balls_of("200037_010")
 check("200037_010：實機第 4 顆球在 (0.4891, 0.2671) 附近（shots.jsonl 紀錄）", math.dist(b10[4], (0.4891, 0.2671)) < 0.01, b10)
-det10 = V.detect_board(a10, SM.det_conf())
+# 2026-12-08 預設模型改成 board_v2 後，v2 在這張圖第 4 顆球上已經不認成 warp（問題本身不再重現）；擋掉的邏輯仍要守，
+# 所以下面用 board_v1 的偵測結果重播（v1 檔保留）。
+_v2w = [w for w in V.detect_board(a10, SM.det_conf()).by_class.get("warp", []) if w["conf"] >= TR.ONNX_WARP_MIN
+        and math.dist((w["x"] * W_, w["y"] * H), (b10[4][0] * W_, b10[4][1] * H)) < 45]
+check(f"200037_010：預設模型（{os.path.basename(DT.MODEL_PATH)}）在第 4 顆球上沒有 >= ONNX_WARP_MIN 的 warp（v2 不再誤認）",
+      os.path.basename(DT.MODEL_PATH) != "board_v2.onnx" or _v2w == [], _v2w)
+det10 = DT.BoardDetector(DT.MODEL_V1, DT.INFO_V1).detect(a10, SM.det_conf())
 w10 = [w for w in det10.by_class["warp"] if w["conf"] >= TR.ONNX_WARP_MIN]
-check("200037_010：ONNX 在第 4 顆球上認到 warp（信心 0.5～0.72，舊程式會當成傳送洞）",
+check("200037_010（board_v1 重播）：ONNX 在第 4 顆球上認到 warp（信心 0.5～0.72，舊程式會當成傳送洞）",
       any(math.dist((w["x"] * W_, w["y"] * H), (b10[4][0] * W_, b10[4][1] * H)) < 45 and w["conf"] < 0.72 for w in w10), w10)
 holes_no = TR.find_universal(a10, STAGE, det=det10)["holes"]
 holes_b = TR.find_universal(a10, STAGE, det=det10, balls=b10)["holes"]

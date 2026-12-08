@@ -51,6 +51,9 @@ def battle_no(items: List[Dict[str, Any]]) -> Optional[int]:
 class Eyes:
     def __init__(self, dev_name: str, rect: Any) -> None:
         self.dev, self.rect = dev_name, rect
+        from ms.core.devices import PROFILES
+        # 文字（OCR）讀到的球號換球心要知道這台畫面多高（view.balls；iPhone 7／8 結果和沒給一樣）
+        self.game_h = V.game_h(PROFILES[dev_name]["aspect"]) if dev_name in PROFILES else None
         self.turns, self.tracker = TV.TurnReader(dev_name), BT.Tracker(TV.BADGE_Y[dev_name] - TV.PANEL_UP)
         self.slot: Optional[int] = None          # 輪到第幾顆
         self.how = ""                            # 怎麼知道的（圓牌／卡面／橘色條）
@@ -236,7 +239,7 @@ class Eyes:
             self.opening = self.waiting = False      # 中間可能有人射過
         self.last_t, self.seen_t = self.seen_t, t
         slot, how, labels, found, part, self.all_down, self.err = None, "", {}, {}, None, False, ""
-        text = {n: (xy[0], xy[1], 1.0) for n, xy in V.balls(items).items()}
+        text = {n: (xy[0], xy[1], 1.0) for n, xy in V.balls(items, self.game_h).items()}
         try:
             a = V.load(png, self.rect)
             if self.old:
@@ -318,7 +321,7 @@ class Eyes:
 
     def add_text(self, items: List[Dict[str, Any]], t: float) -> int:
         """放大後再辨識到的 1st～4th：只補這張還沒看到的球。回補了幾顆。"""
-        new = {n: xy for n, xy in V.balls(items).items() if self.pos.get(n, (0, 0, 0.0))[2] < t}
+        new = {n: xy for n, xy in V.balls(items, self.game_h).items() if self.pos.get(n, (0, 0, 0.0))[2] < t}
         for n, xy in new.items():
             self.add(n, xy[0], xy[1], t, "放大文字")
         return len(new)

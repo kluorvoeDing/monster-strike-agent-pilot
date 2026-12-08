@@ -7,13 +7,13 @@
 
 | 項目 | 值 | 程式位置／備註 |
 |---|---|---|
-| 球心可到範圍 | 左 35、右 715、上 170、下 944.5 px（左右牆距 680、中心 375） | `route_planner.FIELD = (0.04667, 0.95333, 0.12766, 0.708)`；只在 iPhone 7／8 量過 |
+| 球心可到範圍 | iPhone 7／8：左 35、右 715、上 170、下 944.5 px（左右牆距 680、中心 375） | `route_planner.FIELD = (0.04667, 0.95333, 0.12766, 0.708)`；其他台見下方「各裝置 field」 |
 | 球碰撞半徑 | 40 | `route_planner.BALL_R`；框都是和 40 一起量的，不要單獨改 |
 | 球號左右偏差 | 第 1 顆 +0.75、第 2 顆 +2.35（暫定）、第 3 顆 −5.5、第 4 顆 −3.0 px | `battle_view.LABEL_DX`；球號、球圖、部分球圖都要補，OCR 不補 |
-| 球心在球號下方 | 0.030（約 38～40 px） | `battle_view.LABEL_DY` |
+| 球心在球號下方 | 0.030＝40.02 u（iPhone 7／8 的比例值；別台用 `view.label_dy(h)`，固定 40.02 u） | `battle_view.LABEL_DY`／`LABEL_DY_U` |
 | 開場球位 | 修正後 0.200／0.399／0.600／0.800（等距） | `ball_tracker.OPEN_X` 存的是修正前原始值 (0.199, 0.396, 0.607, 0.8035)，找球用原始值 |
 | 球號樣板 | 門檻 0.68、搜尋 y 0.065～0.70 | `battle_view.TPL_MIN`、`LABEL_Y` |
-| 最上排半張球號 | y 0.095～0.135、門檻 0.70、分數封頂 0.84 | `TOP_Y`／`TOP_MIN`／`TOP_SCORE_CAP`；低於 `ball_tracker.SURE` 0.85，只找球不記樣子 |
+| 最上排半張球號 | iPhone 7／8：y 0.095～0.135、門檻 0.70、分數封頂 0.84；別台用 `ref_y` 依平移換算 | `TOP_Y`／`TOP_MIN`／`TOP_SCORE_CAP`；低於 `ball_tracker.SURE` 0.85，只找球不記樣子 |
 | 小怪框 | 血條推框 `BOX, BOX_UP = (0.96, 1.0), 0.36` | `route_planner`；只用少數碰撞配過，改窄改矮驗證都沒變好 |
 | 血條下緣 | `pale` 亮度 >135（最下排有陰影） | `battle_view.bar_frames` |
 | 羅亞 BOSS 框 | 中心偏下 9、半寬 108.5、半高 105 | `assets/boss/roa_positions.json` 的 `hit`；左側沒量，當成對稱 |
@@ -29,7 +29,9 @@
 - 球上標 1st～4th 才是球號；1P～4P 是玩家編號（一人兩顆會重複），不能當球號。球號顯示是帳號設定，不是裝置差異。
 - 兩人房：房主 1、3 號球，加入者 2、4 號球。
 - 換關（BATTLE +1）球會重排（跨關中位數移 73 px），別人回合也可能被推開：只用這一回合看到的位置。
-- 主手機、iPad 的牆範圍沒量：不能用 `aim: "route"`；球號樣板可用。
+- **各裝置 field**（`PROFILES[*]["field"]`）：main16pm `(0.04667, 0.95333, 0.19448, 0.66931)`、ipad `(0.04667, 0.95333, 0.0944, 0.69845)`。
+  推導（2026-12-08，`tools/measure_device_fields.py`，只讀硬碟截圖）：兩台縮成寬 750 後大小與 iPhone 8 相同、只是上下平移；用同場同秒（bond 20261104-224806）背景配準量平移，main16pm +146.79 u（64 組）、iPad −49.31 u（54 組），三種方法交叉差 ≤1 u；iPhone 8 的 field 平移後即得。左右牆不變。
+  `view.y_shift(h)`／`ball_y`／`label_dy` 把 iPhone 8 的 y 常數換成別台（球心固定在球號下方 40.02 u）；`TOP_Y`、`LABEL_Y`、`BALL_Y_MAX` 同理。三台都能用 `aim: "route"`／`smart`；**主手機、iPad 的路線只用離線截圖驗證過，沒有實機。**
 
 ## 2. 引擎準度基線
 
@@ -76,7 +78,7 @@
   - 用球號記到的要在兩個不同回合看過才用；同角色分不出就都不用；看不出輪到誰時不記。
   - 上一場的樣子（`Eyes.carry`，`_last.pkl`）卡面逐格對上才沿用；幫手格不帶；衝突就丟掉沿用的。
   - 部分球圖：單人、另外三顆都找到、離別顆 80 px 以上、連續兩張同一處才用。
-- **選目標**（`tactics.choose`）：設定的目標 → 最近隊友 → 最近小怪或 BOSS，換目標要寫原因。`aim` 可選 `ally`／`slot`／`lucifer`／`route`／`combo`；`route` 只在量過牆的 iPhone 7／8。
+- **選目標**（`tactics.choose`）：設定的目標 → 最近隊友 → 最近小怪或 BOSS，換目標要寫原因。`aim` 可選 `ally`／`slot`／`lucifer`／`route`／`combo`；`route`／`smart` 只在有 `field` 的裝置（iPhone 7／8、main16pm、ipad）。
 - **撞兩隊友**（`route_planner.combo`，出手前就規劃）：
   - 第一層 short：前 700u、球心 ≤55u、前後 1° 都碰到同一組 ≥2 顆；反射或不知道球型只算到第一隻看得到的敵人。
   - 第二層 long：只有貫通球，算到 1200u。
@@ -98,32 +100,34 @@
 - **收工檢討**（`battle_review`）：至少 10 發、敵人變多比例 ≤10% 才列效果；不能拿來說哪種打法比較好。
 - 換預設打法前，要同關、同隊、同台數交錯比較；有過關不代表比較好。
 
-## 5. ONNX 盤面偵測（2026-12-07，`ms/battle/detector.py`）
+## 5. ONNX 盤面偵測（`ms/battle/detector.py`；2026-12-07 v1、2026-12-08 v2）
 
-- **模型**：`assets/vision/board_v1.onnx`（YOLO11n，約 10.7 MB）＋`board_v1.json`（類別、前處理、門檻、指標）。執行期只用 onnxruntime、numpy、PIL。
-- **8 類（順序固定）**：`boss enemy weakpoint move_panel warp block mine gravity`。輸出座標是 0～1 遊戲座標（x、w 除以 750 寬；y、h 除以圖高）。
-- **前處理**：先 `view.load` 成寬 750 的遊戲圖，再 letterbox 到 640（長邊等比縮、灰 114 補邊），和訓練完全一樣，不能直接丟原始截圖。
-  - 補邊每次推論都重設（12/7 前換長寬比後會殘留上一張的像素，同一張圖信心差約 0.004）。
-- **開關**：環境變數 `MS_USE_ONNX`（預設 1；`0` 關掉，每次呼叫都重讀）。`view.targets()` 只在「該關沒有 BOSS 樣板檔」時才加入 ONNX BOSS，有樣板的關卡行為不變。
+- **模型**：預設 `assets/vision/board_v2.onnx`（YOLO11n，10.67 MB）＋`board_v2.json`（類別、門檻、`unreliable_classes`、`unreliable_on_device`、指標）；v2 不在才退回 `board_v1.onnx`（8 類）。執行期只用 onnxruntime、numpy、PIL。
+- **11 類（順序以 json 為準）**：`boss enemy weakpoint move_panel warp block mine gravity shield damage_wall heart`。輸出座標是 0～1 遊戲座標（x、w 除以 750 寬；y、h 除以圖高）。
+- **前處理**：先 `view.load` 成寬 750 的遊戲圖，再 letterbox 到 640（長邊等比縮、灰 114 補邊），和訓練完全一樣，不能直接丟原始截圖；補邊每次推論都重設。
+- **開關**：`MS_USE_ONNX`（預設 1；`0` 全關，每次呼叫都重讀）；`MS_BOARD_MODEL=v1／v2`（預設 v2 優先，v1 強制退回舊模型）。`view.targets()` 只在「該關沒有 BOSS 樣板檔」時才加入 ONNX BOSS，有樣板的關卡行為不變。
   - 採用：信心 ≥0.50 直接用；0.30～0.50 要有上方紫色大血條；框裡有小血條的不算。碰撞半寬 ＝ `ONNX_BOSS_K`（0.55）×（框半寬＋框半高）／2。
-- **耗時**：主環境單幀 detect 中位數約 21 ms（100 次，含前處理與 NMS，M4、onnxruntime CPU 4 執行緒）。
-- **驗證基線**（val 93 張，總 mAP50 0.840）：每類為 mAP50／Recall／val 框數。
-  - boss 0.963／0.938／64、enemy 0.972／0.930／257、weakpoint 0.932／0.824／72、move_panel 1.000／1.000／3、
-    warp 0.966／0.960／50、block 0.934／0.911／36、mine 0.256／0.000／18、gravity 0.693／0.692／26。
+- **耗時**：純 onnxruntime 單幀中位數約 16～18 ms；`detect()` 含前處理與 NMS 約 21 ms（M4、CPU 4 執行緒）。
+- **v2 基線**（資料集 729 張，train 583／val 146；全集 mAP50 0.934；完整數字看 `assets/vision/board_v2.json`、`ml_work/metrics_v2.json`）：六核心類 v1→v2 mAP50 boss 0.944→0.952、enemy 0.973→0.973、weakpoint 0.904→0.931、warp 0.792→0.850、block 0.793→0.859、gravity 0.815→0.944；新類 shield 0.989、heart 0.911。
+- **不可靠類別**（val 框數 <10，指標不可信）：全域 `move_panel`、`mine`、`damage_wall`；`unreliable_on_device`：iPad 的 `warp`（iPad val 子集召回 0.07）。不可靠類別預設不放進 `by_class`（`BoardDetections.unreliable` 要 `include_unreliable=True` 才有）。
 - **已知限制**：
-  - `mine` 實質失效，預設不輸出（要看得給 `include_unreliable=True`）；`move_panel` val 只有 3 框、`gravity` 只有 0.69，下游用之前自己再確認。
-  - 標註是 Gemini 自動標註，沒有人工逐框校正；指標是對自動標註的一致度，不等於真實準度。
+  - 標註是 Gemini 自動標註，沒有人工逐框校正；指標是對自動標註的一致度，不等於真實準度；val 是同場景切分，偏樂觀。
   - BOSS 框是整張立繪，碰撞半寬用係數 0.55 估，誤差約 29 u。
+  - 盾牌只有 iPhone 8 一張實圖（`tools/fixtures/smart_1207/200037_002_before.jpg`）驗證；傷害壁、move_panel、mine 沒有可信實測。
 - **重訓**：`python3 tools/vision/build_dataset.py` → `python3 tools/vision/auto_label_gemini.py label`（花 API 費用）→ `python3 tools/vision/auto_label_gemini.py convert` → `.venv-ml/bin/python tools/vision/train_yolo.py`。`.venv-ml/`、`ml_work/`、`.env` 都不進版控。
 
 ## 6. 智慧戰術 `aim="smart"`（2026-12-07，`ms/battle/smart.py`）
 
 每發看當下那張截圖決定打法，純計算、不碰手機；`tactics.AIMS` 含 `smart`（`AIM_NAME`＝智慧戰術），指揮艙 `/api/stage_aim` 接受（`validate_stage_aim`）。只用在量過牆的裝置，只接在單人主迴圈（`loop.py`）。
-- **盤面來源**：`terrain.find_universal`＝固定盤面（洞、方塊）＋ONNX 通用地形（重力護罩、弱點、移動板；沒認出固定盤面時才補 ONNX 的洞、方塊）。
-  - 弱點門檻 `ONNX_WEAKPOINT_MIN`＝0.30（12/7 由 0.45 下調）：val 93 張 R 0.819→0.875、P 1.000→0.955（3 個誤報都在 BOSS 身上）；實機 10 張 BOSS 畫面 5→8 張、誤報 0。
+- **盤面來源**：`terrain.find_universal`＝固定盤面（洞、方塊）＋ONNX 通用地形（重力護罩、弱點；沒認出固定盤面時才補 ONNX 的洞、方塊）。v2 新鍵 `shields`（盾牌，反射球的障礙物）、`hearts`（愛心）、`damage_walls`（傷害壁）；`move_panels` 在 v2 下一律是空的（不可靠類別）。
+  - 弱點門檻依模型（`ONNX_WEAKPOINT_MIN_BY_MODEL`）：v1 0.30（`ONNX_WEAKPOINT_MIN`，12/7 由 0.45 下調：val 93 張 R 0.819→0.875、P 1.000→0.955）、v2 0.50。
     另要中心落在 ONNX boss／enemy 框（信心 ≥`WP_HOST_MIN` 0.30）外擴 `WP_HOST_PAD` 20u 內；現有資料擋掉 0 個，是新關卡的保險。
   - `balls`（`smart.scene`／`plan_smart` 會傳這一回合的球位）：離我方球心 <`WARP_BALL_D` 45u 且信心 <`WARP_BALL_CONF` 0.72 的 ONNX warp 是球身上的紫色特效，不當傳送洞；不傳時行為不變。`planner.plan` 把重力圈（圈內路程以 `GRAV_DRAG`＝2.5 倍扣）和弱點（球心進 `WP_R`＝45 u 內算命中一次，`wp_hits`）算進去。有 `gravity`／`warp`／`block` 能力的球無視對應地形。
 - **反射球的弱點側命中**：反射球撞 BOSS 框的瞬間，球心離弱點 ≤ `WP_R`＋`BALL_R`（85 u）算一次 `wp_hits`（和「球心進 `WP_R`」同一段只算一次）；貫通球仍是球心進 `WP_R` 才算；球只從弱點附近路過、沒撞 BOSS 不算。
+- **v2 戰術（2026-12-08）**：
+  - 盾牌（信心 ≥`ONNX_SHIELD_MIN` 0.45）：`planner` 算進反射球的反彈（貫通穿過），`why` 註明；框沒校準、盾被打掉也當成還在。主手機／iPad 的 `smart.targets_in` 會用 ONNX 補血條找不全的小怪，但盾牌框裡的不算小怪。
+  - 殘血吃愛心 `heal_heart`（`hp.read` 讀 HP 條，`hp.LOW`＝0.35；愛心 ≥`ONNX_HEART_MIN` 0.45、`HEART_W`＝4、吃到機率 ≥`HEART_REACH_MIN` 0.6、標稱線要吃到）：HP 確定 <35% 且看得到愛心才最先試，`why` 寫「殘血優先吃愛心補血」；HP 看不清楚（None）時完全照舊。HP 條只在 iPhone 7／8、main16pm 驗證過。
+  - **預設關閉／未驗證**：傷害壁扣分（`damage_wall` 是不可靠類別，`damage_walls` 平常是空的，要自己把 `unreliable` 放進 `by_class` 才啟用，只用合成輸入測過）；iPad 的殘血判斷（硬碟上沒有 iPad 半血以下的戰鬥截圖，一律未知、不觸發）；v2 下的 `move_panel`。盾牌、愛心路線只有離線截圖與合成輸入測過，**沒有實機驗證**；main16pm／iPad 的 `plan_smart` 同樣只離線。
 - **每發單次 ONNX**：`smart.scene()` 只呼叫一次 `view.detect_board(a, smart.det_conf())`，同一份結果給 `view.targets(..., det=)`（BOSS）和 `terrain.find_universal(..., det=)`；`MS_USE_ONNX=0` 為 0 次。
 - **四種情境（mode）**
   - 小怪波（沒 BOSS）：`combo`（撞 ≥2 隊友）→ `clear_balance`（清怪＋帶隊友）→ 無解。
@@ -146,5 +150,5 @@
   - 重力圈只有合成資料驗證路程扣減（真實 kemono 圖偵測得到圈，但沒對照錄影）；移動板偵測到了也沒模擬，只在 `why` 註明。
   - 門檻與權重都是暫定值，沒有實機驗證；不要把它們當成已調準。
   - 連線、刷羈絆還沒接 smart（`tactics.choose` 沒給 `smart` 就退回最近隊友）。
-  - 抽檢：`python3 tools/smart_preview.py` 產 `.debug_captures/vision_audit/smart_preview.jpg`（12 格）；曾看到反射卡點是「球貼著 BOSS／牆來回彈」的窄軌跡，貼牆處對位置誤差很敏感（現在卡點須同時過 `p25_boss` 門檻，仍是模擬、沒實機驗證）。
-- **測試**：`tools/test_smart_tactics.py`（真實截圖，不碰手機）、`tools/test_smart_live_1207.py`（12/7 實機 19 張出手前截圖：卡點否決、弱點召回／誤報、球上特效不當洞）；`check_nav.py --fast` 改到 `smart.py`、`terrain.py`、`planner.py`、`tactics.py`、`web_console.py` 會觸發。
+  - 抽檢：`python3 tools/smart_preview.py` 產 `.debug_captures/vision_audit/smart_preview.jpg`（12 格）；曾看到反射卡點是「球貼著 BOSS／牆來回彈」的窄軌跡，貼牆處對位置誤差很敏感（現在卡點須同時過 `p25_boss` 門檻，仍是模擬、沒實機驗證）。 Milestone 5 另有 `python3 tools/vision/milestone5_preview.py` 產 `milestone5_preview.jpg`（三台各 4 格：11 類框＋路線＋why）。
+- **測試**：`tools/test_smart_tactics.py`（真實截圖，不碰手機）、`tools/test_smart_live_1207.py`（12/7 實機 19 張出手前截圖：卡點否決、弱點召回／誤報、球上特效不當洞）；`tools/test_board_v2.py`（v2 模型選擇、盾／愛心／傷害壁、HP 條、主手機／iPad 離線決策）、`tools/test_device_y.py`（y 平移）；`check_nav.py --fast` 改到 `smart.py`、`terrain.py`、`planner.py`、`tactics.py`、`web_console.py` 會觸發。

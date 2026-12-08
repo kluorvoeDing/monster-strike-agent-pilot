@@ -211,9 +211,10 @@ def my_slots(dev_name: str, items: List[Dict[str, Any]]) -> List[int]:
     return got if len(got) == (2 if dev_name == CFG["host"] and len(PARTY) == 3 else 1) else []
 
 
-def player_balls(items: List[Dict[str, Any]], seen: Dict[int, Any]) -> Dict[int, Tuple[float, float]]:
-    """標成 1P～4P、而且分得出是第幾顆的球（items 已經用 drop_shared_labels 拿掉分不出的）：只補 seen 沒有的。"""
-    return {n: (it["x"], min(it["y"] + V.LABEL_DY, 0.72)) for n, it in S.player_labels(items).items() if n not in seen}
+def player_balls(items: List[Dict[str, Any]], seen: Dict[int, Any], h: int = V.REF_H) -> Dict[int, Tuple[float, float]]:
+    """標成 1P～4P、而且分得出是第幾顆的球（items 已經用 drop_shared_labels 拿掉分不出的）：只補 seen 沒有的。
+    h＝遊戲畫面縮成寬 750 的高（V.game_h(dev.aspect())），球心依裝置換算；沒給＝iPhone 7／8，結果不變。"""
+    return {n: (it["x"], V.ball_y(it["y"], h)) for n, it in S.player_labels(items).items() if n not in seen}
 
 
 def turn_balls(dev_name: str, eyes: Any, seen_now: Dict[int, Any], t_cap: float) -> Dict[int, Any]:
@@ -372,7 +373,7 @@ def _play_round(dev: Any, acc: Dict[str, Any], key: str, mem: Dict[str, Any], re
             if eyes.err and not mem.get("eyes_logged"):
                 mem["eyes_logged"] = True
                 log(f"[{dev.name}] 看盤失敗，這張不知道輪到誰：{eyes.err}")
-            for n, (x, y) in player_balls(items, {n: 1 for n, b in eyes.pos.items() if b[2] == t_cap}).items():
+            for n, (x, y) in player_balls(items, {n: 1 for n, b in eyes.pos.items() if b[2] == t_cap}, V.game_h(dev.aspect())).items():
                 eyes.add(n, x, y, t_cap, "玩家編號")
             seen_now = {n: (b[0], b[1]) for n, b in eyes.pos.items() if b[2] == t_cap}
             shot_log.sight(dev.name, seen_now, t_cap, now)
@@ -533,7 +534,7 @@ def _play_round(dev: Any, acc: Dict[str, Any], key: str, mem: Dict[str, Any], re
                 try:
                     z = drop_shared_labels(D.zoom_items(dev.last_png, dev.rect))
                     eyes.add_text(z, t_cap)
-                    for n, (x, y) in player_balls(z, {n: 1 for n, b in eyes.pos.items() if b[2] == t_cap}).items():
+                    for n, (x, y) in player_balls(z, {n: 1 for n, b in eyes.pos.items() if b[2] == t_cap}, V.game_h(dev.aspect())).items():
                         eyes.add(n, x, y, t_cap, "玩家編號")
                     balls = turn_balls(dev.name, eyes, seen_now, t_cap)
                 except Exception as e:

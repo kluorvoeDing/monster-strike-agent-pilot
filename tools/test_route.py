@@ -48,7 +48,10 @@ for kind in ("pierce", "bounce"):
 check(f"真實 {len(rows)} 發：貫通路線平均差 {res['pierce'][1]:.1f} u、{res['pierce'][2]} 發排在前 10%", len(rows) == 26 and res["pierce"][1] < 9 and res["pierce"][2] >= 23 and res["pierce"][0] < 0.03, res)
 check("　把球當成反射型就明顯對不上（分得出球型）", res["bounce"][0] > 0.15 and res["bounce"][1] > res["pierce"][1] * 3, res)
 for dev in ("iphone7", "iphone8"):
-    check(f"{dev} 的牆和驗證用的相同；其他裝置沒量過就沒有", D.PROFILES[dev]["field"] == RP.FIELD and "field" not in D.PROFILES["ipad"] and "field" not in D.PROFILES["main16pm"])
+    check(f"{dev} 的牆和驗證用的相同", D.PROFILES[dev]["field"] == RP.FIELD)
+# 主手機、iPad：2026-12-08 由 iPhone 8 的牆平移（tools/measure_device_fields.py；左右牆相同，上下牆＝iPhone 8 的 u＋平移）
+check("主手機的牆＝iPhone 8 往下平移 146.8 u", D.PROFILES["main16pm"]["field"] == (0.04667, 0.95333, 0.19448, 0.66931))
+check("iPad 的牆＝iPhone 8 往上平移 49.3 u", D.PROFILES["ipad"]["field"] == (0.04667, 0.95333, 0.0944, 0.69845))
 
 # ---------- 幾何 ----------
 t = RP.trace((0.5, 0.5), 0, [], "pierce", ASP, 2, path_u=99999)
@@ -570,7 +573,7 @@ th = math.radians(r["deg"])
 p, q = P.F.pull_points(math.cos(th), -math.sin(th), ASP)
 check("拉弓方向換算回來就是選的角度", abs((L.launch_deg(p, q, ASP) - r["deg"] + 180) % 360 - 180) < 0.01, (L.launch_deg(p, q, ASP), r["deg"]))
 for what, d2, b2, key in (("沒看到自己的球", dev, {2: balls[2]}, "看到自己的球"),
-                          ("iPad 沒量過牆", types.SimpleNamespace(**{**vars(dev), "profile": D.PROFILES["ipad"]}), balls, "牆"),
+                          ("沒量過牆（iPad 拿掉 field 的副本）", types.SimpleNamespace(**{**vars(dev), "profile": {k: v for k, v in D.PROFILES["ipad"].items() if k != "field"}}), balls, "牆"),
                           ("讀不到圖", types.SimpleNamespace(**{**vars(dev), "last_png": "/沒有.png"}), balls, "計算失敗"),
                           ("畫面上沒有敵人", types.SimpleNamespace(**{**vars(dev), "last_png": os.path.join(ROOT, "tools/fixtures/training/demo/iphone8/121840.png")}), balls, "找不到敵人")):
     r2, why = P.route_shot(d2, tgt, 1, b2)

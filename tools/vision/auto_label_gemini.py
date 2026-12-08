@@ -15,6 +15,18 @@
   audit    把框畫回原圖做聯絡表（預設 ml_work/audit_pilot.jpg）
            python3 tools/vision/auto_label_gemini.py audit [--out PATH] [--limit N] [--stems a,b] [--match RE]
 
+v2（11 類，加 --version v2；預設 v1，行為不變）：
+  圖／manifest 來自 build_dataset.py --version v2（ml_work/dataset_v2/pool、manifest.json），快取放 ml_work/labels_raw_v2/，
+  convert 輸出 ml_work/dataset_v2/{images,labels}/{train,val}＋data.yaml（11 類）。split 沿用 manifest（v1 的 560 張沿用 v1 train/val、
+  新圖依場次分組），--resplit 才改成「類別感知」貪婪切法。
+  python3 tools/vision/auto_label_gemini.py label --version v2 --pilot --dry-run   只看會送哪些（不呼叫 API）
+  python3 tools/vision/auto_label_gemini.py label --version v2 --pilot             只標先導 12 張（pilot.json；花錢）
+  python3 tools/vision/auto_label_gemini.py audit --version v2 --pilot             疊框抽檢圖 → ml_work/audit_pilot_v2.jpg
+  python3 tools/vision/auto_label_gemini.py label --version v2                     全量（約 700+ 張，花錢；斷點續跑，已標的跳過）
+  python3 tools/vision/auto_label_gemini.py convert --version v2
+v2 的 thinking level 預設 low（gemini-3.8-flash 對 minimal 回 HTTP 400），不用另外加 --thinking-level。
+注意：v1 的 560 張也要用 11 類重標（不然盾牌／傷害壁／愛心在那些圖上會變成假陰性），所以全量＝整個 manifest。
+
 金鑰從 .env 的 GEMINI_API_KEY 讀，任何輸出（含例外訊息、快取檔）都不會出現金鑰原文。
 """
 import argparse
@@ -103,6 +115,114 @@ Rules:
 """
 
 
+# ---------------- v2（11 類）。apply_version("v2") 會換掉下面這些模組層級變數；v1 完全不變 ----------------
+CLASSES_V1 = list(CLASSES)
+CLASSES_V2 = CLASSES_V1 + ["shield", "damage_wall", "heart"]         # 0～7 順序不可動
+PROMPT_VERSION_V1 = PROMPT_VERSION
+PROMPT_V1 = PROMPT
+PROMPT_VERSION_V2 = 5      # v5（2026-12-08 先導驗收）：gravity 要看得到填色玻璃泡泡、細白外框圈不算；盾徽／劍徽方板不算 shield；非紅橘的牆面發光帶不算 damage_wall
+DEFAULT_THINKING_V2 = "low"   # gemini-3.8-flash 拒絕 minimal（HTTP 400），v2 預設 low；v1 維持原行為
+V2_DIR = os.path.join(WORK, "dataset_v2")
+MANIFEST_V2 = os.path.join(V2_DIR, "manifest.json")
+PILOT_V2 = os.path.join(V2_DIR, "pilot.json")
+VERSION = "v1"
+STRICT_BOX = False        # v2：框座標超出 0～1000 太多（>BOX_SLACK）就視為不合法，而不是默默夾住
+BOX_SLACK = 10
+
+PROMPT_V2 = """You are labeling object-detection training data for the mobile game Monster Strike (モンスト).
+The image is ONE in-battle gameplay screenshot (portrait, cropped to the game area, 750 px wide).
+The battlefield is the large area in the middle; the bottom panel (orange/gold, character cards, HP bar) and the
+top HUD are NOT part of the battlefield.
+
+Detect every visible instance of these 11 classes ON THE BATTLEFIELD and return a tight box for each:
+
+- boss: the large BOSS / mid-boss creature body itself (only the body; NOT its big HP bar at the top of the screen,
+  NOT any UI text such as "BOSS"). A boss exists only when the top of the screen shows the big wide boss HP bar
+  (marked "BOSS" or "ENEMY"). A boss NEVER has a small HP bar of its own under it.
+- enemy: an ordinary (non-boss) enemy monster body. Ordinary enemies have a small HP bar (short rounded bar, often
+  with an element icon at its left end) right under their feet; box only the body, NOT that small HP bar.
+  EVERY monster with its own small HP bar is a separate `enemy`, even if it is large, stands right next to or
+  overlaps the boss, sits inside the same barrier circle as the boss, or is covered by damage numbers/effects.
+  Use exactly one `enemy` box per small HP bar: never merge two neighbouring enemies into one box, and never
+  include such enemies inside the boss box.
+- weakpoint: a weak-point marker on a boss or enemy: a bright yellow / orange glowing TRIANGLE or arrowhead
+  (looks like ▷ ◁ △ ▽, often with a small blue/white core). Box only the triangle.
+  NOT a weakpoint: round crosshair / lock-on / aiming reticles (circular rings with small arrows), yellow
+  number circles, glowing yellow orbs.
+- move_panel: a dark-grey square floor plate (may be rotated) with bright orange arrow / chevron marks on it
+  (e.g. ◀◀◀); balls passing over it are pushed in the arrow direction.
+- warp: a purple / pink swirling vortex hole (warp / teleport hole).
+- block: a raised solid 3D cube of terrain (dark-grey metal or stone, often studded / pyramid-faced) that balls
+  bounce off. NOT a block: flat floor tiles or plates that show a glowing emblem or icon (triangle, swirl, shield,
+  sword, etc.) or have a beam of light rising from them — those are power-up floor panels, do not label them at
+  all. Round metal discs (transfer-wall exits) are not blocks either.
+- mine: a small glowing red / orange mine object that shows a countdown number. Yellow glowing orbs or yellow
+  number circles (photons, counters) are NOT mines.
+- gravity: a gravity barrier: a semi-transparent pale white / light-green glassy BUBBLE around an enemy or boss,
+  usually with crackling electric sparks on its rim. Box the whole circle.
+  Label gravity ONLY when you can see a FILLED glassy bubble (the inside looks milky / frosted) together with a bright
+  rim or electric sparks. NOT gravity: flat pink / magenta / red / orange translucent discs on the floor around enemies;
+  thin plain white or pale outline-only rings around enemies (attack-range markers, the inside is unchanged); the
+  monster itself. If unsure, do not label gravity.
+- shield: a solid defensive SHIELD object standing on the battlefield that blocks / deflects the player's balls:
+  bit-shields, barrier shields and shield cards (metallic silver / blue / gold, heater- or kite-shaped, sometimes with
+  small wings, usually floating beside or in front of a boss or enemy, sometimes with a small countdown number under it).
+  Box the shield itself. NOT a shield: small shield-shaped status icons attached next to a player's ball or beside the
+  "1st/2nd/3rd/4th" tag, shield-shaped icons on HP bars or cards, the pale glassy gravity bubble, stone block cubes,
+  flat floor panels with a shield emblem; square grey stone / metal tiles showing a shield crest (any colour, e.g. a red /
+  orange crest) or a sword — those are power-up item panels, never `shield` (and never `block`). If unsure, do not
+  label shield.
+- damage_wall: a damage wall: a glowing red / orange (sometimes electric) LONG STRIP attached to the inside edge of the
+  battlefield (top, bottom, left or right wall) that hurts balls touching it. Box the whole strip along the wall.
+  NOT a damage wall: the ordinary stage frame, pillars, stone walls and borders; fire / lava / red background art of the
+  stage; laser beams or attack effects crossing the field; red damage numbers; green / blue / yellow / white glowing
+  strips or flashes along a wall. If unsure, do not label damage_wall.
+- heart: a red heart-shaped recovery item (small, large or golden heart) lying on the battlefield that heals the party
+  when a ball touches it. Box the heart itself. NOT a heart: gray / stone panels or slabs engraved with a heart emblem,
+  the heart-shaped button in the bottom panel, hearts inside character portraits, red damage numbers, red balls.
+
+NEVER label any of the following:
+- the player's 4 balls / characters (round character portraits, usually with a "1st", "2nd", "3rd", "4th" or
+  "1P", "2P", "3P", "4P" tag above them) — these are NOT enemies;
+- the character cards, HP bar, item counters or buttons in the bottom team panel;
+- the top HUD, the big BOSS / ENEMY HP bar, the stage counter;
+- small HP bars under enemies, damage numbers, combo/"Hits" text, attack-turn numbers, effect text, sparkles,
+  coins, lasers and other visual effects (hearts are labeled ONLY when they are the red recovery item described above);
+- pink / magenta / red translucent circles around enemies (they are NOT gravity barriers, even when every enemy
+  has one); only the pale white / light-green glassy bubble is `gravity`.
+
+Rules:
+- box_2d is [ymin, xmin, ymax, xmax] normalized to 0-1000 relative to the whole image.
+- label must be exactly one of: boss, enemy, weakpoint, move_panel, warp, block, mine, gravity, shield, damage_wall, heart.
+- Output strictly a JSON array, nothing else.
+- One entry per object instance. Do not return duplicate boxes for the same object.
+- Only label what you can actually see. If a class is not present, do not output it.
+  If nothing is present, return an empty array [].
+"""
+
+
+def apply_version(v: str) -> None:
+    """v2：換成 11 類、v2 的目錄、prompt 與快取版本（快取放 labels_raw_v2，不會和 v1 混）。"""
+    global CLASSES, PROMPT, PROMPT_VERSION, IMG_DIR, RAW_DIR, DS_DIR, META, VERSION, STRICT_BOX, COLORS
+    VERSION = v
+    if v != "v2":
+        return
+    CLASSES, PROMPT, PROMPT_VERSION = list(CLASSES_V2), PROMPT_V2, PROMPT_VERSION_V2
+    IMG_DIR = os.path.join(V2_DIR, "pool")
+    RAW_DIR = os.path.join(WORK, "labels_raw_v2")
+    DS_DIR = V2_DIR
+    META = MANIFEST_V2
+    STRICT_BOX = True
+    COLORS = dict(COLORS_V1, shield=(80, 160, 255), damage_wall=(255, 90, 0), heart=(255, 105, 180))
+
+
+def pilot_stems() -> List[str]:
+    if not os.path.exists(PILOT_V2):
+        sys.exit("找不到 ml_work/dataset_v2/pilot.json：先跑 build_dataset.py --version v2 --pilot 12")
+    with open(PILOT_V2, encoding="utf-8") as fh:
+        return list(json.load(fh)["stems"])
+
+
 # ---------------- 金鑰與 .env（不印、不寫） ----------------
 def read_env() -> Dict[str, str]:
     out: Dict[str, str] = {}
@@ -140,7 +260,8 @@ def log(*a: Any) -> None:
 # ---------------- 共用 ----------------
 def load_meta() -> Dict[str, Any]:
     if not os.path.exists(META):
-        sys.exit("找不到 ml_work/meta.json：先跑 python3 tools/vision/build_dataset.py")
+        sys.exit("找不到 " + os.path.relpath(META, HERE) + "：先跑 python3 tools/vision/build_dataset.py"
+                 + (" --version v2" if VERSION == "v2" else ""))
     with open(META, encoding="utf-8") as fh:
         return json.load(fh)
 
@@ -155,6 +276,9 @@ def select(stems: List[str], args: Any) -> List[str]:
     if getattr(args, "match", None):
         rx = re.compile(args.match)
         stems = [s for s in stems if rx.search(s)]
+    if getattr(args, "pilot", False):
+        keep = set(pilot_stems())
+        stems = [s for s in stems if s in keep]
     return stems
 
 
@@ -165,7 +289,7 @@ def group_of(stem: str, meta_img: Optional[Dict[str, Any]]) -> str:
 
 
 def validate(objs: Any) -> Tuple[List[Dict[str, Any]], int]:
-    """API 回傳 → 合法物件（label 在 8 類、4 個 0～1000 整數、min<max）；回 (物件, 丟掉幾個)。"""
+    """API 回傳 → 合法物件（label 在 CLASSES；v2 另要求座標在 0～1000±10 內、4 個 0～1000 整數、min<max）；回 (物件, 丟掉幾個)。"""
     good, bad = [], 0
     if not isinstance(objs, list):
         return [], 1
@@ -177,6 +301,9 @@ def validate(objs: Any) -> Tuple[List[Dict[str, Any]], int]:
             bad += 1
             continue
         if lab not in CLASSES or len(b) != 4:
+            bad += 1
+            continue
+        if STRICT_BOX and any(v < -BOX_SLACK or v > 1000 + BOX_SLACK for v in b):
             bad += 1
             continue
         y0, x0, y1, x1 = [min(1000, max(0, v)) for v in b]
@@ -291,13 +418,11 @@ def response_schema(types: Any) -> Any:
 def cmd_label(args: Any) -> None:
     env = read_env()
     key = os.environ.get("GEMINI_API_KEY") or env.get("GEMINI_API_KEY")
-    if not key:
+    if not key and not args.dry_run:
         sys.exit(".env 沒有 GEMINI_API_KEY")
-    _SECRETS.append(key)
+    if key:
+        _SECRETS.append(key)
     model = args.model or os.environ.get("GEMINI_VISION_MODEL") or env.get("GEMINI_VISION_MODEL") or DEFAULT_MODEL
-
-    from google import genai
-    from google.genai import errors, types
 
     meta = load_meta()
     stems = select([i["stem"] for i in meta["images"]], args)
@@ -306,9 +431,18 @@ def cmd_label(args: Any) -> None:
     cached = len(stems) - len(todo)
     if args.limit:
         todo = todo[:args.limit]
-    log(f"模型 {model}　選到 {len(stems)} 張　已有快取 {cached}　這次要送 {len(todo)} 張　workers {args.workers}")
+    log(f"版本 {VERSION}（{len(CLASSES)} 類，prompt v{PROMPT_VERSION}）　模型 {model}　選到 {len(stems)} 張　已有快取 {cached}"
+        f"　這次要送 {len(todo)} 張　workers {args.workers}　快取目錄 {os.path.relpath(RAW_DIR, HERE)}")
+    if args.dry_run:
+        for s_ in todo[:30]:
+            log("  會送：", s_)
+        log("（dry-run：沒呼叫 API）")
+        return
     if not todo:
         return
+
+    from google import genai
+    from google.genai import errors, types
 
     client = genai.Client(api_key=key, http_options=types.HttpOptions(timeout=args.timeout * 1000))
     cfg_kw: Dict[str, Any] = dict(
@@ -318,8 +452,9 @@ def cmd_label(args: Any) -> None:
         temperature=args.temperature,
         max_output_tokens=8192,
     )
-    # 省錢：Gemini 2.x 用 thinking_budget=0 關掉 thinking；3 以後用 thinking_level（預設 minimal）
-    level = args.thinking_level or (None if re.match(r"(models/)?gemini-[12]", model) else "minimal")
+    # 省錢：Gemini 2.x 用 thinking_budget=0 關掉 thinking；3 以後用 thinking_level（v1 預設 minimal、v2 預設 low）
+    level = args.thinking_level or (None if re.match(r"(models/)?gemini-[12]", model)
+                                    else (DEFAULT_THINKING_V2 if VERSION == "v2" else "minimal"))
     if level and level != "none":
         cfg_kw["thinking_config"] = types.ThinkingConfig(thinking_level=level.upper())
     elif args.thinking_budget >= 0 and level != "none":
@@ -499,7 +634,7 @@ def cmd_convert(args: Any) -> None:
         objs, pf = postfilter(objs, img)
         lines, cnt, drop = yolo_lines(objs, W, H)
         items.append({"stem": stem, "img": img, "lines": lines, "cls": cnt, "drop": drop, "pf": len(pf),
-                      "group": group_of(stem, mi)})
+                      "group": group_of(stem, mi), "manifest_split": (mi or {}).get("split"), "dev": (mi or {}).get("dev")})
     if not items:
         sys.exit("labels_raw 沒有可用的標註（先跑 label）")
     groups: Dict[str, Dict[str, Any]] = {}
@@ -507,7 +642,21 @@ def cmd_convert(args: Any) -> None:
         g = groups.setdefault(it["group"], {"n": 0, "cls": Counter()})
         g["n"] += 1
         g["cls"].update(it["cls"])
-    val, warns = split_groups(groups, args.val, args.seed)
+    use_manifest = VERSION == "v2" and not args.resplit
+    if use_manifest:
+        miss = [it["stem"] for it in items if it["manifest_split"] not in ("train", "val")]
+        if miss:
+            sys.exit(f"manifest 沒有這些圖的 split：{miss[:5]}")
+        val = {it["group"] for it in items if it["manifest_split"] == "val"}
+        clash = {it["group"] for it in items if it["manifest_split"] == "train"} & val
+        if clash:
+            sys.exit(f"同一個 split_group 同時在 train 和 val（洩漏）：{sorted(clash)[:5]}")
+        warns = []
+        n_unl = len(meta["images"]) - len(items)
+        if n_unl:
+            warns.append(f"manifest 有 {len(meta['images'])} 張，只有 {len(items)} 張有標註快取（{n_unl} 張還沒標，不會進資料集）")
+    else:
+        val, warns = split_groups(groups, args.val, args.seed)
 
     for sub in ("images", "labels"):
         p = os.path.join(DS_DIR, sub)
@@ -530,12 +679,13 @@ def cmd_convert(args: Any) -> None:
         nimg[sp] += 1
         empty[sp] += 0 if it["lines"] else 1
         dropped += it["drop"]
-        split_rec[it["stem"]] = {"split": sp, "group": it["group"]}
+        split_rec[it["stem"]] = {"split": sp, "group": it["group"], **({"dev": it["dev"]} if it.get("dev") else {})}
     names = "\n".join(f"  {i}: {n}" for i, n in enumerate(CLASSES))
     with open(os.path.join(DS_DIR, "data.yaml"), "w", encoding="utf-8") as fh:
         fh.write(f'path: "{DS_DIR}"\ntrain: images/train\nval: images/val\nnc: {len(CLASSES)}\nnames:\n{names}\n')
     atomic_json(os.path.join(DS_DIR, "split.json"), {"val_frac": args.val, "seed": args.seed,
-                                                    "val_groups": sorted(val), "images": split_rec})
+                                                    "val_groups": sorted(val), "images": split_rec,
+                                                    **({"source": "manifest" if use_manifest else "class_aware"} if VERSION == "v2" else {})})
     print(f"圖：train {nimg['train']}　val {nimg['val']}（{nimg['val'] / max(1, len(items)):.1%}）"
           f"　group：train {len(groups) - len(val)}　val {len(val)}　空標註圖 train {empty['train']} / val {empty['val']}"
           f"　丟掉退化框 {dropped}　後處理丟掉 {pf_total}" + (f"　壞快取檔 {bad_files}" if bad_files else ""))
@@ -550,8 +700,11 @@ def cmd_convert(args: Any) -> None:
 
 
 # ---------------- audit ----------------
-COLORS = {"boss": (255, 40, 40), "enemy": (255, 150, 0), "weakpoint": (255, 255, 0), "move_panel": (0, 200, 255),
+COLORS_V1 = {"boss": (255, 40, 40), "enemy": (255, 150, 0), "weakpoint": (255, 255, 0), "move_panel": (0, 200, 255),
           "warp": (200, 60, 255), "block": (160, 160, 160), "mine": (255, 0, 150), "gravity": (0, 255, 90)}
+
+
+COLORS = COLORS_V1
 
 
 def font(size: int) -> Any:
@@ -622,7 +775,7 @@ def cmd_audit(args: Any) -> None:
         x0, y0 = (i % cols) * tw, legend_h + (i // cols) * th
         S.paste(im, (x0, y0))
         dr.multiline_text((x0 + 3, y0 + im.height + 1), title, fill=(255, 255, 0), font=f_title, spacing=2)
-    out = args.out or os.path.join(WORK, "audit_pilot.jpg")
+    out = args.out or os.path.join(WORK, "audit_pilot_v2.jpg" if VERSION == "v2" else "audit_pilot.jpg")
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     S.save(out, quality=88)
     print(f"{len(tiles)} 張 → {out}")
@@ -631,7 +784,11 @@ def cmd_audit(args: Any) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    p = sub.add_parser("label", help="呼叫 Gemini 標註（花錢）")
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--version", choices=["v1", "v2"], default="v1", help="v2＝11 類（ml_work/dataset_v2、labels_raw_v2）；預設 v1")
+    common.add_argument("--pilot", action="store_true", help="v2：只處理 ml_work/dataset_v2/pilot.json 的先導子集")
+    p = sub.add_parser("label", help="呼叫 Gemini 標註（花錢）", parents=[common])
+    p.add_argument("--dry-run", action="store_true", help="只列出會送哪些圖，不呼叫 API（不需要金鑰）")
     p.add_argument("--limit", type=int, default=0, help="這次最多送幾張（扣掉已快取的之後）")
     p.add_argument("--stems", help="逗號分隔的 stem")
     p.add_argument("--match", help="stem 的 regex")
@@ -639,17 +796,18 @@ def main() -> None:
     p.add_argument("--workers", type=int, default=8)
     p.add_argument("--model", help=f"預設 .env 的 GEMINI_VISION_MODEL，再沒有就 {DEFAULT_MODEL}")
     p.add_argument("--thinking-budget", type=int, default=0, help="2.5 flash 用 0 關掉 thinking 省錢；-1＝不設定（模型預設）")
-    p.add_argument("--thinking-level", help="minimal/low/medium/high/none；不給時 gemini-2.x 送 thinking_budget，其他模型用 minimal")
+    p.add_argument("--thinking-level", help="minimal/low/medium/high/none；不給時 gemini-2.x 送 thinking_budget，其他模型 v1 用 minimal、v2 用 low")
     p.add_argument("--temperature", type=float, default=0.2)
     p.add_argument("--media-resolution", choices=["low", "medium", "high"], help="不給就用模型預設")
     p.add_argument("--retries", type=int, default=6)
     p.add_argument("--timeout", type=int, default=120, help="每次請求逾時秒數")
     p.set_defaults(fn=cmd_label)
-    p = sub.add_parser("convert", help="labels_raw → YOLO 資料集＋group split")
+    p = sub.add_parser("convert", help="labels_raw → YOLO 資料集＋group split", parents=[common])
+    p.add_argument("--resplit", action="store_true", help="v2：不用 manifest 的 split，改用類別感知的貪婪切法")
     p.add_argument("--val", type=float, default=0.15)
     p.add_argument("--seed", type=int, default=0)
     p.set_defaults(fn=cmd_convert)
-    p = sub.add_parser("audit", help="把框畫回原圖")
+    p = sub.add_parser("audit", help="把框畫回原圖", parents=[common])
     p.add_argument("--out")
     p.add_argument("--limit", type=int, default=0)
     p.add_argument("--stems")
@@ -658,6 +816,7 @@ def main() -> None:
     p.add_argument("--tile-width", type=int, default=375)
     p.set_defaults(fn=cmd_audit)
     args = ap.parse_args()
+    apply_version(args.version)
     try:
         args.fn(args)
     except KeyboardInterrupt:

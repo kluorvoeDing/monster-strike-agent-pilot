@@ -788,8 +788,17 @@ dev, r, logs = run("ipad", ["demo/ipad/121502"] * 3 + ["demo/ipad/121510"] * 2, 
 check("帳號記憶裡留著舊的 rotate → 照最近隊友打，不會輪流角度", len(dev.drags) == 1 and "最近隊友" in dev.drags[0][3], dev.drags)
 dev, r, logs = run("iphone8", ["live1111/iphone8_timeout_slot1"] * 3 + [o + "121814"], {"aim": "route", "target": {"id": "t", "route": {"focus": "enemy", "kinds": ["pierce"] * 4}}})
 check("單人選「自動選路線」真的會算路線（以前默默變成最近隊友）", len(dev.drags) == 1 and "自動選路線" in dev.drags[0][3] and "不能用" not in dev.drags[0][3], dev.drags)
+# 沒量過牆的裝置：用拿掉 field 的 profile 副本測（2026-12-08 起 iPad、主手機都有 field，見 devices.py）
+_ipad_prof = D.PROFILES["ipad"]
+D.PROFILES["ipad"] = {k: v for k, v in _ipad_prof.items() if k != "field"}
+try:
+    dev, r, logs = run("ipad", ["demo/ipad/121502"] * 3 + ["demo/ipad/121510"] * 2, {"aim": "route"})
+finally:
+    D.PROFILES["ipad"] = _ipad_prof
+check("沒量過牆（iPad 拿掉 field 的副本）：自動選路線改撞最近隊友，日誌寫明原因", len(dev.drags) == 1 and "還沒量過牆" in dev.drags[0][3], dev.drags)
 dev, r, logs = run("ipad", ["demo/ipad/121502"] * 3 + ["demo/ipad/121510"] * 2, {"aim": "route"})
-check("iPad 沒量過牆：自動選路線改撞最近隊友，日誌寫明原因", len(dev.drags) == 1 and "還沒量過牆" in dev.drags[0][3], dev.drags)
+check("iPad 現在有 field：自動選路線真的會算路線（不是「還沒量過牆」退路）",
+      len(dev.drags) == 1 and "自動選路線" in dev.drags[0][3] and "還沒量過牆" not in dev.drags[0][3] and "不能用" not in dev.drags[0][3], dev.drags)
 
 # 每發都有紀錄
 recs = [json.loads(x) for x in open(os.path.join(shot_log.DIR, shot_log.FILE), encoding="utf-8")]

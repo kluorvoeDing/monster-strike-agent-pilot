@@ -29,7 +29,8 @@ SHOT_DIR = os.path.join(HERE, ".debug_captures", "bond")
 #   portrait_y  戰鬥畫面底部隊伍列：頭像的 y 範圍
 #   name_y      戰鬥畫面底部隊伍列：名字的 y 範圍
 #   deck_y      「輪到誰」的偵測帶（輪到的卡會浮起來蓋住橘色條）
-#   field       球心到得了的範圍（x0, x1, y0, y1）。量過的裝置才有，沒有就不能自動選路線（量法：tools/score_route.py --fit）
+#   field       球心到得了的範圍（x0, x1, y0, y1）。量過的裝置才有，沒有就不能自動選路線（量法：tools/score_route.py --fit；
+#               主手機、iPad 是把 iPhone 8 的值平移過去：tools/measure_device_fields.py）
 #   settle      點完之後等幾秒再看畫面（iphone-use 裝置截圖太密會發燙，不能縮短）
 #   ss          SS 卡片上「OK」的 y 範圍、要點的 y、四格的 x（OCR 框中心＝msctl/src/ocr.swift 的 midX/midY，遊戲座標）。
 #               iPhone 7／8、iPad 是 2026-12-07 由 fixture 的 OCR 量的（x、tap_y＝濾掉對話框 OK 後的中位數；
@@ -65,6 +66,13 @@ PROFILES = {
                                  team_swipe=dict(x1=0.62, x2=0.18, dy=0.116, ms=350))),   # 和 iPhone 8 同尺寸（750x1334）；2026-11-30 兩台連線 10 場，deck_y 判斷輪到誰都正常
     "main16pm": dict(rect=(0.0, 0.0, 1.0, 1.0), aspect=552 / 1200, portrait_y=(0.729, 0.821), name_y=(0.795, 0.825),
                      deck_y=(0.725, 0.7265, 0.728), settle=1.5,         # 16PM 的 BATTLE 在 0.83
+                     # field：2026-12-08 由 iPhone 8 的 field 平移（tools/measure_device_fields.py，只讀截圖）。同一場同一秒的 16PM／iPhone 8
+                     # 戰鬥畫面（.debug_captures/bond/{main16pm,iphone8}/1203-*、1204-*，tools/fixtures/bond/20261104-224806/）縮成寬 750
+                     # 配準背景 64 組：縮放 1、dx 0、dy＝+146.79 u（std 0.40、最大偏差 2.7；ncc≥0.8 的 17 組 +146.83、std 0.02）。
+                     # 交叉驗證：血條面板上緣差 +147（turn.BADGE_Y 差 147）；同時間同號球號 y 差中位數 +147.3；開場球號 x 和 iPhone 8 相同
+                     # （補 LABEL_DX 後和 0.200/0.399/0.600/0.800 差 ≤0.0013）；79 個球心都在範圍內（上牆最近 5 u）。
+                     # 上下牆 317.1～1091.3 u（H＝1630.4 u），左右牆同 iPhone 8（35～715 u）
+                     field=(0.04667, 0.95333, 0.19448, 0.66931),
                      # SS（Strike Shot）：卡片上「OK」標記的 y 範圍、要點的 y、四格的 x（farm_373 在主手機實測過的值；
                      # 其他裝置還沒量，沒有 ss 就不會自動放）
                      ss=dict(ok_y=(0.735, 0.757), tap_y=0.747, x=(0.065, 0.250, 0.440, 0.630)),
@@ -78,6 +86,13 @@ PROFILES = {
                                   back=(0.08, 0.22))),   # 書庫：farm_library 量過的值
     "ipad": dict(rect=(0.3025, 0.0334, 0.6975, 1.0), aspect=474 / 810, portrait_y=(0.775, 0.86), name_y=(0.855, 0.90),
                  deck_y=(0.769, 0.770, 0.771), settle=1.5,              # 1200x838 截圖中間 474x810 的直條
+                 # field：2026-12-08 由 iPhone 8 的 field 平移（tools/measure_device_fields.py，只讀截圖）。同一場同一秒的 iPad／iPhone 8
+                 # 戰鬥畫面（.debug_captures/bond/{ipad,iphone8}/1203-*、1204-*，tools/fixtures/bond/20261104-224806/）縮成寬 750
+                 # 配準背景 54 組：dx 0、dy＝−49.31 u（std 0.99、最大偏差 6.8 是開場捲動中的 1203-060627；ncc≥0.8 的 19 組 −49.25、std 0.31）；
+                 # 縮放 1.0 為主，約一半的組 1.005 略高（對上下牆影響 ≤2 u）。交叉驗證：血條面板上緣差 −50（turn.BADGE_Y 差 −50）；
+                 # 同時間同號球號 y 差中位數 −50.2；開場球號 x 和 iPhone 8 相同（補後差 ≤0.0013）；238 個球心都在範圍內
+                 # （左右牆最近 0.5／1.5 u、下牆 3.4 u；上牆沒有球貼著，最近 36 u，只靠配準）。上下牆 121.0～895.2 u（H＝1281.65 u）
+                 field=(0.04667, 0.95333, 0.0944, 0.69845),
                  # SS：17 張 32 個 OK（已用 rect 換成遊戲座標）：bond/20261104-224806/ipad/130～135、137～142、144～146、coop/ipad_battle_ss_ready、
                  # training/demo/ipad/121804；y 0.7889～0.8012（下緣 0.787 避開同一資料夾 011／012 的對話框 OK y＝0.784～0.7864）
                  ss=dict(ok_y=(0.787, 0.806), tap_y=0.800, x=(0.0549, 0.2363, 0.4262, 0.6160), x_tol=0.035)),

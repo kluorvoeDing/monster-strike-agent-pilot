@@ -1,0 +1,631 @@
+{
+ "name": "board_v2",
+ "classes": [
+  "boss",
+  "enemy",
+  "weakpoint",
+  "move_panel",
+  "warp",
+  "block",
+  "mine",
+  "gravity",
+  "shield",
+  "damage_wall",
+  "heart"
+ ],
+ "imgsz": 640,
+ "crop_spec": {
+  "out_width": 750,
+  "method": "ms.battle.view.load：PIL 開圖 convert('RGB') → crop(round(x0*W), round(y0*H), round(x1*W), round(y1*H)) → 寬不是 750 才 resize((750, round(h*750/w)), LANCZOS)；view.load 回傳 int16，存檔前 clip 0～255 轉 uint8",
+  "saved_as": "JPEG quality 95（RGB）",
+  "train": {
+   "imgsz": 640,
+   "letterbox": true,
+   "pad_value": 114,
+   "note": "長邊縮到 640、等比、短邊補灰 114（ultralytics 預設）；推論端同樣先 view.load 再 letterbox"
+  },
+  "box_coords": "YOLO 標註以 750 寬輸出圖為準（0～1 正規化）；要回遊戲座標直接用 0～1 值（遊戲座標＝裁切後畫面）",
+  "sizes": {
+   "750x1334": {
+    "profile": "iphone8/iphone7",
+    "rect": [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ],
+    "crop_px": [
+     0,
+     0,
+     750,
+     1334
+    ],
+    "out_size": [
+     750,
+     1334
+    ]
+   },
+   "552x1200": {
+    "profile": "main16pm",
+    "rect": [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ],
+    "crop_px": [
+     0,
+     0,
+     552,
+     1200
+    ],
+    "out_size": [
+     750,
+     1630
+    ]
+   },
+   "1200x838": {
+    "profile": "ipad",
+    "rect": [
+     0.3025,
+     0.0334,
+     0.6975,
+     1.0
+    ],
+    "crop_px": [
+     363,
+     28,
+     837,
+     838
+    ],
+    "out_size": [
+     750,
+     1282
+    ]
+   }
+  },
+  "other_sizes": "略過（計數在 stats.skipped_size）",
+  "letterbox": "等比縮放（長邊到 640）後以灰 114 置中補邊成 640x640；輸出框座標為 640 letterbox 像素，回原圖要先扣補邊再除縮放比"
+ },
+ "input": {
+  "name": "images",
+  "shape": [
+   1,
+   3,
+   640,
+   640
+  ],
+  "dtype": "float32",
+  "color": "RGB",
+  "scale": "/255（0～1）",
+  "layout": "NCHW"
+ },
+ "output": {
+  "name": "output0",
+  "shape": [
+   1,
+   15,
+   8400
+  ],
+  "format": "(1, 4+nc, 8400)：前 4 列是 cx, cy, w, h（640 letterbox 像素），後 11 列是各類別分數（已 sigmoid，沒有 objectness）；未做 NMS，推論端自行 conf 篩選＋NMS"
+ },
+ "conf_threshold": {
+  "default": 0.63,
+  "per_class": {
+   "boss": 0.784,
+   "enemy": 0.63,
+   "weakpoint": 0.655,
+   "move_panel": 0.945,
+   "warp": 0.643,
+   "block": 0.307,
+   "mine": 0.25,
+   "gravity": 0.869,
+   "shield": 0.617,
+   "damage_wall": 0.25,
+   "heart": 0.721
+  },
+  "note": "取自 val 的 F1 最佳點；val 沒有樣本的類別用 0.25。val 樣本少，僅供參考"
+ },
+ "iou_nms": 0.5,
+ "trained": "2026-12-08",
+ "base_model": "yolo11n.pt",
+ "device": "mps",
+ "epochs_planned": 65,
+ "train_seconds": 6039.2,
+ "onnx_opset": 17,
+ "split_seed": 20261207,
+ "dataset": {
+  "train_images": 583,
+  "val_images": 146,
+  "by_dev_val": {
+   "full": 146,
+   "main16pm": 11,
+   "ipad": 39
+  },
+  "manifest_split_rule": "以 split_group（場次）為單位 group split：v1 的 560 張沿用 v1 split.json；新圖在各 stratum 約 15% 進 val；同場次（bond 跨裝置同一個 lobby 分界）、同 fixture 資料夾、併進 v1 run 的圖一定同一邊"
+ },
+ "metrics": {
+  "mAP50": 0.9343,
+  "mAP50-95": 0.7725,
+  "val_images": 146,
+  "classes_with_val_samples": 9,
+  "per_class": {
+   "boss": {
+    "instances": 94,
+    "precision": 0.9183,
+    "recall": 0.9468,
+    "mAP50": 0.9524,
+    "mAP50-95": 0.8027
+   },
+   "enemy": {
+    "instances": 479,
+    "precision": 0.9754,
+    "recall": 0.9499,
+    "mAP50": 0.9728,
+    "mAP50-95": 0.8023
+   },
+   "weakpoint": {
+    "instances": 97,
+    "precision": 0.9567,
+    "recall": 0.9117,
+    "mAP50": 0.931,
+    "mAP50-95": 0.6064
+   },
+   "move_panel": {
+    "instances": 3,
+    "precision": 0.8881,
+    "recall": 1.0,
+    "mAP50": 1.0,
+    "mAP50-95": 0.9554
+   },
+   "warp": {
+    "instances": 67,
+    "precision": 0.9806,
+    "recall": 0.753,
+    "mAP50": 0.8498,
+    "mAP50-95": 0.7134
+   },
+   "block": {
+    "instances": 33,
+    "precision": 0.9122,
+    "recall": 0.6301,
+    "mAP50": 0.8586,
+    "mAP50-95": 0.7797
+   },
+   "mine": {
+    "instances": 0,
+    "precision": null,
+    "recall": null,
+    "mAP50": null,
+    "mAP50-95": null
+   },
+   "gravity": {
+    "instances": 21,
+    "precision": 0.9037,
+    "recall": 0.8939,
+    "mAP50": 0.944,
+    "mAP50-95": 0.7433
+   },
+   "shield": {
+    "instances": 32,
+    "precision": 0.9389,
+    "recall": 0.9601,
+    "mAP50": 0.9891,
+    "mAP50-95": 0.7998
+   },
+   "damage_wall": {
+    "instances": 0,
+    "precision": null,
+    "recall": null,
+    "mAP50": null,
+    "mAP50-95": null
+   },
+   "heart": {
+    "instances": 41,
+    "precision": 0.9119,
+    "recall": 0.8537,
+    "mAP50": 0.9112,
+    "mAP50-95": 0.7494
+   }
+  },
+  "by_device": {
+   "main16pm": {
+    "val_images": 11,
+    "mAP50": 0.9569,
+    "mAP50-95": 0.7875,
+    "per_class": {
+     "boss": {
+      "instances": 7,
+      "precision": 1.0,
+      "recall": 1.0,
+      "mAP50": 1.0,
+      "mAP50-95": 0.887
+     },
+     "enemy": {
+      "instances": 59,
+      "precision": 0.9956,
+      "recall": 1.0,
+      "mAP50": 1.0,
+      "mAP50-95": 0.877
+     },
+     "weakpoint": {
+      "instances": 6,
+      "precision": 0.8268,
+      "recall": 0.8333,
+      "mAP50": 0.8277,
+      "mAP50-95": 0.4862
+     },
+     "move_panel": {
+      "instances": 0,
+      "precision": null,
+      "recall": null,
+      "mAP50": null,
+      "mAP50-95": null
+     },
+     "warp": {
+      "instances": 0,
+      "precision": null,
+      "recall": null,
+      "mAP50": null,
+      "mAP50-95": null
+     },
+     "block": {
+      "instances": 0,
+      "precision": null,
+      "recall": null,
+      "mAP50": null,
+      "mAP50-95": null
+     },
+     "mine": {
+      "instances": 0,
+      "precision": null,
+      "recall": null,
+      "mAP50": null,
+      "mAP50-95": null
+     },
+     "gravity": {
+      "instances": 0,
+      "precision": null,
+      "recall": null,
+      "mAP50": null,
+      "mAP50-95": null
+     },
+     "shield": {
+      "instances": 0,
+      "precision": null,
+      "recall": null,
+      "mAP50": null,
+      "mAP50-95": null
+     },
+     "damage_wall": {
+      "instances": 0,
+      "precision": null,
+      "recall": null,
+      "mAP50": null,
+      "mAP50-95": null
+     },
+     "heart": {
+      "instances": 1,
+      "precision": 0.4512,
+      "recall": 1.0,
+      "mAP50": 1.0,
+      "mAP50-95": 0.9
+     }
+    }
+   },
+   "ipad": {
+    "val_images": 39,
+    "mAP50": 0.8401,
+    "mAP50-95": 0.6519,
+    "per_class": {
+     "boss": {
+      "instances": 17,
+      "precision": 0.7601,
+      "recall": 0.7647,
+      "mAP50": 0.7849,
+      "mAP50-95": 0.5754
+     },
+     "enemy": {
+      "instances": 136,
+      "precision": 0.9603,
+      "recall": 0.8971,
+      "mAP50": 0.9405,
+      "mAP50-95": 0.7397
+     },
+     "weakpoint": {
+      "instances": 12,
+      "precision": 0.8912,
+      "recall": 0.75,
+      "mAP50": 0.8053,
+      "mAP50-95": 0.4466
+     },
+     "move_panel": {
+      "instances": 0,
+      "precision": null,
+      "recall": null,
+      "mAP50": null,
+      "mAP50-95": null
+     },
+     "warp": {
+      "instances": 14,
+      "precision": 0.7651,
+      "recall": 0.0714,
+      "mAP50": 0.2843,
+      "mAP50-95": 0.1703
+     },
+     "block": {
+      "instances": 5,
+      "precision": 0.8946,
+      "recall": 1.0,
+      "mAP50": 1.0,
+      "mAP50-95": 1.0
+     },
+     "mine": {
+      "instances": 0,
+      "precision": null,
+      "recall": null,
+      "mAP50": null,
+      "mAP50-95": null
+     },
+     "gravity": {
+      "instances": 7,
+      "precision": 1.0,
+      "recall": 0.7167,
+      "mAP50": 0.9062,
+      "mAP50-95": 0.5196
+     },
+     "shield": {
+      "instances": 1,
+      "precision": 0.3303,
+      "recall": 1.0,
+      "mAP50": 1.0,
+      "mAP50-95": 0.9
+     },
+     "damage_wall": {
+      "instances": 0,
+      "precision": null,
+      "recall": null,
+      "mAP50": null,
+      "mAP50-95": null
+     },
+     "heart": {
+      "instances": 9,
+      "precision": 0.9515,
+      "recall": 1.0,
+      "mAP50": 1.0,
+      "mAP50-95": 0.8639
+     }
+    }
+   }
+  }
+ },
+ "vs_board_v1": {
+  "note": "同一個 v2 驗證集（濾成 0～7 類）；v2 數字取自 11 類驗證的前 8 類，平均只算 val 有樣本的類別。注意：v2 的 gravity 標註定義比 v1 嚴，v1 在 v2 標註上的 gravity 分數可能偏低，照實列出未調整",
+  "v1": {
+   "full": {
+    "val_images": 146,
+    "mAP50": 0.8886,
+    "mAP50-95": 0.6927,
+    "per_class": {
+     "boss": {
+      "instances": 94,
+      "precision": 0.9169,
+      "recall": 0.9396,
+      "mAP50": 0.9442,
+      "mAP50-95": 0.7601
+     },
+     "enemy": {
+      "instances": 479,
+      "precision": 0.9755,
+      "recall": 0.9186,
+      "mAP50": 0.9732,
+      "mAP50-95": 0.7708
+     },
+     "weakpoint": {
+      "instances": 97,
+      "precision": 1.0,
+      "recall": 0.6878,
+      "mAP50": 0.9035,
+      "mAP50-95": 0.5061
+     },
+     "move_panel": {
+      "instances": 3,
+      "precision": 0.8854,
+      "recall": 1.0,
+      "mAP50": 1.0,
+      "mAP50-95": 0.9
+     },
+     "warp": {
+      "instances": 67,
+      "precision": 0.9661,
+      "recall": 0.7313,
+      "mAP50": 0.7916,
+      "mAP50-95": 0.625
+     },
+     "block": {
+      "instances": 33,
+      "precision": 0.7299,
+      "recall": 0.7373,
+      "mAP50": 0.7927,
+      "mAP50-95": 0.6595
+     },
+     "mine": {
+      "instances": 0,
+      "precision": null,
+      "recall": null,
+      "mAP50": null,
+      "mAP50-95": null
+     },
+     "gravity": {
+      "instances": 21,
+      "precision": 0.6842,
+      "recall": 0.8571,
+      "mAP50": 0.8148,
+      "mAP50-95": 0.6276
+     }
+    }
+   },
+   "main16pm": {
+    "val_images": 11,
+    "mAP50": 0.9486,
+    "mAP50-95": 0.7225,
+    "per_class": {
+     "boss": {
+      "instances": 7,
+      "precision": 0.9261,
+      "recall": 1.0,
+      "mAP50": 1.0,
+      "mAP50-95": 0.9004
+     },
+     "enemy": {
+      "instances": 59,
+      "precision": 0.9728,
+      "recall": 1.0,
+      "mAP50": 1.0,
+      "mAP50-95": 0.8272
+     },
+     "weakpoint": {
+      "instances": 6,
+      "precision": 0.8287,
+      "recall": 0.8333,
+      "mAP50": 0.8457,
+      "mAP50-95": 0.4399
+     },
+     "move_panel": {
+      "instances": 0,
+      "precision": null,
+      "recall": null,
+      "mAP50": null,
+      "mAP50-95": null
+     },
+     "warp": {
+      "instances": 0,
+      "precision": null,
+      "recall": null,
+      "mAP50": null,
+      "mAP50-95": null
+     },
+     "block": {
+      "instances": 0,
+      "precision": null,
+      "recall": null,
+      "mAP50": null,
+      "mAP50-95": null
+     },
+     "mine": {
+      "instances": 0,
+      "precision": null,
+      "recall": null,
+      "mAP50": null,
+      "mAP50-95": null
+     },
+     "gravity": {
+      "instances": 0,
+      "precision": null,
+      "recall": null,
+      "mAP50": null,
+      "mAP50-95": null
+     }
+    }
+   },
+   "ipad": {
+    "val_images": 39,
+    "mAP50": 0.6966,
+    "mAP50-95": 0.4921,
+    "per_class": {
+     "boss": {
+      "instances": 17,
+      "precision": 0.794,
+      "recall": 0.7647,
+      "mAP50": 0.738,
+      "mAP50-95": 0.4978
+     },
+     "enemy": {
+      "instances": 136,
+      "precision": 0.9594,
+      "recall": 0.8681,
+      "mAP50": 0.9461,
+      "mAP50-95": 0.7464
+     },
+     "weakpoint": {
+      "instances": 12,
+      "precision": 1.0,
+      "recall": 0.6147,
+      "mAP50": 0.7525,
+      "mAP50-95": 0.2987
+     },
+     "move_panel": {
+      "instances": 0,
+      "precision": null,
+      "recall": null,
+      "mAP50": null,
+      "mAP50-95": null
+     },
+     "warp": {
+      "instances": 14,
+      "precision": 0.0,
+      "recall": 0.0,
+      "mAP50": 0.1358,
+      "mAP50-95": 0.0745
+     },
+     "block": {
+      "instances": 5,
+      "precision": 0.8514,
+      "recall": 1.0,
+      "mAP50": 1.0,
+      "mAP50-95": 0.9203
+     },
+     "mine": {
+      "instances": 0,
+      "precision": null,
+      "recall": null,
+      "mAP50": null,
+      "mAP50-95": null
+     },
+     "gravity": {
+      "instances": 7,
+      "precision": 0.4692,
+      "recall": 0.5714,
+      "mAP50": 0.6075,
+      "mAP50-95": 0.415
+     }
+    }
+   }
+  },
+  "v2_first8": {
+   "full": {
+    "mAP50": 0.9298,
+    "mAP50-95": 0.7719
+   },
+   "main16pm": {
+    "mAP50": 0.9426,
+    "mAP50-95": 0.7501
+   },
+   "ipad": {
+    "mAP50": 0.7869,
+    "mAP50-95": 0.5753
+   }
+  }
+ },
+ "unreliable_classes": {
+  "move_panel": "val 只有 3 個框（< 10），指標不可信",
+  "mine": "val 只有 0 個框（< 10），指標不可信",
+  "damage_wall": "val 只有 0 個框（< 10），指標不可信"
+ },
+ "label_source": {
+  "tool": "Gemini 自動標註（tools/vision/auto_label_gemini.py --version v2）",
+  "model": [
+   "gemini-3.8-flash"
+  ],
+  "images_per_model": {
+   "gemini-3.8-flash": 729
+  },
+  "prompt_version": 5,
+  "note": "標註未經人工逐框校正，指標是對自動標註的一致度"
+ },
+ "unreliable_on_device": {
+  "ipad": {
+   "warp": "ipad val 子集 warp 14 個框、召回 0.0714、mAP50 0.2843（< 0.25 召回門檻附近／遠低於全集）；全集 val 召回 0.753 所以不列入全域 unreliable_classes，但 iPad 上不要依賴 warp"
+  }
+ }
+}

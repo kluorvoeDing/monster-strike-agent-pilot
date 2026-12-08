@@ -24,6 +24,10 @@ plan 來的路線（clear_balance／pierce_*／bounce_pin／unknown_balance）�
 碰 BOSS、bounce_pin 碰卡點那隻 BOSS、pierce_weakpoint 球心進弱點 WP_R、clear_balance 碰任一敵人；球型未知時貫通、反射兩條都要碰到。
 不成立就換下一個候選（誤差平均夠、但畫出的那條線打不到的方向不用）；結果多一個 nominal 欄位，why 寫明標稱線碰幾下。
 攻擊倒數（plan_smart）：倒數 1 的非 BOSS 敵人在 plan 的層加權（THREAT_W），層的順序不變；why 寫「優先處理倒數 1 威脅怪」和標稱線碰到幾隻。
+殘血吃愛心（2026-12-08，plan_smart 讀 hp.read；decide 的 hp）：HP 確定 < hp.LOW 而且看得到愛心時，最先試 heal_heart（plan 給愛心加分 HEART_W，
+吃到愛心的機率 >= HEART_REACH_MIN、標稱線真的吃到），why 寫「殘血優先吃愛心補血」；找不到就照原本的情境。HP 看不清楚（None）時完全照舊。
+主手機／iPad 的小怪（2026-12-08，targets_in）：這兩台截圖窄、放大到 750 後小血條細線糊掉，bar_frames 只找得到 0～3 隻（iPhone 8 同一秒 4～6 隻），
+所以另外用 ONNX enemy 補（onnx_enemies）；iPhone 7／8 不補（targets 和以前逐位元相同）。
 關卡優先序（stage_priority → decide 的 priority）：auto／mobs_first／boss_first／panels_first，見 PRIORITIES 那段。
 門檻都是暫定值（沒有實測），集中在下面。
 """
@@ -54,9 +58,23 @@ PLAN_TOP = 6                # 從 plan 拿幾個候選（前面的不穩或路�
 # 四捨五入到 4 位小數，最後一個接觸點差不到 0.1u，加 1u 免得剛好算不到；遠小於球半徑，不會多算到畫面上沒碰到的東西）。
 NOMINAL_SLACK_U = 1.0
 
-MODES = ("combo", "clear_balance", "pierce_weakpoint", "pierce_boss", "bounce_pin", "unknown_balance")
+MODES = ("combo", "clear_balance", "pierce_weakpoint", "pierce_boss", "bounce_pin", "unknown_balance", "heal_heart")
 KIND_ZH = {"pierce": "貫通", "bounce": "反射", "": "球型未知"}
 TIER_ZH = {"short": "路線開頭", "long": "貫通延長到 1200u", "bounce": "碰敵人反彈後"}
+
+# ---------- 殘血吃愛心（2026-12-08；暫定值，沒有實測） ----------
+HEART_W = 4.0               # plan 每條線吃到任一個愛心加的分（比碰一隻 BOSS 的 2 分高：殘血時補血優先）
+HEART_REACH_MIN = 0.6       # heal_heart：吃到愛心的機率（plan 的 heart）至少這麼多才採用
+
+# ---------- 主手機／iPad 的 ONNX 小怪（2026-12-08） ----------
+# 門檻 0.50：board_v2 val 146 張（Gemini 標註、IoU≥0.5）enemy 0.30 時 P 0.971／R 0.969、0.50 時 P 0.975／R 0.960（取較嚴的）。
+# 框 → 和 view.enemies_in 相容的 {x, y, r}：iPhone 8 上同一隻（血條找到的 108 隻，bond 62 張＋smart_1207 19 張，全部對上一個 ONNX 框）
+# 血條推的身體中心比 ONNX 框中心 x 差中位數 −1.8 u（四分位 −3.7～1.1）、y 低 6.5 u（−0.1～10.6）；r 幾乎都是 BODY_R 55～56 u，
+# 框半寬、半高平均中位數 72.5 u。所以 x＝框中心、y＝框中心＋ONNX_ENEMY_DY、r＝BODY_R × max(1, 框半徑／ONNX_ENEMY_REF)。
+ONNX_ENEMY_MIN = 0.50
+ONNX_ENEMY_DY = 6.5
+ONNX_ENEMY_REF = 72.5
+ONNX_ENEMY_DEVICES = ("main16pm", "ipad")
 
 # ---------- 攻擊倒數（countdown.py，2026-12-07；只在 iPhone 7／8 驗證過，別台認不出就是 None、不加權） ----------
 # 倒數 1（下回合就攻擊）的非 BOSS 敵人：planner.plan 的威脅權重（e["weight"]，乘在 FOCUS 的 enemy 上）。暫定值，沒有實測。
@@ -141,10 +159,62 @@ def det_conf() -> Dict[str, float]:
     return out
 
 
-def targets_in(a: Any, stage: str, det: Any = None) -> List[Dict[str, Any]]:
-    """view.targets 吃陣列的版本（直接呼叫 view.targets，不另外複製邏輯）。det：同一張圖的 detect_board 結果（見 det_conf）。"""
+def onnx_enemies(a: Any, have: List[Dict[str, Any]], det: Any) -> List[Dict[str, Any]]:
+    """ONNX enemy 框（>= ONNX_ENEMY_MIN）→ 小怪 {x, y, r, hp: None, src="onnx", conf}（遊戲座標；換算見 ONNX_ENEMY_* 的註解）。
+    have：同一張圖已經有的敵人（view.targets：血條小怪、BOSS）。去重：
+    - 框下半部正中間有血條小怪（同 view.onnx_bosses 的 ONNX_BAR_DX／ONNX_BAR_DY）→ 已經找到；
+    - 框中心落在某隻 BOSS 的框裡（ONNX BOSS 的 box；樣板 BOSS 用中心 ± r）→ 同一隻被兩類都框到；
+    - 框中心落在某個盾（shield >= terrain.ONNX_SHIELD_MIN）的框裡 → 是盾。
+    沒有 bar_x／bar_y／box（hitbox_points、countdown 的血條路徑靠 bar_x；這些 ONNX 小怪只在主手機／iPad 才加）。"""
+    from ms.battle import terrain as TR
     from ms.battle import view as V
-    return V.targets(a, None, stage, det=det)
+    if not getattr(det, "ok", False):
+        return []
+    h, w = float(a.shape[0]), float(a.shape[1])
+    bars = [e for e in have if "bar_x" in e]
+    bosses = [e for e in have if e.get("boss")]
+    shields = [s for s in det.by_class.get("shield") or [] if float(s["conf"]) >= TR.ONNX_SHIELD_MIN]
+
+    def in_boss(x: float, y: float) -> bool:
+        for e in bosses:
+            bx = e.get("box")
+            if bx and len(bx) == 4:
+                if bx[0] <= x <= bx[2] and bx[1] <= y <= bx[3]:
+                    return True
+            elif abs(x - float(e["x"])) * w <= float(e["r"]) * w and abs(y - float(e["y"])) * h <= float(e["r"]) * w:
+                return True
+        return False
+
+    out: List[Dict[str, Any]] = []
+    for b in det.by_class.get("enemy") or []:
+        if float(b["conf"]) < ONNX_ENEMY_MIN:
+            continue
+        x, y = float(b["x"]), float(b["y"])
+        if any(abs(e["bar_x"] - x) < V.ONNX_BAR_DX * b["w"] and y <= e["bar_y"] <= b["y1"] + V.ONNX_BAR_DY for e in bars):
+            continue
+        if in_boss(x, y) or any(s["x0"] <= x <= s["x1"] and s["y0"] <= y <= s["y1"] for s in shields):
+            continue
+        rad = (float(b["w"]) * w + float(b["h"]) * h) / 4
+        k = max(1.0, rad / ONNX_ENEMY_REF)
+        out.append({"x": round(x, 4), "y": round(y + ONNX_ENEMY_DY / h, 4), "r": round(V.BODY_R * k / w, 4), "hp": None,
+                    "src": "onnx", "conf": round(float(b["conf"]), 3)})
+    return out
+
+
+def targets_in(a: Any, stage: str, det: Any = None) -> List[Dict[str, Any]]:
+    """view.targets 吃陣列的版本（直接呼叫 view.targets，不另外複製邏輯）。det：同一張圖的 detect_board 結果（見 det_conf）。
+    主手機／iPad（detector.device_of 認圖高）另外補 ONNX 小怪（onnx_enemies；det 沒給就自己用 det_conf 推論一次）；iPhone 7／8 照舊。"""
+    from ms.battle import detector as DT
+    from ms.battle import view as V
+    es = V.targets(a, None, stage, det=det)
+    if DT.device_of(int(a.shape[0])) in ONNX_ENEMY_DEVICES:
+        try:
+            if det is None:
+                det = V.detect_board(a, det_conf())
+            es = es + onnx_enemies(a, es, det)
+        except Exception:            # 補不到就照血條的（不能擋出手）
+            pass
+    return es
 
 
 def scene(a: Any, stage: str = "", balls: Any = None) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
@@ -171,7 +241,18 @@ def _land_note(land: Dict[str, Any], skills: Sequence[str]) -> str:
     m = len(land.get("move_panels") or ())
     if m:
         out.append(f"移動板 {m} 個沒有模擬，路線經過會不準")
+    sh = len(land.get("shields") or ())
+    if sh:
+        out.append(f"盾 {sh} 個已算進反射球的反彈（貫通穿過；框沒有校準、盾被打掉也還當成在）")
+    dw = len(land.get("damage_walls") or ())
+    if dw:
+        out.append(f"傷害壁 {dw} 段" + ("（有反傷害壁，不算）" if "dw" in skills else f"已算進扣分（每撞一次 −{_dw_pen():g}）"))
     return "；".join(out)
+
+
+def _dw_pen() -> float:
+    from ms.battle import planner as RP
+    return RP.DW_PENALTY
 
 
 def _plan_path(start: Tuple[float, float], deg: float, targets: List[Dict[str, Any]], kind: str, aspect: float,
@@ -211,7 +292,9 @@ def nominal(start: Tuple[float, float], deg: float, targets: List[Dict[str, Any]
     所以只算畫面上那條線上的碰撞（trace 最多 6 段，模擬不會算到畫出的線之後）。kind：pierce／bounce（球型未知時兩種各呼叫一次）。
     重力護罩**不再傳**：它只影響路程怎麼扣、不改方向，畫出的線已經停在重力扣完的地方；路程給的是幾何長度，再扣一次重力會比畫的線
     先停（kemono_boss1 第 3 顆 61°：畫的線離弱點 35u，帶重力重跑卻算 0 下）。
-    回 {hits（碰敵人次數）, boss（碰 BOSS 次數）, wp（弱點命中次數）, per（每隻敵人的碰撞次數，和 targets 同順序）}，全是 Python 數字。"""
+    盾（反射球才彈開）、傷害壁、愛心（land 的 hearts）也和 plan 一樣算。
+    回 {hits（碰敵人次數）, boss（碰 BOSS 次數）, wp（弱點命中次數）, per（每隻敵人的碰撞次數，和 targets 同順序）,
+    dw（撞傷害壁次數）, heart（吃到幾個愛心）}，全是 Python 數字。"""
     import numpy as np
     from ms.battle import planner as RP
     box = RP.bounds(aspect, field)
@@ -221,14 +304,16 @@ def nominal(start: Tuple[float, float], deg: float, targets: List[Dict[str, Any]
     isb = np.array([bool(e.get("boss")) for e in targets], bool)
     blocks, holes, panels = RP.land_of(land, skills)
     wv = RP.land_extra(land, skills)[1]
+    hv = RP._circles(land.get("hearts", ()), None)
     r = RP._simulate(st, np.array([float(deg)]), 1, boxes, kind, box, path_len(path, aspect) + NOMINAL_SLACK_U,
-                     np.random.default_rng(0), dict(deg=0.0, pos=0.0, r=0.0), [], blocks, holes, panels,
-                     RP.gates_of(land, skills), (), wv, isb)
+                     np.random.default_rng(0), dict(deg=0.0, pos=0.0, r=0.0), [], blocks + RP.shields_of(land, kind), holes, panels,
+                     RP.gates_of(land, skills), (), wv, isb, (), RP.dwalls_of(land, skills), hv)
     per = [int(round(float(h))) for h in r[0][0]]
-    return {"hits": int(sum(per)), "boss": int(sum(h for h, b in zip(per, isb) if b)), "wp": int(round(float(r[7][0]))), "per": per}
+    return {"hits": int(sum(per)), "boss": int(sum(h for h, b in zip(per, isb) if b)), "wp": int(round(float(r[7][0]))), "per": per,
+            "dw": int(round(float(r[8][0]))), "heart": int(r[9][0].sum())}
 
 
-CLAIM_ZH = {"boss": "BOSS", "pin": "卡點的那隻 BOSS", "wp": "弱點", "enemy": "敵人", "mob": "小怪"}
+CLAIM_ZH = {"boss": "BOSS", "pin": "卡點的那隻 BOSS", "wp": "弱點", "enemy": "敵人", "mob": "小怪", "heart": "愛心"}
 
 
 def nom_count(nom: Dict[str, Any], claim: str, p: Dict[str, Any]) -> int:
@@ -238,7 +323,7 @@ def nom_count(nom: Dict[str, Any], claim: str, p: Dict[str, Any]) -> int:
         return nom["per"][b] if 0 <= b < len(nom["per"]) else 0
     if claim == "mob":
         return int(nom["hits"]) - int(nom["boss"])
-    return int(nom[{"boss": "boss", "wp": "wp", "enemy": "hits"}[claim]])
+    return int(nom[{"boss": "boss", "wp": "wp", "enemy": "hits", "heart": "heart"}[claim]])
 
 
 def nom_text(p: Dict[str, Any]) -> str:
@@ -252,9 +337,10 @@ def nom_text(p: Dict[str, Any]) -> str:
     return f"；標稱線（{p['deg']:.0f}°、零誤差）碰 {CLAIM_ZH[nm['claim']]}：{s}（{two}）"
 
 
-def _plan(start, allies, targets, kind, aspect, focus, field, land, skills) -> List[Dict[str, Any]]:
+def _plan(start, allies, targets, kind, aspect, focus, field, land, skills, hearts=()) -> List[Dict[str, Any]]:
     from ms.battle import planner as RP
-    got = RP.plan(start, allies, targets, kind, aspect, focus, field=field, land=land, skills=skills, robust=True, top=PLAN_TOP)
+    kw = dict(hearts=hearts, heart_w=HEART_W) if hearts else {}
+    got = RP.plan(start, allies, targets, kind, aspect, focus, field=field, land=land, skills=skills, robust=True, top=PLAN_TOP, **kw)
     return [g for g in got if all(math.isfinite(g[k]) for k in ("deg", "score")) and g["score"] > 0]
 
 
@@ -280,6 +366,10 @@ def _stats(p: Dict[str, Any]) -> str:
     s += f"、經過隊友 {p['allies']:.1f} 顆、碰到敵人機率 {p['reach']:.0%}"
     if "p25_hits" in p:
         s += f"、最差四分之一 碰敵人 {p['p25_hits']:.0f}／BOSS {p.get('p25_boss', 0.0):.0f} 次"
+    if "heart" in p:
+        s += f"、吃到愛心機率 {p['heart']:.0%}"
+    if p.get("dw_hits", 0) >= 0.05:
+        s += f"、平均撞傷害壁 {p['dw_hits']:.1f} 次"
     bk = p.get("by_kind")
     if bk:
         s += "、" + "／".join(f"{KIND_ZH[k]}時碰敵人 {v['hits']:.1f}（BOSS {v['boss']:.1f}、機率 {v['reach']:.0%}）" for k, v in bk.items())
@@ -288,13 +378,14 @@ def _stats(p: Dict[str, Any]) -> str:
 
 def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: str, skills: Sequence[str], me: int,
            balls: Dict[int, Any], field: Sequence[float], aspect: float, priority: str = "auto",
-           rule_src: str = "") -> Tuple[Optional[Dict[str, Any]], str]:
+           rule_src: str = "", hp: Optional[Dict[str, Any]] = None) -> Tuple[Optional[Dict[str, Any]], str]:
     """拿到盤面之後的純決策。
     targets：view.targets 格式（遊戲座標，BOSS 有 boss=True）；land：terrain.find_universal 的結果（像素＝u）；
     kind：pierce／bounce／""（不知道）；skills：tactics.ball_kind 的能力；me：第幾顆；balls：{第幾顆: (x, y, …)}（遊戲座標、球心）；
     field：裝置量過的牆（devices.PROFILES[...]["field"]）；aspect：遊戲畫面寬/高。
     priority／rule_src：關卡攻略優先序和來源（stage_priority；預設 auto＝和沒有這兩個參數時逐字相同）。
     targets 裡的 urgent（倒數 1，countdown.attach_countdowns）／weight（mark_threats）照原樣傳給 planner.plan，why 會寫明。
+    hp：hp.read 的結果（{ratio, low, …}）；low 是 True 而且 land 有 hearts 時最先試 heal_heart。None／low 不是 True：和沒有這個參數時逐字相同。
     回 ({deg, mode, why, path, kind, me, targets, target, others, …}, "")，或 (None, 為什麼沒有穩健的路線)。
     plan 來的模式另外帶 planner.plan(robust=True) 的 p25_hits／p25_boss／p25_score／best_boss／best_boss_hits（球型未知再加 by_kind）。"""
     from ms.battle import planner as RP
@@ -412,20 +503,20 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
             return True
         return all(v[key] >= mn and v["reach"] >= reach for v in bk.values())
 
-    def layer(kd: str, focus: str, gate: Any, claim: str, tg: Optional[List[Dict[str, Any]]] = None):
+    def layer(kd: str, focus: str, gate: Any, claim: str, tg: Optional[List[Dict[str, Any]]] = None, hearts: Sequence[Any] = ()):
         """plan 來的一層：planner.plan（敵人用 tg，預設 pt）→ 門檻 gate → first_ok(claim)。回 (p, path, others, ps, ok)。
         有倒數 1 威脅怪加權、但加權後沒有任何線能用時，拿掉威脅怪的 weight 再找一次（加權只用來排先後，不能讓原本有的穩健線消失：
         小怪加權會把打 BOSS 的候選擠出 PLAN_TOP）；找到時 why 寫明。沒有加權時只跑一次，和原本一樣。"""
         tg = pt if tg is None else tg
-        ps = _plan(start, allies, tg, kd, aspect, focus, field, land, skills) if targets else []
+        ps = _plan(start, allies, tg, kd, aspect, focus, field, land, skills, hearts) if (targets or hearts) else []
         ok = [q for q in ps if gate(q)]
         p, path, others = first_ok(ok, claim)
-        if p or not targets:
+        if p or not targets or hearts:
             return p, path, others, ps, ok
         tg0 = [{k: v for k, v in e.items() if k != "weight"} if (e.get("urgent") is True and not e.get("boss") and "weight" in e) else e for e in tg]
         if all(a is b for a, b in zip(tg, tg0)):
             return p, path, others, ps, ok
-        ps0 = _plan(start, allies, tg0, kd, aspect, focus, field, land, skills)
+        ps0 = _plan(start, allies, tg0, kd, aspect, focus, field, land, skills, hearts)
         ok0 = [q for q in ps0 if gate(q)]
         p0, path0, others0 = first_ok(ok0, claim)
         if p0:
@@ -434,6 +525,20 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
         return p, path, others, ps, ok
 
     unknown_note = "（球型未知：貫通、反射各自都過門檻，兩種的標稱線也都要碰到目標；畫的是反射的路線）" if not kind else ""
+
+    # ---------- 殘血：最先找吃得到愛心的線（HP 看不清楚、沒有愛心時整段跳過，和以前逐字相同） ----------
+    hearts = [q for q in land.get("hearts") or () if isinstance(q, dict)]
+    if isinstance(hp, dict) and hp.get("low") is True:
+        hp_txt = f"HP 約 {float(hp['ratio']):.0%}" if isinstance(hp.get("ratio"), (int, float)) else "HP 很低"
+        if hearts:
+            p, path, others, ps, ok = layer(kind, "balance", lambda q: q.get("heart", 0.0) >= HEART_REACH_MIN, "heart", hearts=hearts)
+            if p:
+                return done("heal_heart", p, f"殘血優先吃愛心補血（{hp_txt}，看到愛心 {len(hearts)} 個）{fmt(p)}{unknown_note}"
+                                             f"（愛心加分 {HEART_W:g}；門檻：吃到愛心機率 ≥{HEART_REACH_MIN:.0%}、標稱線要吃到）",
+                            path, target=_heart_target(hearts, path, aspect), others=others)
+            tried.append(f"殘血（{hp_txt}）但吃愛心的線不夠穩" + (f"（最好的 {fmt(ps[0])}）" if ps else ""))
+        else:
+            tried.append(f"殘血（{hp_txt}）但沒看到愛心")
 
     # ---------- 小怪波 ----------
     if not boss:
@@ -521,12 +626,24 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
     return None, head + "：" + "；".join(tried)
 
 
+def _heart_target(hearts: List[Dict[str, Any]], path: Sequence[Tuple[float, float]], aspect: float) -> List[float]:
+    """heal_heart 的 target：畫出的線經過最近的那顆愛心 [x, y]（遊戲座標，和 bounce_pin 的 target 同格式）。"""
+    from ms.battle import planner as RP
+    pts = [RP.to_u(x, y, aspect) for x, y in path]
+    d = lambda q: min((RP._seg_d((float(q["x"]), float(q["y"])), a, b)[0] for a, b in zip(pts, pts[1:])), default=math.inf)
+    q = min(hearts, key=d)
+    return [round(float(q["x"]) / RP.W, 4), round(float(q["y"]) * aspect / RP.W, 4)]
+
+
 def decide_image(a: Any, stage: str, me: int, balls: Dict[int, Any], kind: str = "", skills: Sequence[str] = (),
-                 field: Optional[Sequence[float]] = None) -> Tuple[Optional[Dict[str, Any]], str]:
-    """離線用：一張 view.load 的陣列直接決策（測試、抽檢圖）。field 沒給就用 iPhone 8 量過的；aspect＝陣列寬/高。"""
+                 field: Optional[Sequence[float]] = None, hp: Any = None) -> Tuple[Optional[Dict[str, Any]], str]:
+    """離線用：一張 view.load 的陣列直接決策（測試、抽檢圖）。field 沒給就用這張圖高認得的那台（terrain.field_of），
+    認不得才用 iPhone 8 量過的；aspect＝陣列寬/高。hp：hp.read 的結果（沒給＝不看 HP，和以前一樣）。"""
+    from ms.battle import terrain as TR
     from ms.core.devices import PROFILES
     targets, land = scene(a, stage, balls=balls)          # ONNX 一次
-    return decide(targets, land, kind, skills, me, balls, field or PROFILES["iphone8"]["field"], a.shape[1] / a.shape[0])
+    field = field or TR.field_of(int(a.shape[0])) or PROFILES["iphone8"]["field"]
+    return decide(targets, land, kind, skills, me, balls, field, a.shape[1] / a.shape[0], hp=hp)
 
 
 def plan_smart(dev: Any, stage: Dict[str, Any], me: int, balls: Dict[int, Any], account: str = "",
@@ -552,6 +669,11 @@ def plan_smart(dev: Any, stage: Dict[str, Any], me: int, balls: Dict[int, Any], 
             pass
         kind, skills = TC.ball_kind(stage, me, account, helper)
         pri, src = stage_priority(stage)
-        return decide(targets, land, kind, skills, me, balls, field, dev.aspect(), priority=pri, rule_src=src)
+        try:
+            from ms.battle import hp as HP
+            hp = HP.read(a)
+        except Exception:            # HP 讀不到＝未知，照沒有 HP 決策
+            hp = None
+        return decide(targets, land, kind, skills, me, balls, field, dev.aspect(), priority=pri, rule_src=src, hp=hp)
     except Exception as e:
         return None, f"計算失敗（{type(e).__name__}: {e}）"

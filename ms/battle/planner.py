@@ -51,6 +51,12 @@ WP_CAP = 12                   # 一發最多算幾次弱點命中（和敵人一
 # 轉送牆：沒有「反轉送牆」（"wall"）的球碰到，會從其中一個圓盤出來、方向不變；出哪一個還不知道，也當成到此為止。
 # 弱點板：踩到之前打敵人只算 DRY 倍，踩到後每多一塊加 STEP。攻略說要先踩板再打弱點，**倍數是暫定的，沒有實測**。
 DRY, STEP, MAX_STEP = 0.35, 0.25, 4
+# board_v2 新地形（terrain.find_universal，2026-12-08；權重都是暫定的，沒有實測）：
+# 盾（shields）：反射球像方塊一樣彈開（框＝ONNX 框，沒有錄影校準）；貫通球穿過。不算命中、不加誤差。
+# 傷害壁（damage_walls）：沒有「反傷害壁」（"dw"）的球每撞一次扣 DW_PENALTY 分（「重扣分」：比碰一隻 BOSS 的 2～2.5 分還多）。
+#   球照樣反彈（傷害壁不改路線）。damage_wall 是不可靠類別，平常沒有輸出。
+# 愛心（hearts）：plan(hearts=…, heart_w=…) 才算；球心離愛心中心 <= BALL_R＋愛心半徑算吃到（每條線吃到任一個加 heart_w 分）。
+DW_PENALTY = 3.0
 REFINE = 24                   # 進第二輪重算的方向數
 NOISE = dict(deg=0.5, pos=14.0, r=8.0,     # 角度（度）、敵人位置與半徑（u）的標準差
              r_onnx=25.0)                  # 沒有錄影校準 hit 的 ONNX BOSS（view.onnx_bosses，src="onnx"）用的半徑標準差（u）
@@ -141,7 +147,7 @@ def _in_len(a: Any, b: Any, t: Any) -> Any:
 
 
 def _simulate(start, degs, per, boxes, kind, box, path_u, rng, noise, allies, blocks=(), holes=(), panels=(), gates=(),
-              gravities=(), weakpoints=(), bosses=(), loose=()):
+              gravities=(), weakpoints=(), bosses=(), loose=(), dwalls=(), hearts=()):
     """每個方向各模擬 per 條。每個方向都用同一組誤差（角度、敵人位置、路程）：比較的是方向，不是誰剛好抽到好運氣
     （2026-11-30 審查：每個方向各抽各的時，只換亂數種子，15 張裡有 9 張的第一名差 30 度以上）。
     blocks：要彈開的方塊（矩形）；holes：碰到就停的洞 (x, y, r)；panels：弱點板 (x, y, 半寬)；gates：碰到就停的轉送牆（gates_of）。
@@ -150,8 +156,10 @@ def _simulate(start, degs, per, boxes, kind, box, path_u, rng, noise, allies, bl
     球心離某個弱點 <= r + BALL_R 也算弱點側命中（球心進不到框裡）；同一段路「進到 r 以內」和「撞 BOSS」只算一次。
     loose：boxes 裡哪幾個的大小沒有校準（和 boxes 一樣長的真假值；空的＝沒有），半徑誤差改用 noise["r_onnx"]（沒這個鍵就用 noise["r"]）。
     亂數照舊一次抽完、只把那幾欄放大，其他敵人抽到的值不變。
+    dwalls：傷害壁 [(第幾面：0 左、1 右、2 上、3 下, 從, 到)]（dwalls_of），球照樣反彈、只數撞了幾次；hearts：愛心 (x, y, r)，
+    球心離中心 <= BALL_R + r 算吃到。兩個都沒給時不多算（亂數不變，結果逐位元相同）。
     回傳 (每條對每個敵人的碰撞次數, 每條碰到的隊友, 停下來的位置, 碰敵人前的路程, 敵人框的中心, 大小, 每條對每個敵人的加權碰撞,
-    每條的弱點命中次數)。"""
+    每條的弱點命中次數, 每條撞傷害壁的次數, 每條吃到的愛心)。"""
     import numpy as np
     nd, ke = len(degs), len(boxes)
     k = ke + len(blocks)                     # 前 ke 個是敵人，後面是方塊（不加誤差，什麼球都會彈開）
@@ -189,6 +197,9 @@ def _simulate(start, degs, per, boxes, kind, box, path_u, rng, noise, allies, bl
     gv = np.array(gravities, float).reshape(-1, 3)
     wv = np.array(weakpoints, float).reshape(-1, 3)
     wph = np.zeros(n)
+    dwh = np.zeros(n)
+    hv = np.array(hearts, float).reshape(-1, 3)
+    hhit = np.zeros((n, len(hv)), bool)
     bm = np.zeros(ke, bool)
     if len(bosses):
         bm[:] = np.asarray(bosses, bool).reshape(-1)[:ke]
@@ -269,6 +280,10 @@ def _simulate(start, degs, per, boxes, kind, box, path_u, rng, noise, allies, bl
             s = np.clip((da * v[:, None, :]).sum(2), 0, t[:, None])
             near = ((da - s[:, :, None] * v[:, None, :]) ** 2).sum(2) < (2 * BALL_R) ** 2
             ahit |= near & live[:, None]
+        if len(hv):                           # 這一段有沒有吃到愛心
+            dh_ = hv[None, :, :2] - p[:, None, :]
+            s = np.clip((dh_ * v[:, None, :]).sum(2), 0, t[:, None])
+            hhit |= (((dh_ - s[:, :, None] * v[:, None, :]) ** 2).sum(2) <= (BALL_R + hv[None, :, 2]) ** 2) & live[:, None]
         if len(wv):                           # 弱點：這一段起點在外、途中進到 r 以內，算一次
             dw = wv[None, :, :2] - p[:, None, :]
             s = np.clip((dw * v[:, None, :]).sum(2), 0, t[:, None])
@@ -294,6 +309,9 @@ def _simulate(start, degs, per, boxes, kind, box, path_u, rng, noise, allies, bl
             k_, on = (0, hx) if side < 2 else (1, hy)
             hit = on & ((v[:, k_] > 0) == (side % 2 == 1)) & (p[:, 1 - k_] >= lo) & (p[:, 1 - k_] <= hi)
             left[hit] = 0
+        for side, lo, hi in dwalls:           # 傷害壁：照樣反彈，只數撞幾次（同轉送牆的判斷）
+            k_, on = (0, hx) if side < 2 else (1, hy)
+            dwh += on & ((v[:, k_] > 0) == (side % 2 == 1)) & (p[:, 1 - k_] >= lo) & (p[:, 1 - k_] <= hi)
         v[hx, 0] *= -1
         v[hy, 1] *= -1
         if k:
@@ -317,7 +335,7 @@ def _simulate(start, degs, per, boxes, kind, box, path_u, rng, noise, allies, bl
                 out = _gap(p[:, None, :] - C, R) > 1.0
                 moving = which[:, None] != np.arange(k)[None]
                 inside &= ~(out & moving)
-    return hits[:, :ke], ahit, p, first, C, R, whits[:, :ke], wph
+    return hits[:, :ke], ahit, p, first, C, R, whits[:, :ke], wph, dwh, hhit
 
 
 def _circles(items: Any, r: Optional[float]) -> List[Tuple[float, float, float]]:
@@ -345,6 +363,37 @@ def land_extra(land: Optional[Dict[str, Any]], skills: Sequence[str] = ()) -> Tu
             _circles([{"x": q.get("x"), "y": q.get("y")} for q in land.get("weakpoints", ()) if isinstance(q, dict)], WP_R))
 
 
+def shields_of(land: Optional[Dict[str, Any]], kind: str) -> List[Tuple[float, float, float, float]]:
+    """terrain.find_universal 的 shields（u）→ 反射球要彈開的矩形 [(x, y, 半寬, 半高)]；貫通球（或任何不是 "bounce" 的）是空的。
+    land_of 的回傳不動（很多地方解包成三個）；方塊是什麼球都會彈開，盾只擋反射球，所以分開。"""
+    if kind != "bounce":
+        return []
+    out: List[Tuple[float, float, float, float]] = []
+    for q in (land or {}).get("shields", ()) or ():
+        try:
+            c = (float(q["x"]), float(q["y"]), float(q["hw"]), float(q["hh"]))
+        except (TypeError, ValueError, KeyError):
+            continue
+        if all(math.isfinite(v) for v in c) and c[2] > 0 and c[3] > 0:
+            out.append(c)
+    return out
+
+
+def dwalls_of(land: Optional[Dict[str, Any]], skills: Sequence[str] = ()) -> List[Tuple[int, float, float]]:
+    """傷害壁 → [(第幾面：0 左、1 右、2 上、3 下, 從, 到)]（u）；有「反傷害壁」（"dw"）就是空的。認不得的面、不是數字的略過。"""
+    if "dw" in skills:
+        return []
+    out: List[Tuple[int, float, float]] = []
+    for q in (land or {}).get("damage_walls", ()) or ():
+        try:
+            side, lo, hi = SIDES.index(q["side"]), float(q["lo"]), float(q["hi"])
+        except (TypeError, ValueError, KeyError):
+            continue
+        if math.isfinite(lo) and math.isfinite(hi) and hi > lo:
+            out.append((side, lo, hi))
+    return out
+
+
 def land_of(land: Optional[Dict[str, Any]], skills: Sequence[str] = ()) -> Tuple[List[Any], List[Any], List[Any]]:
     """terrain.find() 的結果（像素）＋這顆球的能力（"block" 反方塊、"warp" 反傳送）→ (方塊, 洞, 亮著的弱點板)。"""
     from ms.battle import terrain as TR
@@ -368,7 +417,7 @@ def trace(start: Tuple[float, float], deg: float, enemies: List[Dict[str, float]
     blocks, holes, _ = land_of(land, skills)
     gates = gates_of(land, skills)
     gv = [] if "gravity" in skills else _circles(gravities, None)
-    es = ([box_of(e, aspect, box_scale) for e in enemies] if kind == "bounce" else []) + blocks
+    es = ([box_of(e, aspect, box_scale) for e in enemies] if kind == "bounce" else []) + blocks + shields_of(land, kind)
     # 起點已經在框裡（ONNX 框估大、反射球貼著 BOSS 停下）：那幾個框先不算，球第一次離開（離邊 > 1u）後恢復成正常反彈體。
     # 和 _simulate 的 inside 同一個判斷（起點 _gap < 0、段尾 _gap > 1 清掉），畫的線＝模擬計分的線。
     # 原本只靠每段的 _gap >= -0.5：起點在框內 0～0.5u 時 _enter 回 0、原地來回反彈，整條線縮成一點（smart.degenerate 判退化）。
@@ -450,7 +499,8 @@ def plan(me: Tuple[float, float], allies: List[Tuple[float, float]], enemies: Li
          aspect: float, focus: str = "balance", samples: int = 50, seed: int = 7, top: int = 3,
          field: Sequence[float] = FIELD, path_u: Optional[float] = None, noise: Optional[Dict[str, float]] = None,
          land: Optional[Dict[str, Any]] = None, skills: Sequence[str] = (), gravities: Sequence[Any] = (),
-         weakpoints: Sequence[Any] = (), robust: bool = False) -> List[Dict[str, Any]]:
+         weakpoints: Sequence[Any] = (), robust: bool = False, hearts: Sequence[Any] = (),
+         heart_w: float = 0.0) -> List[Dict[str, Any]]:
     """回傳最多 top 個差很多（至少差 12 度）的方向，分數高的在前：
     [{deg, score, hits（平均碰敵人幾次）, best（碰最多次的是第幾個敵人）, best_hits, allies（平均碰到幾個隊友）, boss（平均碰 BOSS 幾次）, reach（會碰到敵人的機率）}]。
     kind 不是 pierce／bounce（還不知道球型）：兩種各算一半，選兩種都不差的方向。沒有敵人時回空的（呼叫端改用別的瞄準）。
@@ -466,7 +516,11 @@ def plan(me: Tuple[float, float], allies: List[Tuple[float, float]], enemies: Li
     - p25_hits／p25_boss／p25_score：誤差模擬的 25 百分位（每一條的碰敵人總次數／碰 BOSS 次數／未扣穩定度的單條分數）。
       樣本＝這個方向前 1 度、自己 2 份、後 1 度（和排序用的 1:2:1 加權一致），也就是「差 1 度、敵人位置差一點，四條裡最差那條附近」。
     - best_boss／best_boss_hits：平均被碰最多次的 BOSS 是第幾個敵人、平均幾次（沒有 BOSS 是 -1、0）。
-    - by_kind（只有球型未知時）：{"pierce": {hits, boss, reach}, "bounce": {...}}，同一個方向兩種球型各自的平均（看兩半是否矛盾）。"""
+    - by_kind（只有球型未知時）：{"pierce": {hits, boss, reach}, "bounce": {...}}，同一個方向兩種球型各自的平均（看兩半是否矛盾）。
+    board_v2 地形（land 的 shields／damage_walls；沒有就逐位元不變）：反射球碰到盾彈開（shields_of，球型未知時只有反射那一半）；
+    沒有反傷害壁（"dw"）的球每撞一次傷害壁扣 DW_PENALTY 分，結果多 dw_hits（平均撞幾次）。
+    hearts：愛心 {x, y, r} 或 (x, y, r)（u；殘血時 smart 才給）；heart_w：每條線吃到任一個愛心加的分。有給 hearts 時結果多 heart
+    （吃到愛心的機率），robust 時再多 p25_heart（吃到的比例的 25 百分位，0 或 1）。"""
     import numpy as np
     if not enemies:
         return []
@@ -489,11 +543,15 @@ def plan(me: Tuple[float, float], allies: List[Tuple[float, float]], enemies: Li
     gv = [] if "gravity" in skills else (_circles(gravities, None) or lg)
     wv = _circles(weakpoints, WP_R) or lw
     ww = float(w.get("wp", 0.0))
+    dws = dwalls_of(land, skills)
+    hv = _circles(hearts, None)
+    hw_ = float(heart_w) if math.isfinite(float(heart_w)) else 0.0
 
     def score(degs: Any, total: int, sd: int) -> Dict[str, Any]:
         per = max(2, total // len(kinds))
         rng = np.random.default_rng(sd)
-        parts = [_simulate(start, degs, per, boxes, k, box, path_u, rng, nz, al, blocks, holes, panels, gates, gv, wv, isb, loose)
+        parts = [_simulate(start, degs, per, boxes, k, box, path_u, rng, nz, al, blocks + shields_of(land, k), holes, panels, gates,
+                           gv, wv, isb, loose, dws, hv)
                  for k in kinds]
         pick = lambda j: np.concatenate([p[j].reshape(len(degs), per, *p[j].shape[1:]) for p in parts], axis=1)
         hits, ahit, first, wh = pick(0), pick(1), pick(3), pick(6)
@@ -501,6 +559,16 @@ def plan(me: Tuple[float, float], allies: List[Tuple[float, float]], enemies: Li
         avg = wh / np.maximum(hits, 1)    # 踩板前後平均每一下值多少（沒有弱點板時都是 1）
         s = (((h > 0) * 1.0 + np.maximum(h - 1, 0) * w["repeat"]) * avg * ew).sum(2) + ahit.sum(2) * w["ally"]
         got = {"reach": np.isfinite(first).mean(1)}
+        if dws:
+            dw = pick(8)
+            s = s - dw * DW_PENALTY
+            got["dw"] = dw.mean(1)
+        if hv:
+            hh = pick(9).any(2).astype(float)
+            s = s + hh * hw_
+            got["heart"] = hh.mean(1)
+            if robust:
+                got["hh"] = hh
         if wv:
             wp = pick(7)
             if ww:
@@ -543,12 +611,18 @@ def plan(me: Tuple[float, float], allies: List[Tuple[float, float]], enemies: Li
                     "allies": round(float(m("allies")[i][1]), 1), "reach": round(float(m("reach")[i][1]), 2)})
         if wv:
             out[-1]["wp_hits"] = round(float(m("wp")[i][1]), 2)
+        if dws:
+            out[-1]["dw_hits"] = round(float(m("dw")[i][1]), 2)
+        if hv:
+            out[-1]["heart"] = round(float(m("heart")[i][1]), 2)
         if robust:
             pool = lambda key: np.concatenate([m(key)[i][0], m(key)[i][1], m(key)[i][1], m(key)[i][2]])
             q25 = lambda key: float(np.percentile(pool(key), 25))
             bb = int(np.flatnonzero(isb)[hm[isb].argmax()]) if isb.any() else -1
             out[-1].update(p25_hits=round(q25("tot"), 1), p25_boss=round(q25("bt"), 1), p25_score=round(q25("ss"), 2),
                            best_boss=bb, best_boss_hits=round(float(hm[bb]), 1) if bb >= 0 else 0.0)
+            if hv:
+                out[-1]["p25_heart"] = round(q25("hh"), 2)
             if len(kinds) > 1:
                 out[-1]["by_kind"] = {k: {"hits": round(float(m(k + "_hits")[i][1].sum()), 1),
                                           "boss": round(float(m(k + "_hits")[i][1][isb].sum()), 1),
@@ -679,8 +753,8 @@ def combo_at(me: Tuple[float, float], allies: Dict[int, Tuple[float, float]], en
     path = trace(me, deg, [], "pierce", aspect, max_hits=30, field=field, path_u=reach_u + 50, land=land, skills=skills)
     pts = [to_u(x, y, aspect) for x, y in path]
     limit = reach_u
-    if kind != "pierce":
-        limit = min(limit, COMBO_BOUNCE_U, _first_enemy(pts, [box_of(e, aspect) for e in enemies]))
+    if kind != "pierce":            # 反射或不知道球型：算到第一隻看得到的敵人（或盾：反射球會被盾彈開）為止
+        limit = min(limit, COMBO_BOUNCE_U, _first_enemy(pts, [box_of(e, aspect) for e in enemies] + shields_of(land, "bounce")))
     return _allies_on(_cut(pts, limit), allies, aspect)
 
 

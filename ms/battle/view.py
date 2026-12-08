@@ -15,14 +15,14 @@
 import os
 import sys
 import threading
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from ms import ROOT as HERE
 sys.path.insert(0, HERE)
 from ms.screens import common as S  # noqa: E402
 
 W0 = 750                       # 找血條用的圖寬
-FIELD_Y = (0.12, 0.735)        # 戰場在畫面上的 y 範圍
+FIELD_Y = (0.12, 0.735)        # 戰場在畫面上的 y 範圍（iPhone 7／8 的比例：160～980 u，下緣在血條面板上緣 985 上面；別台用 ref_y 換算）
 BAR_MIN, BAR_MAX = 28, 130     # 血條外框中段（直線部分）的寬度。一般約 46，大隻約 64
 # 球號樣板、開場位置（ball_tracker.OPEN_X）和球心的左右差（750 寬的 px，加上去才是球心）。樣板是照 OCR 讀到的位置裁的，
 # 每個球號歪得不一樣，「3rd」最多；球圖照同樣的位置裁，所以沒有球號的帳號也一樣歪。2026-12-01 用錄影量：
@@ -35,7 +35,54 @@ BAR_MIN, BAR_MAX = 28, 130     # 血條外框中段（直線部分）的寬度�
 # 直接用 find_labels、Tracker.see 的地方拿到的是沒補的。OCR 讀到的位置偏差不一樣，不補。
 LABEL_DX = {1: 0.75, 2: 2.35, 3: -5.5, 4: -3.0}
 DX_SRC = ("球號", "球圖", "部分球圖")
-LABEL_DY = 0.030               # 球心在標籤下方多少（2026-11-30 在 750x1334 的 16 張裁圖上量：38～40 px）
+LABEL_DY = 0.030               # 球心在標籤下方多少（2026-11-30 在 750x1334 的 16 張裁圖上量：38～40 px）。iPhone 7／8 的高度比例，
+                               # 別台用 label_dy(h)（固定 LABEL_DY_U）；名字和值保留給 tools/measure_device_fields.py 等用
+
+
+# ---------- 別台的 y（2026-12-08） ----------
+# 本檔的 y 常數（FIELD_Y、LABEL_Y、TOP_Y、球心 y 上限 BALL_Y_MAX、LABEL_DY）都是在 iPhone 7／8（寬 750、高 1334）量的高度比例。
+# 主手機（main16pm）、iPad 的遊戲畫面縮成寬 750 後，所有東西大小一樣（配準縮放 1），只是整個上下平移、高度不同：
+# 16PM 往下 146.8 u（高 1630）、iPad 往上 49.3 u（高 1282）（tools/measure_device_fields.py；devices.PROFILES 的 field 就是這樣平移來的）。
+# 所以位置＝(iPhone 8 的比例×1334＋平移)／這張圖的高；長度（球心在球號下方）＝固定 u。
+# 依據（只讀截圖）：同一場同一秒、球號 x 相同的同號球，球號中心 y 換成 u 扣掉平移後和 iPhone 8 差：16PM 中位數 +0.21 u（112 組）、
+# iPad −0.69 u（96 組；兩台都有球在飛的組，差很多的是那些）→ 球心在球號下方是固定 u。原本 0.030 在 16PM 是 48.9 u，球心偏下約 9 u
+# （tools/fixtures/bond/20261104-224806/main16pm/157 第 3 顆 smart 算成 187°，同一秒 iPhone 8／iPad 都是 174°）。
+# 平移從 PROFILES 的 field 推（y0×H − iPhone 8 的 y0×1334，H＝750／aspect）；用圖高認裝置（差 SHIFT_TOL 以內）。
+# iPhone 7／8（平移 0）和認不得的高度一律照用原本的比例，結果逐位元不變。
+REF_H = 1334                   # iPhone 7／8 縮成寬 750 的高
+LABEL_DY_U = LABEL_DY * REF_H  # 40.02 u（iPhone 8 原值換成 u；別台用這個，iPhone 8 不變）
+BALL_Y_MAX = 0.72              # 球心 y 上限（iPhone 8 的比例，960 u：在下牆 944.5 下面一點）
+SHIFT_TOL = 6                  # 圖高和 750／aspect 差這麼多以內算同一種裝置（16PM 有 552x1200 →1630、588x1280 →1633 兩種截圖）
+
+
+def y_shift(h: int) -> Optional[float]:
+    """寬 750、高 h 的遊戲畫面比 iPhone 7／8 往下平移多少 u；iPhone 7／8 是 0.0，認不得的高度（或那台沒量過 field）回 None。
+    每次都照 PROFILES 現在的值算（只有四台，很快；不快取，測試暫時拿掉 field 時才不會留下舊結果）。"""
+    from ms.core.devices import PROFILES
+    if abs(h - REF_H) <= SHIFT_TOL:
+        return 0.0
+    ref = PROFILES["iphone8"]["field"][2] * REF_H
+    for p in PROFILES.values():
+        H = W0 / p["aspect"] if p.get("aspect") else 0
+        if p.get("field") and abs(h - H) <= SHIFT_TOL:
+            return p["field"][2] * H - ref
+    return None
+
+
+def ref_y(f: float, h: int) -> float:
+    """iPhone 7／8 量的高度比例 f → 這張圖（高 h）上同一個位置的比例。iPhone 7／8、認不得的高度：原值。"""
+    s = y_shift(h)
+    return f if not s else (f * REF_H + s) / h
+
+
+def label_dy(h: int) -> float:
+    """球心在球號下方多少（這張圖的高度比例）。iPhone 7／8、認不得的高度：原本的 LABEL_DY。"""
+    return LABEL_DY if not y_shift(h) else LABEL_DY_U / h
+
+
+def ball_y(y: float, h: int) -> float:
+    """球號中心 y（比例）→ 球心 y（比例，封頂 BALL_Y_MAX 換到這台）。"""
+    return min(y + label_dy(h), ref_y(BALL_Y_MAX, h))
 
 
 def load(png: str, rect: Tuple[float, float, float, float]) -> Any:
@@ -70,7 +117,7 @@ def bar_frames(a: Any) -> List[Tuple[int, int, int]]:
 
     hit = (near(black, -9, -7) & near(white, -7, -5) & near(dark, -4, -3) &
            near(dark, 2, 4) & near(pale, 4, 6) & near(black, 6, 9) & ~white)
-    y0, y1 = int(FIELD_Y[0] * h), min(int(FIELD_Y[1] * h), h - 10)
+    y0, y1 = int(ref_y(FIELD_Y[0], h) * h), min(int(ref_y(FIELD_Y[1], h) * h), h - 10)
     out: List[Tuple[int, int, int]] = []
     for y in range(max(y0, 10), y1):
         xs = np.flatnonzero(hit[y])
@@ -289,9 +336,16 @@ def find_boss(a: Any, stage: str) -> Any:
     return best
 
 
-def balls(items: List[Dict[str, Any]]) -> Dict[int, Tuple[float, float]]:
-    """1st～4th 標籤 → {第幾顆: 球心}。"""
-    return {n: (it["x"], min(it["y"] + LABEL_DY, 0.72)) for n, it in S.ball_labels(items).items()}
+def balls(items: List[Dict[str, Any]], h: Optional[int] = None) -> Dict[int, Tuple[float, float]]:
+    """1st～4th 標籤 → {第幾顆: 球心}。h：遊戲畫面縮成寬 750 的高（game_h；沒給＝iPhone 7／8 的比例，原本的行為）。"""
+    if h is None:
+        return {n: (it["x"], min(it["y"] + LABEL_DY, BALL_Y_MAX)) for n, it in S.ball_labels(items).items()}
+    return {n: (it["x"], ball_y(it["y"], h)) for n, it in S.ball_labels(items).items()}
+
+
+def game_h(aspect: float) -> int:
+    """這台遊戲畫面縮成寬 750 的高（aspect＝devices.PROFILES 的寬/高；和 load() 出來的陣列一樣高，不用讀圖）。"""
+    return round(W0 / aspect)
 
 
 # ---------- 球號的樣板比對（OCR 在戰鬥畫面上四個球號平均只讀到兩個） ----------
@@ -302,7 +356,7 @@ TPL_GAP = 0.06               # 同一個位置有兩種球號都像時，至少�
 # 第 2 顆停在左上角就讀不到、整場停下。放寬到 0.095 後，8,576 張真實截圖多找到 94 個，逐一看圖都是真的；
 # 審查又看到 0.095 上面還漏 80 個真的球號（球心最高約 0.094），不是球號的最高約 0.53（門檻 0.68），所以改成 0.065。
 # 原本找到的都沒有少，位置差不到 0.002
-LABEL_Y = (0.065, 0.70)
+LABEL_Y = (0.065, 0.70)        # iPhone 7／8 的比例；別台用 ref_y 換算（見上面「別台的 y」）
 _tpl: Dict[int, Any] = {}
 _tpl_lock = threading.Lock()
 
@@ -333,10 +387,16 @@ def _player_templates() -> Dict[int, Any]:
 
 def see_balls(png: str, rect: Tuple[float, float, float, float], items: List[Dict[str, Any]],
               on_error: Any = None) -> Dict[int, Tuple[float, float]]:
-    """這張畫面看得到的球：樣板比對為主，樣板沒找到的才用 OCR。讀圖失敗就只用 OCR，原因交給 on_error(文字)。"""
-    out = balls(items)
+    """這張畫面看得到的球：樣板比對為主，樣板沒找到的才用 OCR。讀圖失敗就只用 OCR（iPhone 7／8 的比例），原因交給 on_error(文字)。"""
     try:
-        out.update({n: (float(v[0]), float(v[1])) for n, v in find_labels(load(png, rect)).items()})
+        a = load(png, rect)
+    except Exception as e:
+        if on_error:
+            on_error(f"{type(e).__name__}: {e}")
+        return balls(items)
+    out = balls(items, a.shape[0])
+    try:
+        out.update({n: (float(v[0]), float(v[1])) for n, v in find_labels(a).items()})
     except Exception as e:
         if on_error:
             on_error(f"{type(e).__name__}: {e}")
@@ -367,7 +427,7 @@ def label_peaks(a: Any, top: int = 3, tpl: Any = None) -> List[Tuple[float, int,
     import numpy as np
     tpl = tpl or _templates()
     h, w = a.shape[:2]
-    y0, y1 = int(LABEL_Y[0] * h) - 22, int(LABEL_Y[1] * h) + 22
+    y0, y1 = int(ref_y(LABEL_Y[0], h) * h) - 22, int(ref_y(LABEL_Y[1], h) * h) + 22
     g = np.pad(a[y0:y1].min(axis=2).astype(np.float32), ((0, 0), (24, 24)), mode="edge")     # 貼著左右邊的球號可能被切掉一點
     out = []
     for n, (t, _) in tpl.items():
@@ -394,6 +454,7 @@ def find_player_labels(a: Any, ord_peaks: Any = None) -> Dict[int, Tuple[float, 
     ord_peaks：同一張圖的 label_peaks(a)（序數），沒給就自己算。同一個位置序數樣板（1st～4th）差不多像或更像，就不算：
     「3rd」的「3」和「3P」很像（最高 0.60）。"""
     pk = label_peaks(a, 3, _player_templates())
+    h = a.shape[0]
     op = label_peaks(a) if ord_peaks is None else ord_peaks
     near = lambda x, y, x2, y2: abs(x - x2) < 0.03 and abs(y - y2) < 0.012
     out: Dict[int, Tuple[float, float, float]] = {}
@@ -404,7 +465,7 @@ def find_player_labels(a: Any, ord_peaks: Any = None) -> Dict[int, Tuple[float, 
             continue
         if any(u > v - TPL_GAP and abs(x - x2) < 0.06 and abs(y - y2) < 0.02 for u, _m, x2, y2 in op):
             continue
-        out[n] = (x, min(y + LABEL_DY, 0.72), v)
+        out[n] = (x, ball_y(y, h), v)
     return out
 
 
@@ -412,13 +473,14 @@ def find_labels(a: Any) -> Dict[int, Tuple[float, float, float]]:
     """樣板比對找 1st～4th：{第幾顆: (x, 球心 y, 相似度)}。x 是樣板中心，還沒補左右偏差（ball_x）。
     相似度不夠，或同一個位置分不出是哪一號，就不算。最上排被 BOSS 血條蓋住上半部的，另外用下半部樣板補（find_top_labels）。"""
     pk = label_peaks(a)
+    h = a.shape[0]
     out: Dict[int, Tuple[float, float, float]] = {}
     for v, n, x, y in pk:
         if v < TPL_MIN or n in out:
             continue
         if any(m != n and u > v - TPL_GAP and abs(x - x2) < 0.03 and abs(y - y2) < 0.012 for u, m, x2, y2 in pk):
             continue
-        out[n] = (x, min(y + LABEL_DY, 0.72), v)
+        out[n] = (x, ball_y(y, h), v)
     if len(out) < 4:
         out.update(find_top_labels(a, out))
     return out
@@ -428,7 +490,7 @@ def find_labels(a: Any) -> Dict[int, Tuple[float, float, float]]:
 # 第 1、3 顆又是同一隻角色，40 秒找不到球停下）。只比樣板下半部，而且只在標籤中心 y 在 TOP_Y 之間、整個樣板沒找到的球號才用。
 # 依據：iPhone 7／8 的 497 張出手前截圖，頂端整個樣板沒找到、下半部 ≥0.60 又不衝突的 19 個，逐張裁圖看都是真的球號、號碼也對；
 # 其他位置的雜訊最高約 0.56。
-TOP_Y = (0.095, 0.135)
+TOP_Y = (0.095, 0.135)        # iPhone 7／8 的比例（127～180 u）；別台用 ref_y 換算
 TOP_MIN = 0.70
 TOP_CUT = 0.5               # 樣板上面這個比例不比
 TOP_SCORE_CAP = 0.84        # 回報的相似度上限：低於 ball_tracker.SURE（0.85），只拿來找球、不拿來記球的樣子（半個球號比較可能認錯號碼，記錯會影響之後好幾回合；2026-12-05 審查）
@@ -454,7 +516,9 @@ def find_top_labels(a: Any, have: Any = ()) -> Dict[int, Tuple[float, float, flo
     h, w = a.shape[:2]
     tpl = _half_templates()
     th = max(t.shape[0] for t, _ in tpl.values())
-    y0, y1 = max(0, int(TOP_Y[0] * h) - th // 2 - 14), int(TOP_Y[1] * h) + th // 2 + 14     # 只算最上排那一條（比較快）
+    ty0, ty1 = ref_y(TOP_Y[0], h), ref_y(TOP_Y[1], h)            # 別台換算（16PM 約 0.168～0.200、iPad 約 0.060～0.102）
+    dy = label_dy(h)
+    y0, y1 = max(0, int(ty0 * h) - th // 2 - 14), int(ty1 * h) + th // 2 + 14     # 只算最上排那一條（比較快）
     g = np.pad(a[y0:y1].min(axis=2).astype(np.float32), ((0, 0), (24, 24)), mode="edge")
     pk = []
     for n, (t, _) in tpl.items():
@@ -466,12 +530,12 @@ def find_top_labels(a: Any, have: Any = ()) -> Dict[int, Tuple[float, float, flo
     pk.sort(reverse=True)
     out: Dict[int, Tuple[float, float, float]] = {}
     for v, n, x, y in pk:
-        if v < TOP_MIN or n in have or n in out or not TOP_Y[0] <= y <= TOP_Y[1]:
+        if v < TOP_MIN or n in have or n in out or not ty0 <= y <= ty1:
             continue
         if any(m != n and u > v - TPL_GAP and abs(x - x2) < 0.03 and abs(y - y2) < 0.012 for u, m, x2, y2 in pk):
             continue
         taken = list(out.values()) + (list(have.values()) if isinstance(have, dict) else [])
-        if any(abs(x - q[0]) < 0.06 and abs(y + LABEL_DY - q[1]) < 0.03 for q in taken):
+        if any(abs(x - q[0]) < 0.06 and abs(y + dy - q[1]) < 0.03 for q in taken):
             continue          # 和已經找到的球號同一個位置：不會是另一顆
-        out[n] = (x, min(y + LABEL_DY, 0.72), min(v, TOP_SCORE_CAP))
+        out[n] = (x, ball_y(y, h), min(v, TOP_SCORE_CAP))
     return out

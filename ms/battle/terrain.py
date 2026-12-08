@@ -142,13 +142,35 @@ WP_HOST_PAD = 20.0
 # 已知風險：球停在真傳送洞正上方、而且那個洞信心 <0.72 時會漏掉這個洞（目前資料沒看到）。
 WARP_BALL_D = 45.0
 WARP_BALL_CONF = 0.72
-ONNX_MOVE_PANEL_MIN = 0.70          # val 只有 3 個框，保守啟用
+ONNX_MOVE_PANEL_MIN = 0.70          # val 只有 3 個框，保守啟用（board_v2 把 move_panel 列為不可靠：v2 預設不輸出，move_panels 一律是空的）
 ONNX_DEDUP = 46.0                   # 和已有的洞／方塊（或弱點板）中心距離這麼近就算同一個；相鄰方塊約差 94
-NEW_KEYS = ("gravities", "weakpoints", "move_panels")
+# 弱點門檻依模型（det.model＝模型檔名；合成的 BoardDetections 沒有 model，用 ONNX_WEAKPOINT_MIN）。
+# board_v2（2026-12-08）：v2 的弱點分數整體偏高，0.30 在 12/7 實機 19 張多出 3 個誤報（0.302／0.394／0.479，都不在弱點上）。
+# 取 0.50：v2 val 146 張（Gemini 標註、IoU≥0.5）0.40 時 P 0.958／R 0.938、0.50 時 P 0.968／R 0.928（0.45～0.55 一樣）；
+# 12/7 實機 10 張 BOSS／中頭目畫面真弱點 v2 信心 0.578～0.898（10 張全中，v1 0.30 只中 8 張）、誤報最高 0.479。
+# 注意：0.50 是看過這 19 張實機圖才定的（val 的 P≥0.95 最低門檻是 0.40），實機圖不算獨立驗證。
+ONNX_WEAKPOINT_MIN_BY_MODEL = {"board_v1.onnx": ONNX_WEAKPOINT_MIN, "board_v2.onnx": 0.50}
+# ---------- board_v2 新類別（2026-12-08） ----------
+# 盾（shield）：有翅膀、底下有影子的盾牌（BOSS／敵人身旁浮著，上面常有數字）。2026-12-08 抽 24 個 v2 標註框逐一看圖，都是這種
+# 會擋球的盾，沒有平貼地面的盾徽道具。反射球碰到會彈開、貫通球穿過（planner.shields_of）；碰撞框＝ONNX 框（半寬、半高，u），
+# 沒有錄影校準。盾會被打掉（有血量），當成一直在的障礙物是保守近似。
+# 門檻 0.45（任務指定）：v2 val（32 框，多半是同幾關）0.45 時 P 0.800／R 1.000、0.65 時 P 0.914（Gemini 標註可能漏標，P 偏低估）。
+ONNX_SHIELD_MIN = 0.45
+# 傷害壁（damage_wall）：board_v2.json 列為不可靠（val 0 框、訓練 4 張），detector 預設不輸出，所以平常 damage_walls 是空的；
+# 要用得 detect(..., include_unreliable=True) 自己把 det.unreliable 的框放進 by_class（邏輯先寫好、只用合成輸入測過）。
+# 框中心離某一面牆（球心可到範圍外擴 BALL_R＝牆面）DW_EDGE_U 以內、而且框沿著那面牆比較長，才算那面牆的一段 {side, lo, hi, v}；
+# lo／hi 是沿著牆的範圍（u，左右牆是 y、上下牆是 x）。認不得裝置（沒有 field）就不輸出。
+ONNX_DAMAGE_WALL_MIN = 0.45
+DW_EDGE_U = 80.0
+# 愛心（heart）：補血道具。{x, y, r, v}，r＝框半寬、半高平均（u）。門檻 0.45：v2 val（41 框）0.45 時 P 0.897／R 0.854。
+ONNX_HEART_MIN = 0.45
+NEW_KEYS = ("gravities", "weakpoints", "move_panels", "shields", "damage_walls", "hearts")
 # 呼叫 detect_board 用的門檻。自己傳 det 給 find_universal 時要用 view.detect_board(a, ONNX_CONF) 產生，
 # 不然實際生效的是模型較嚴的預設門檻（事後篩選只能更嚴、不能放寬）。boss／enemy 是弱點幾何驗證的宿主框。
+# 模型沒有的類別（v1 沒有 shield／damage_wall／heart）detector 會略過，不影響 v1。
 ONNX_CONF = {"warp": ONNX_WARP_MIN, "block": ONNX_BLOCK_MIN, "gravity": ONNX_GRAVITY_MIN,
-             "weakpoint": ONNX_WEAKPOINT_MIN, "move_panel": ONNX_MOVE_PANEL_MIN, "boss": WP_HOST_MIN, "enemy": WP_HOST_MIN}
+             "weakpoint": ONNX_WEAKPOINT_MIN, "move_panel": ONNX_MOVE_PANEL_MIN, "boss": WP_HOST_MIN, "enemy": WP_HOST_MIN,
+             "shield": ONNX_SHIELD_MIN, "damage_wall": ONNX_DAMAGE_WALL_MIN, "heart": ONNX_HEART_MIN}
 # 認得固定盤面（complete 回 board）時，洞和方塊只用固定盤面、不加 ONNX 的：固定盤面已經把被擋住的都補齊了。
 # 依據：tools/fixtures/terrain/panel_grey.jpg（盤面「三隻龍」沒有方塊）ONNX 把灰色弱點板認成 block（0.656、0.587），
 # 加進去就會多出會反彈的假方塊；roa_house 的 ONNX 洞、方塊和固定盤面差約 10 px。
@@ -172,14 +194,63 @@ def _ball_px(balls: Any, w: float, h: float) -> List[Tuple[float, float]]:
     return out
 
 
-def find_universal(a: Any, stage: str = "", det: Any = None, balls: Any = None) -> Dict[str, Any]:
+def field_of(h: int) -> Any:
+    """寬 750、高 h 的遊戲圖是哪一台 → 那台量過的 field（devices.PROFILES）；認不得或沒量過回 None。"""
+    from ms.battle import detector as DT
+    from ms.core.devices import PROFILES
+    dev = DT.device_of(int(h))
+    return (PROFILES.get(dev) or {}).get("field") if dev else None
+
+
+def wall_segments(boxes: Any, w: float, h: float, field: Any) -> List[Dict[str, Any]]:
+    """ONNX 傷害壁框（遊戲座標 0～1）→ 四面牆的區段 [{side, lo, hi, v}]（u）。field：那台的球心可到範圍（devices 的 field）。
+    牆面＝球心可到範圍外擴 BALL_R。框中心離某一面牆面 <= DW_EDGE_U、框沿著那面牆比較長（左右牆：框高 >= 框寬；上下牆：框寬 >= 框高）
+    才算；離兩面都近（角落）取比較近的。lo／hi 夾在那面牆的長度內。"""
+    from ms.battle import planner as RP
+    if not field:
+        return []
+    aspect = w / h
+    x0, x1, y0, y1 = RP.bounds(aspect, field)
+    walls = {"left": x0 - RP.BALL_R, "right": x1 + RP.BALL_R, "top": y0 - RP.BALL_R, "bottom": y1 + RP.BALL_R}
+    out: List[Dict[str, Any]] = []
+    for b in boxes or ():
+        try:
+            bx0, bx1 = float(b["x0"]) * w, float(b["x1"]) * w
+            by0, by1 = float(b["y0"]) * h, float(b["y1"]) * h
+            v = float(b["conf"])
+        except (TypeError, ValueError, KeyError):
+            continue
+        cx, cy, bw, bh = (bx0 + bx1) / 2, (by0 + by1) / 2, bx1 - bx0, by1 - by0
+        cand = []
+        for side, at in walls.items():
+            vert = side in ("left", "right")
+            d = abs((cx if vert else cy) - at)
+            if d <= DW_EDGE_U and ((bh >= bw) if vert else (bw >= bh)):
+                cand.append((d, side))
+        if not cand:
+            continue
+        side = min(cand)[1]
+        if side in ("left", "right"):
+            lo, hi = max(by0, walls["top"]), min(by1, walls["bottom"])
+        else:
+            lo, hi = max(bx0, walls["left"]), min(bx1, walls["right"])
+        if hi > lo:
+            out.append({"side": side, "lo": round(lo, 1), "hi": round(hi, 1), "v": round(v, 3)})
+    return out
+
+
+def find_universal(a: Any, stage: str = "", det: Any = None, balls: Any = None, field: Any = None) -> Dict[str, Any]:
     """complete(find(a), stage) ＋ ONNX 偵測到的通用地形。座標和 find 一樣是寬 750 的像素（＝planner 的 u）。
     - holes／blocks：沒認出固定盤面時，補上 ONNX 的 warp（>=ONNX_WARP_MIN）／block（>=ONNX_BLOCK_MIN）；離已有的洞／方塊
       或任何弱點板（亮或灰）ONNX_DEDUP 以內的不加。新加的每筆 {x, y, v＝信心, src="onnx"}。認出固定盤面時不加（見上）。
       balls（這一回合我方的球，遊戲座標 0～1，{第幾顆: (x, y, …)} 或串列）：離任一球心 < WARP_BALL_D 而且信心 < WARP_BALL_CONF 的
       ONNX warp 是球身上的特效，不加。沒給 balls（None）行為和以前一樣。
     - gravities：[{x, y, r, v}]，r＝框半寬、半高平均（u）；weakpoints：[{x, y, v}]（信心 >= ONNX_WEAKPOINT_MIN，而且中心落在某個
-      boss／enemy 框（信心 >= WP_HOST_MIN）外擴 WP_HOST_PAD 以內）；move_panels：[{x, y, hw, hh, v}]（hw、hh 半寬半高，u）。
+      boss／enemy 框（信心 >= WP_HOST_MIN）外擴 WP_HOST_PAD 以內；門檻依模型 ONNX_WEAKPOINT_MIN_BY_MODEL）；
+      move_panels：[{x, y, hw, hh, v}]（hw、hh 半寬半高，u）。
+    - board_v2 新類別：shields：[{x, y, hw, hh, v}]（>= ONNX_SHIELD_MIN；反射球的障礙物）；hearts：[{x, y, r, v}]（>= ONNX_HEART_MIN）；
+      damage_walls：[{side, lo, hi, v}]（>= ONNX_DAMAGE_WALL_MIN，wall_segments；damage_wall 是不可靠類別，平常是空的）。
+      field：那台的 field（傷害壁對牆用；沒給就從圖高認 field_of）。v1 模型沒有這些類別，一律是空的。
     det：同一張圖的 view.detect_board(a, conf) 結果（沒給就自己用 ONNX_CONF 呼叫）。conf 每一類都要 <= ONNX_CONF
     （例如 smart.DET_CONF＝ONNX_CONF 加上 targets 要的 boss 門檻）：這裡每一類都會用自己的門檻事後篩選，結果和單獨呼叫一樣。
     MS_USE_ONNX=0、ONNX 不能用或任何失敗：回傳統結果加上空的新鍵，不丟例外。"""
@@ -219,12 +290,18 @@ def find_universal(a: Any, stage: str = "", det: Any = None, balls: Any = None) 
                   float(o["x1"]) * w + WP_HOST_PAD, float(o["y1"]) * h + WP_HOST_PAD)
                  for o in got("boss", WP_HOST_MIN) + got("enemy", WP_HOST_MIN)]
         on_host = lambda p: any(x0 <= p[0] <= x1 and y0 <= p[1] <= y1 for x0, y0, x1, y1 in hosts)
+        wp_min = ONNX_WEAKPOINT_MIN_BY_MODEL.get(getattr(det, "model", "") or "", ONNX_WEAKPOINT_MIN)
         wps = [{"x": round(xy(b)[0], 1), "y": round(xy(b)[1], 1), "v": round(float(b["conf"]), 3)}
-               for b in got("weakpoint", ONNX_WEAKPOINT_MIN) if on_host(xy(b))]
-        mps = [{"x": round(xy(b)[0], 1), "y": round(xy(b)[1], 1), "hw": round(float(b["w"]) * w / 2, 1),
-                "hh": round(float(b["h"]) * h / 2, 1), "v": round(float(b["conf"]), 3)}
-               for b in got("move_panel", ONNX_MOVE_PANEL_MIN)]
+               for b in got("weakpoint", wp_min) if on_host(xy(b))]
+        rect = lambda b: {"x": round(xy(b)[0], 1), "y": round(xy(b)[1], 1), "hw": round(float(b["w"]) * w / 2, 1),
+                          "hh": round(float(b["h"]) * h / 2, 1), "v": round(float(b["conf"]), 3)}
+        mps = [rect(b) for b in got("move_panel", ONNX_MOVE_PANEL_MIN)]
+        shs = [rect(b) for b in got("shield", ONNX_SHIELD_MIN)]
+        hts = [{"x": round(xy(b)[0], 1), "y": round(xy(b)[1], 1),
+                "r": round((float(b["w"]) * w + float(b["h"]) * h) / 4, 1), "v": round(float(b["conf"]), 3)}
+               for b in got("heart", ONNX_HEART_MIN)]
+        dws = wall_segments(got("damage_wall", ONNX_DAMAGE_WALL_MIN), w, h, field if field is not None else field_of(int(h)))
     except Exception:
         return out
-    out.update(add, gravities=grav, weakpoints=wps, move_panels=mps)
+    out.update(add, gravities=grav, weakpoints=wps, move_panels=mps, shields=shs, hearts=hts, damage_walls=dws)
     return out

@@ -100,7 +100,7 @@ def keep(r):
 
 # ---------------------------------------------------------------- 介面常數
 check('"smart" 在 tactics.AIMS、AIM_NAME["smart"]＝智慧戰術', "smart" in TC.AIMS and TC.AIM_NAME["smart"] == "智慧戰術", (TC.AIMS, TC.AIM_NAME))
-check("smart.MODES 的名稱齊全", set(SM.MODES) == {"combo", "clear_balance", "pierce_weakpoint", "pierce_boss", "bounce_pin", "unknown_balance"}, SM.MODES)
+check("smart.MODES 的名稱齊全（2026-12-08 加 heal_heart：殘血吃愛心）", set(SM.MODES) == {"combo", "clear_balance", "pierce_weakpoint", "pierce_boss", "bounce_pin", "unknown_balance", "heal_heart"}, SM.MODES)
 
 # ---------------------------------------------------------------- 小怪波：combo 或清怪
 kn = Board("board/kemono_none.jpg", "kemono")
@@ -722,7 +722,9 @@ try:
 finally:
     SM.decide = _dec_orig
 check("plan_smart：smart_rules／guide 推導的優先序傳進 decide（boss_first、kemono guide→mobs_first、什麼都沒有→auto 空來源）",
-      k1.get("priority") == "boss_first" and k2.get("priority") == "mobs_first" and k3 == {"priority": "auto", "rule_src": ""}, (k1, k2, k3))
+      k1.get("priority") == "boss_first" and k2.get("priority") == "mobs_first"
+      and {k: v for k, v in k3.items() if k != "hp"} == {"priority": "auto", "rule_src": ""}, (k1, k2, k3))
+check("plan_smart：HP 條讀值（hp.read 的 dict）也傳進 decide（2026-12-08）", isinstance(k3.get("hp"), dict) and "low" in k3["hp"], k3.get("hp"))
 
 # ---------------------------------------------------------------- ⑤ 全自動 SS：loop.ss_boss 真值表、devices.ss 結構、真實 OK 燈
 it_boss = [{"text": "BOSS", "x": 0.5, "y": 0.1}]

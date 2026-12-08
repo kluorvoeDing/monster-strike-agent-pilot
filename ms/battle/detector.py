@@ -1,11 +1,14 @@
 """
-戰鬥盤面物件偵測（2026-12-07，board_v1.onnx：YOLO11n，8 類）。只讀圖，不碰手機。
+戰鬥盤面物件偵測（2026-12-07 board_v1.onnx：YOLO11n 8 類；2026-12-08 起優先用 board_v2.onnx：11 類）。只讀圖，不碰手機。
 
 執行期只用 onnxruntime、numpy、PIL（不 import torch／ultralytics）。模型、說明檔不存在或 onnxruntime 載入失敗時
 一律回空結果（BoardDetections.ok=False），不丟例外——呼叫端照舊走手做的判斷。
 
+模型選擇（pick_model）：assets/vision/board_v2.onnx＋board_v2.json 都在就用 v2，否則退回 board_v1。
+環境變數 MS_BOARD_MODEL＝v1／v2 可以強制指定（A/B 用；指定的那一版檔案不在就照預設順序退回）。board_v1.onnx 保留不刪。
+
 輸入：`ms.battle.view.load(png, rect)` 的陣列（寬 750 的遊戲畫面，int16 或 uint8，RGB）。訓練圖就是這個陣列存成
-JPEG，再 letterbox（等比縮到長邊 640、灰 114 置中補邊）。這裡的前處理必須和訓練一模一樣（assets/vision/board_v1.json
+JPEG，再 letterbox（等比縮到長邊 640、灰 114 置中補邊）。這裡的前處理必須和訓練一模一樣（board_v*.json
 的 crop_spec），所以**不要**直接把原始截圖丟進來。
 
 座標慣例（和 view.enemies_in／find_boss 一樣，遊戲座標 0～1）：
@@ -14,10 +17,13 @@ JPEG，再 letterbox（等比縮到長邊 640、灰 114 置中補邊）。這裡
   所以 w 和 h 的分母不同，正方形的東西 w != h；要換成 u（寬 750 的像素）用 x*750、y*750/aspect（planner.to_u）。
 每個框：{x, y（框中心）, x0, y0, x1, y1, w, h, conf}，數值都是 Python float。
 
-類別（順序固定）：boss enemy weakpoint move_panel warp block mine gravity。
-- mine（地雷）**預設不輸出**：val 召回率 0（R=0），Gemini 自動標註多半是誤標，模型實質失效（board_v1.json 的
-  unreliable_classes）。要看原始輸出得自己給 include_unreliable=True，結果放在 BoardDetections.unreliable，不混進 by_class。
-- move_panel 的 val 只有 3 個框，指標不可信；gravity 的 mAP50 只有 0.69。下游用之前自己再確認。
+類別、門檻、不可靠類別**一律從模型對應的 .json 讀**（classes、conf_threshold、unreliable_classes、unreliable_on_device），
+不寫死在程式裡：
+- unreliable_classes（v1：mine；v2：move_panel、mine、damage_wall）**預設不輸出**、也不在 by_class 裡。要看原始輸出得自己給
+  include_unreliable=True，結果放在 BoardDetections.unreliable，不混進 by_class。
+- unreliable_on_device（v2：ipad 的 warp，iPad val 召回 0.07）：那台的那一類預設不輸出——by_class 仍有這個鍵但是空的
+  （下游 by_class["warp"] 照樣能用），include_unreliable=True 時框放在 unreliable。裝置從圖高認（device_of；
+  和 view.y_shift 一樣用 devices.PROFILES 的 aspect），也可以 detect(..., device=) 直接給。
 
 開關：環境變數 MS_USE_ONNX（預設 "1"；"0" 關掉）。**每次呼叫都重讀**，方便 A/B。關掉時 detect 回空結果、
 view.targets 走舊行為。
@@ -25,15 +31,46 @@ view.targets 走舊行為。
 import json
 import os
 import threading
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from ms import ROOT
 
-MODEL_PATH = os.path.join(ROOT, "assets", "vision", "board_v1.onnx")
-INFO_PATH = os.path.join(ROOT, "assets", "vision", "board_v1.json")
-CLASSES = ("boss", "enemy", "weakpoint", "move_panel", "warp", "block", "mine", "gravity")
-# 不可靠、預設不輸出的類別（原因同 board_v1.json 的 unreliable_classes）
-UNRELIABLE = frozenset({"mine"})
+VISION = os.path.join(ROOT, "assets", "vision")
+MODEL_V1 = os.path.join(VISION, "board_v1.onnx")
+INFO_V1 = os.path.join(VISION, "board_v1.json")
+MODEL_V2 = os.path.join(VISION, "board_v2.onnx")
+INFO_V2 = os.path.join(VISION, "board_v2.json")
+V1_CLASSES = ("boss", "enemy", "weakpoint", "move_panel", "warp", "block", "mine", "gravity")   # 讀不到 json 時的保底
+
+
+def pick_model() -> Tuple[str, str]:
+    """(模型檔, 說明檔)：v2 兩個檔都在就用 v2，否則 v1。MS_BOARD_MODEL＝v1／v2 強制（那一版不齊就照預設順序）。"""
+    want = os.environ.get("MS_BOARD_MODEL", "").strip().lower()
+    order = [(MODEL_V2, INFO_V2), (MODEL_V1, INFO_V1)]
+    if want == "v1":
+        order.reverse()
+    for m, i in order:
+        if os.path.exists(m) and os.path.exists(i):
+            return m, i
+    return order[-1]
+
+
+def _read_info(path: str) -> Dict[str, Any]:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except Exception:
+        return {}
+
+
+MODEL_PATH, INFO_PATH = pick_model()
+_INFO = _read_info(INFO_PATH)
+# 模組層級的類別表＝預設模型 json 的（給 BoardDetections 的預設鍵、__getattr__ 用）；偵測器自己的以它載入的 json 為準。
+CLASSES: Tuple[str, ...] = tuple(_INFO.get("classes") or V1_CLASSES)
+# 不可靠、預設不輸出的類別（原因見 json 的 unreliable_classes）
+UNRELIABLE = frozenset(_INFO.get("unreliable_classes") or ({"mine"} if CLASSES == V1_CLASSES else ()))
+# 某台裝置不可靠的類別 {裝置: frozenset(類別)}（json 的 unreliable_on_device）
+UNRELIABLE_ON_DEVICE: Dict[str, frozenset] = {d: frozenset(v) for d, v in (_INFO.get("unreliable_on_device") or {}).items()}
 IMGSZ = 640
 PAD = 114
 # onnxruntime 執行緒數：M4 有 4 顆效能核。2026-12-07 主環境量（roa_left.jpg，整個 detect 含前處理與 NMS，100 次中位數）：
@@ -42,6 +79,20 @@ PAD = 114
 # CoreML EP（onnxruntime 內建，不用新套件）推論 4.4 ms，但輸出和 CPU 不一樣（框座標最多差 9 px、分數差 0.009，像是 fp16），
 # 門檻附近的框會進進出出，所以不用；要用得先另外驗過整個 val。
 THREADS = 4
+DEVICE_TOL = 6          # 圖高和 750／aspect 差這麼多以內算那台（同 view.SHIFT_TOL）
+
+
+def device_of(h: int) -> str:
+    """寬 750、高 h 的遊戲圖是哪一台（devices.PROFILES 的 aspect）；iPhone 7／8 同高回 "iphone8"；認不得回 ""。"""
+    try:
+        from ms.core.devices import PROFILES
+    except Exception:
+        return ""
+    for name, p in PROFILES.items():
+        a = p.get("aspect")
+        if a and abs(h - 750 / a) <= DEVICE_TOL:
+            return "iphone8" if name == "iphone7" else name
+    return ""
 
 
 def enabled() -> bool:
@@ -53,20 +104,28 @@ class BoardDetections:
     """一張畫面的偵測結果。by_class[類別名] = [{x, y, x0, y0, x1, y1, w, h, conf}, ...]（信心高到低）。
     ok=False：沒跑（開關關掉、模型不存在、載入或推論失敗），每一類都是空的；why 說明原因。"""
 
-    __slots__ = ("by_class", "ok", "why", "unreliable", "ms")
+    __slots__ = ("by_class", "ok", "why", "unreliable", "ms", "model", "device")
 
     def __init__(self, by_class: Optional[Dict[str, List[Dict[str, float]]]] = None, ok: bool = False,
-                 why: str = "", unreliable: Optional[Dict[str, List[Dict[str, float]]]] = None, ms: float = 0.0):
-        self.by_class = {c: [] for c in CLASSES if c not in UNRELIABLE}
+                 why: str = "", unreliable: Optional[Dict[str, List[Dict[str, float]]]] = None, ms: float = 0.0,
+                 classes: Optional[Tuple[str, ...]] = None, skip: Any = None, model: str = "", device: str = ""):
+        """classes／skip：預設鍵用的類別表和不放進 by_class 的類別（沒給＝模組預設 CLASSES／UNRELIABLE）。
+        model：哪一個模型檔（檔名）；device：認到的裝置（device_of；認不得是 ""）。"""
+        cl = CLASSES if classes is None else tuple(classes)
+        sk = UNRELIABLE if skip is None else frozenset(skip)
+        self.by_class = {c: [] for c in cl if c not in sk}
         self.by_class.update(by_class or {})
         self.ok, self.why, self.ms = ok, why, ms
         self.unreliable = unreliable or {}
+        self.model, self.device = model, device
 
     def __getitem__(self, cls: str) -> List[Dict[str, float]]:
         return self.by_class.get(cls, [])
 
     def __getattr__(self, cls: str) -> List[Dict[str, float]]:
-        if cls in CLASSES:
+        if cls.startswith("__") or cls in self.__slots__:      # copy／pickle 時 by_class 還沒設：不能再讀 self.by_class（會無限遞迴）
+            raise AttributeError(cls)
+        if cls in CLASSES or cls in self.by_class:
             return self.by_class.get(cls, [])
         raise AttributeError(cls)
 
@@ -103,11 +162,22 @@ def _nms(boxes: Any, scores: Any, cls: Any, iou_thr: float) -> List[int]:
 
 
 class BoardDetector:
-    """board_v1.onnx 的包裝：第一次 detect 才載入模型（加鎖，多台裝置的執行緒可以同時呼叫）。
-    conf：各類門檻覆寫 {類別: 門檻}；沒給的類別用 board_v1.json 的 conf_threshold.per_class（val F1 最佳點）。"""
+    """board_v*.onnx 的包裝：第一次 detect 才載入模型（加鎖，多台裝置的執行緒可以同時呼叫）。
+    model_path／info_path 沒給（None）就用 pick_model()（v2 優先，不在退回 v1）；只給一個時另一個照副檔名配對。
+    類別、門檻、不可靠類別都從 info_path 的 json 讀。
+    conf：各類門檻覆寫 {類別: 門檻}；沒給的類別用 json 的 conf_threshold.per_class（val F1 最佳點）。"""
 
-    def __init__(self, model_path: str = MODEL_PATH, info_path: str = INFO_PATH, threads: int = THREADS):
+    def __init__(self, model_path: Optional[str] = None, info_path: Optional[str] = None, threads: int = THREADS):
+        if model_path is None and info_path is None:
+            model_path, info_path = pick_model()
+        elif model_path is None:
+            model_path = os.path.splitext(info_path)[0] + ".onnx"
+        elif info_path is None:
+            info_path = os.path.splitext(model_path)[0] + ".json"
         self.model_path, self.info_path, self.threads = model_path, info_path, threads
+        self.classes: Tuple[str, ...] = ()
+        self.unreliable: frozenset = frozenset()
+        self.on_device: Dict[str, frozenset] = {}
         self._lock = threading.Lock()
         self._sess: Any = None
         self._in_name = ""
@@ -130,12 +200,15 @@ class BoardDetector:
                     raise FileNotFoundError(f"沒有模型檔 {os.path.basename(self.model_path)}")
                 with open(self.info_path, encoding="utf-8") as fh:
                     info = json.load(fh)
-                if tuple(info.get("classes", ())) != CLASSES or int(info.get("imgsz", IMGSZ)) != IMGSZ:
-                    raise ValueError("board json 的類別順序或 imgsz 和程式不一樣")
+                classes = tuple(str(c) for c in info.get("classes") or ())
+                if not classes or len(set(classes)) != len(classes) or int(info.get("imgsz", IMGSZ)) != IMGSZ:
+                    raise ValueError("board json 沒有類別表、類別重複或 imgsz 和程式不一樣")
                 th = info.get("conf_threshold", {})
                 per = th.get("per_class", {})
-                self.conf = {c: float(per.get(c, th.get("default", 0.4))) for c in CLASSES}
+                self.conf = {c: float(per.get(c, th.get("default", 0.4))) for c in classes}
                 self.iou = float(info.get("iou_nms", 0.5))
+                unrel = frozenset(info.get("unreliable_classes") or ())
+                on_dev = {str(d): frozenset(v) for d, v in (info.get("unreliable_on_device") or {}).items()}
                 import numpy as np
                 import onnxruntime as ort
                 so = ort.SessionOptions()
@@ -146,7 +219,11 @@ class BoardDetector:
                 so.log_severity_level = 3
                 sess = ort.InferenceSession(self.model_path, sess_options=so, providers=["CPUExecutionProvider"])
                 self._in_name = sess.get_inputs()[0].name
+                nc = sess.get_outputs()[0].shape[1] if len(sess.get_outputs()[0].shape) == 3 else None
+                if isinstance(nc, int) and nc != 4 + len(classes):
+                    raise ValueError(f"模型輸出 {nc} 列，和 json 的 {len(classes)} 類對不上")
                 self._buf = np.full((1, 3, IMGSZ, IMGSZ), PAD / 255.0, dtype=np.float32)
+                self.classes, self.unreliable, self.on_device = classes, unrel, on_dev
                 self._sess = sess
             except Exception as e:          # 沒裝 onnxruntime、檔案壞掉……：退回空結果
                 self._why = f"{type(e).__name__}: {e}"
@@ -154,21 +231,26 @@ class BoardDetector:
         return True
 
     # ---------- 偵測 ----------
-    def detect(self, a: Any, conf: Optional[Dict[str, float]] = None, include_unreliable: bool = False) -> BoardDetections:
-        """a：view.load 的陣列（H×W×3，RGB，寬 750）。回傳 BoardDetections；任何失敗都回 ok=False 的空結果。"""
+    def detect(self, a: Any, conf: Optional[Dict[str, float]] = None, include_unreliable: bool = False,
+               device: Optional[str] = None) -> BoardDetections:
+        """a：view.load 的陣列（H×W×3，RGB，寬 750）。回傳 BoardDetections；任何失敗都回 ok=False 的空結果。
+        device：哪一台（unreliable_on_device 用）；None＝從圖高認（device_of）。"""
         import time
         if not enabled():
             return BoardDetections(why="MS_USE_ONNX=0")
         if not self._load():
             return BoardDetections(why=self._why)
         t0 = time.perf_counter()
+        name = os.path.basename(self.model_path)
         try:
-            got, bad = self._run(a, conf or {}, include_unreliable)
+            dev = device if device is not None else device_of(int(a.shape[0]))
+            got, bad = self._run(a, conf or {}, include_unreliable, self.on_device.get(dev, frozenset()))
         except Exception as e:
-            return BoardDetections(why=f"{type(e).__name__}: {e}")
-        return BoardDetections(got, ok=True, unreliable=bad, ms=round((time.perf_counter() - t0) * 1000, 1))
+            return BoardDetections(why=f"{type(e).__name__}: {e}", classes=self.classes, skip=self.unreliable, model=name)
+        return BoardDetections(got, ok=True, unreliable=bad, ms=round((time.perf_counter() - t0) * 1000, 1),
+                               classes=self.classes, skip=self.unreliable, model=name, device=dev)
 
-    def _run(self, a: Any, conf: Dict[str, float], include_unreliable: bool):
+    def _run(self, a: Any, conf: Dict[str, float], include_unreliable: bool, dev_bad: frozenset = frozenset()):
         import numpy as np
         from PIL import Image
         h, w = int(a.shape[0]), int(a.shape[1])
@@ -190,25 +272,27 @@ class BoardDetector:
             buf[0, :, py:py + nh, px:px + nw] = im.transpose(2, 0, 1)
             buf[0, :, py:py + nh, px:px + nw] *= 1.0 / 255.0
             out = self._sess.run(None, {self._in_name: buf})[0][0]      # (4+nc, 8400)
+        CL, UN = self.classes, self.unreliable
         sc = out[4:]
         best = sc.max(0)
-        thr = {c: float(conf.get(c, self.conf[c])) for c in CLASSES}
+        thr = {c: float(conf.get(c, self.conf[c])) for c in CL}
         cand = np.flatnonzero(best >= min(thr.values()))
-        res: Dict[str, List[Dict[str, float]]] = {c: [] for c in CLASSES if c not in UNRELIABLE}
+        res: Dict[str, List[Dict[str, float]]] = {c: [] for c in CL if c not in UN}
         bad: Dict[str, List[Dict[str, float]]] = {}
         if not cand.size:
             return res, bad
         cls = sc[:, cand].argmax(0)
         score = best[cand]
-        ok = score >= np.array([thr[c] for c in CLASSES], dtype=np.float32)[cls]
+        ok = score >= np.array([thr[c] for c in CL], dtype=np.float32)[cls]
         cand, cls, score = cand[ok], cls[ok], score[ok]
         if not cand.size:
             return res, bad
         cx, cy, bw, bh = out[0, cand], out[1, cand], out[2, cand], out[3, cand]
         xyxy = np.stack([cx - bw / 2, cy - bh / 2, cx + bw / 2, cy + bh / 2], 1)
         for i in _nms(xyxy, score, cls, self.iou):
-            name = CLASSES[int(cls[i])]
-            if name in UNRELIABLE and not include_unreliable:
+            name = CL[int(cls[i])]
+            off = name in UN or name in dev_bad              # 全域不可靠，或這台不可靠
+            if off and not include_unreliable:
                 continue
             x0 = max(0.0, (float(xyxy[i, 0]) - px) / r / w)
             x1 = min(1.0, (float(xyxy[i, 2]) - px) / r / w)
@@ -219,7 +303,7 @@ class BoardDetector:
             d = {"x": round((x0 + x1) / 2, 4), "y": round((y0 + y1) / 2, 4), "x0": round(x0, 4), "y0": round(y0, 4),
                  "x1": round(x1, 4), "y1": round(y1, 4), "w": round(x1 - x0, 4), "h": round(y1 - y0, 4),
                  "conf": round(float(score[i]), 3)}
-            (bad.setdefault(name, []) if name in UNRELIABLE else res[name]).append(d)
+            (bad.setdefault(name, []) if off else res[name]).append(d)
         for v in list(res.values()) + list(bad.values()):
             v.sort(key=lambda d: -d["conf"])
         return res, bad
@@ -239,6 +323,7 @@ def default() -> BoardDetector:
     return _default
 
 
-def detect(a: Any, conf: Optional[Dict[str, float]] = None, include_unreliable: bool = False) -> BoardDetections:
+def detect(a: Any, conf: Optional[Dict[str, float]] = None, include_unreliable: bool = False,
+           device: Optional[str] = None) -> BoardDetections:
     """用共用的偵測器看一張 view.load 的陣列。MS_USE_ONNX=0 時回空結果。"""
-    return default().detect(a, conf, include_unreliable)
+    return default().detect(a, conf, include_unreliable, device)
