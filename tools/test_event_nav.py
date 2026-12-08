@@ -187,7 +187,75 @@ it = json.load(open(os.path.join(ROOT, "tools", "fixtures", "library", "46_extra
 sc, a = act(it, M(ROA, cleared=True))
 check("EXTRA CHANCE -> 放棄（不點挑戰）", sc == "extra_chance" and near(a, 0.69, 0.60) and "放棄" in a["why"], f"{sc} {a}")
 it2 = [i for i in it if i["text"] != "放棄"]
-check("EXTRA CHANCE 找不到放棄 -> 停止", E.step("extra_chance", it2, M(ROA))["kind"] == "stop")
+# 2026-12-08 起找不到「放棄」先等幾張（動畫中／連線中），超過上限才停；全程不點（原本是第一張就停）
+_m = M(ROA)
+_acts = [E.step("extra_chance", it2, _m) for _ in range(getattr(E, "EXTRA_WAIT_MAX", 0) + 1)]
+check("EXTRA CHANCE 找不到放棄 -> 等幾張後停止、全程不點",
+      _acts[-1]["kind"] == "stop" and not any(a["kind"] == "tap" for a in _acts), [a["kind"] for a in _acts])
+
+# ---------- EXTRA CHANCE 真實畫面（2026-12-08 iPhone 7 書庫 lib_dw 過關後；tools/fixtures/extra_chance_1208）----------
+# 「放棄」被讀成「放莱」(0.685, 0.641)、下方疊「連線中」；左鈕「挑戰」(0.312, 0.642)。原本第一張就停（沒點）。
+XC = os.path.join(ROOT, "tools", "fixtures", "extra_chance_1208")
+xc = json.load(open(os.path.join(XC, "02_extra_chance_connecting.json"), encoding="utf-8"))
+CHALLENGE_X = 0.312
+
+
+def not_challenge(a):
+    return a["kind"] != "tap" or abs(a["x"] - CHALLENGE_X) > 0.2
+
+
+check("EXTRA CHANCE 1208（真實）-> 判成 extra_chance", E.classify(xc) == "extra_chance", E.classify(xc))
+gb = getattr(E, "give_up_button", lambda _: None)(xc)
+check("EXTRA CHANCE 1208（真實）-> 認得出讀壞的「放莱」是放棄鈕",
+      bool(gb) and abs(gb["x"] - 0.685) < 0.01 and abs(gb["y"] - 0.641) < 0.01, gb)
+sc, a = act(xc, M(ROA, cleared=True))
+check("EXTRA CHANCE 1208（真實，疊連線中）-> 先等、不點", sc == "extra_chance" and a["kind"] == "wait" and "連線中" in a["why"], f"{sc} {a}")
+_m = M(ROA, cleared=True)
+_acts = [E.step("extra_chance", xc, _m) for _ in range(getattr(E, "EXTRA_WAIT_MAX", 0) + 1)]
+check("EXTRA CHANCE 1208（真實）一直連線中 -> 等到上限就停、全程不點",
+      _acts[-1]["kind"] == "stop" and not any(a["kind"] == "tap" for a in _acts), [a["kind"] for a in _acts])
+# 手動重建：拿掉「連線中」那一項（同一張真實畫面，模擬連線框消失後的下一張；按鈕位置不變）
+xc_ok = [i for i in xc if "連線中" not in i["text"]]
+sc, a = act(xc_ok, M(ROA, cleared=True))
+check("EXTRA CHANCE 1208（拿掉連線中，手動重建）-> 點右鈕「放棄」",
+      sc == "extra_chance" and near(a, 0.685, 0.641, 0.02) and "放棄" in a["why"], f"{sc} {a}")
+check("EXTRA CHANCE 1208 -> 絕不點左鈕「挑戰」", not_challenge(a) and (a["kind"] != "tap" or a["x"] > 0.55), a)
+# 先連線中、再出現按鈕：等完照樣點放棄（等的次數不算進點擊次數）
+_m = M(ROA, cleared=True)
+_a1, _a2 = E.step("extra_chance", xc, _m), E.step("extra_chance", xc_ok, _m)
+check("EXTRA CHANCE 1208 連線中 -> 連線框消失 -> 點放棄", _a1["kind"] == "wait" and near(_a2, 0.685, 0.641, 0.02), f"{_a1} {_a2}")
+# 按了還在：點 3 次後停
+_m = M(ROA, cleared=True)
+_acts = [E.step("extra_chance", xc_ok, _m) for _ in range(4)]
+check("EXTRA CHANCE 1208 點了放棄還在 -> 3 次後停",
+      [a["kind"] for a in _acts] == ["tap", "tap", "tap", "stop"] and all(not_challenge(a) for a in _acts), [a["kind"] for a in _acts])
+# 負面：右鈕整個沒讀到 -> 等到上限就停、不點
+_noright = [i for i in xc_ok if i["text"] != "放莱"]
+_m = M(ROA, cleared=True)
+_acts = [E.step("extra_chance", _noright, _m) for _ in range(getattr(E, "EXTRA_WAIT_MAX", 0) + 1)]
+check("EXTRA CHANCE 1208 右鈕沒讀到 -> 等到上限停、不點",
+      _acts[-1]["kind"] == "stop" and not any(a["kind"] == "tap" for a in _acts), [a["kind"] for a in _acts])
+# 負面：只剩「挑戰」、或「放X」在左半邊／和「挑戰」不同列、或「挑戰」沒讀到 -> 都不算放棄鈕
+_bad = {
+    "只有挑戰": _noright,
+    "放X 在左半邊": [i for i in _noright] + [dict(text="放莱", x=0.30, y=0.641)],
+    "放X 和挑戰不同列": [i for i in _noright] + [dict(text="放莱", x=0.685, y=0.70)],
+    "挑戰沒讀到": [i for i in xc_ok if i["text"] != "挑戰"],
+    "右鈕讀成三個字": [i for i in _noright] + [dict(text="放莱了", x=0.685, y=0.641)],
+    "右鈕讀成挑戰": [i for i in _noright] + [dict(text="挑戰", x=0.685, y=0.641)],
+}
+for _k, _it in _bad.items():
+    _b = getattr(E, "give_up_button", lambda _: "missing")(_it)
+    _a = E.step("extra_chance", _it, M(ROA, cleared=True))
+    check(f"EXTRA CHANCE 負面（{_k}）-> 不認成放棄、不點", _b is None and _a["kind"] != "tap", f"{_b} {_a}")
+# 「挑戰」在右、「放棄」在左（左右顛倒，沒看過的版面）-> 不點
+_swap = [dict(i, x=1 - i["x"]) if i["text"] in ("挑戰", "放莱") else i for i in xc_ok]
+_a = E.step("extra_chance", _swap, M(ROA, cleared=True))
+check("EXTRA CHANCE 左右顛倒 -> 不點", _a["kind"] != "tap", _a)
+# 前一張「超級稀有」動畫：不是 EXTRA CHANCE；有點的話不能落在「挑戰」上
+xa = json.load(open(os.path.join(XC, "01_super_rare_anim.json"), encoding="utf-8"))
+sc, a = act(xa, M(ROA, cleared=True, battled=True))
+check("超級稀有動畫（真實）-> 不是 extra_chance、不點挑戰", sc != "extra_chance" and not_challenge(a), f"{sc} {a}")
 
 # ---------- 整場串起來：play_stage + 假裝置（真實畫面依序播放） ----------
 class FakeDev:
