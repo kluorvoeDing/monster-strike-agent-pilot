@@ -122,10 +122,13 @@ for sid, trap in (("lib_dw", "傷害壁"), ("lib_mine", "地雷")):
           st.get("filter_traps") == [trap] and st.get("check_traps") is False and st.get("reward_any") is False
           and st.get("team") == "" and st.get("aim") == "smart" and st.get("source") == "library_sweep"
           and list(st.get("allow_traps") or []) == list(L.TRAP_NAMES) and L.validate(st) == "", st)
-check("書庫掃蕩只開放有位置設定的主手機、iPhone 7、iPhone 8（沿用 iPhone 7）", L.DEVICES == ("main16pm", "iphone7", "iphone8")
+check("書庫掃蕩開放有位置設定的主手機、iPhone 7、iPhone 8（沿用 iPhone 7）、iPad（2026-12-08）",
+      L.DEVICES == ("main16pm", "iphone7", "iphone8", "ipad")
       and __import__("web_console").LIB_DEVICES == L.DEVICES and all(PROFILES[d].get("library") for d in L.DEVICES))
-check("沒有書庫位置的裝置（iPad）-> 不操作", L.step("lib_list", fx("07_list_filtered"),
-      {"acc": {"target": TGT(), "rgb": None, "lib_layout": PROFILES["ipad"].get("library"), "dev": "ipad"}})["kind"] == "stop")
+check("iPad 書庫位置表 14 個鍵齊全、沒有換隊（team_swipe）", set(PROFILES["ipad"]["library"]) == set(L.LAYOUT_KEYS)
+      and "team_swipe" not in PROFILES["ipad"]["library"], sorted(PROFILES["ipad"]["library"]))
+check("沒有書庫位置表（lib_layout=None）的裝置 -> 照舊不操作", L.step("lib_list", fx("07_list_filtered"),
+      {"acc": {"target": TGT(), "rgb": None, "lib_layout": None, "dev": "ipad"}})["kind"] == "stop")
 
 # ---------- 正常流程（對照 fixtures/library/README.md 當時實際點的位置）----------
 sc, a = act("00_start", M())
@@ -392,7 +395,15 @@ m["acc"]["lib"] = {"traps": {"綠林的喧噪動勿": []}, "skipped": []}
 sc, a = act("32_banner", m)
 check("關卡名稱和記過的只差一個字 -> 當同一關，不重讀陷阱", m["cur"] == "綠林的喧噪動勿" and at(a, 0.35, 0.441), f"{m.get('cur')} {a}")
 sc, a = act("07_list_filtered", M("07_list_filtered", filter_done=True))
-check("伺服器擋沒有書庫位置的裝置（iPad）", __import__("web_console").battle_plan({"stage": "event:lib_sweep", "device": "ipad", "runs": 1})[0] is None)
+from unittest.mock import patch  # noqa: E402
+_W = __import__("web_console")
+with patch.object(_W, "farm_running", lambda: False), patch.object(_W, "event_running", lambda: False), \
+        patch.object(_W, "stage_ended", lambda *a, **k: False):       # 不受這台 Mac 正在跑的腳本影響
+    _wp = _W.battle_plan({"stage": "event:lib_sweep", "device": "ipad", "runs": 1})
+    check("伺服器接受 iPad 跑書庫（2026-12-08 量過位置）", _wp[0] is not None and _wp[0]["args"][:2] == ["--device", "ipad"], _wp)
+    _wp = _W.battle_plan({"stage": "event:lib_warp", "device": "ipad", "runs": 2})
+    check("伺服器：lib_warp 可以排給 iPad、不帶帳號", _wp[0] is not None and _wp[0]["args"] == ["--device", "ipad", "--plan", "lib_warp:2"], _wp)
+    check("伺服器照舊擋不認得的裝置", _W.battle_plan({"stage": "event:lib_sweep", "device": "pixel9", "runs": 1})[0] is None)
 
 # 只有 1 個陷阱的陷阱詳情（2026-11-29 21:50 主手機真實畫面，OK 在 y 0.67；原本沒認出來、誤判「都領完了」）
 m = M("50_legend_one_trap", filter_done=True, cur="欺瞞的閃光與老魔導師")
@@ -623,6 +634,268 @@ m["acc"]["lib"] = {"traps": {"您喜歡這樣的熱鬧嗎？": []}, "skipped": [
 it = [i for i in j7("16_banner") if i["text"].strip().upper() != "NEW"]
 a = L.step(L.classify(it), it, m)
 check("重打模式：打過的關名稱只差一個字 -> 不當成同一關（照樣點「極」）", at(a, 0.35, 0.496) and m["cur"] == "您喜歡這樣的熱鬧嗎？", str(a))
+
+# ---------- 紅線 2：iPad 體力不夠一律停（farm_event 對 iPad 強制 stamina_cans=False，不看 config.json）----------
+# 真實畫面：tools/fixtures/bond/ipad_stamina.vision.json（2026-11-05 iPad 體力回復視窗，截圖座標 → 套 iPad rect 換成遊戲座標）
+import farm_event as FE  # noqa: E402
+from bond_devices import GAME_RECTS  # noqa: E402
+_sx0, _sy0, _sx1, _sy1 = GAME_RECTS["ipad"]
+_st = [dict(i, x=(i["x"] - _sx0) / (_sx1 - _sx0), y=(i["y"] - _sy0) / (_sy1 - _sy0))
+       for i in json.load(open(os.path.join(HERE, "fixtures", "bond", "ipad_stamina.vision.json"), encoding="utf-8")) if _sx0 <= i["x"] <= _sx1]
+_dt = getattr(FE, "device_target", lambda name, t: t)       # 修之前 farm_event 沒有這一步：目標原封不動（stamina_cans 照 config）
+for _src, _scr, _tg in (("書庫", L, TGT(stamina_cans=True)), ("活動", E, dict(id="roa", name="活動", difficulty="究極", source="event",
+                                                                              list_kw=("x",), title_kw="x", stamina_cans=True))):
+    _sc = _scr.classify(_st)
+    _a = _scr.step(_sc, _st, {"acc": {"target": _dt("ipad", _tg), "dev": "ipad", "lib_layout": PROFILES["ipad"].get("library")}})
+    check(f"iPad {_src}體力不夠（config 體力罐開著）-> 停，不點體力罐", _sc == "stamina" and _a["kind"] == "stop" and "體力" in _a["why"], f"{_sc} {_a}")
+    _a = _scr.step(_sc, _st, {"acc": {"target": _dt("iphone8", dict(_tg)), "dev": "iphone8", "lib_layout": PROFILES["iphone8"]["library"]}})
+    check(f"iPhone 8 {_src}體力不夠（體力罐開著）-> 照舊點體力罐", _a["kind"] == "tap" and "體力罐" in _a["why"], f"{_sc} {_a}")
+check("device_target 只改 iPad、不改到傳進來的目標", _dt("main16pm", {"stamina_cans": True}) == {"stamina_cans": True}
+      and _dt("iphone7", {"stamina_cans": True}) == {"stamina_cans": True}
+      and (lambda t: _dt("ipad", t)["stamina_cans"] is False and t["stamina_cans"] is True)({"stamina_cans": True}))
+
+
+class _GuardDev:
+    def __init__(self, name):
+        self.name, self.guard_app = name, False
+
+
+_gd = {n: _GuardDev(n) for n in ("ipad", "main16pm", "iphone8", "iphone7")}
+for _d in _gd.values():
+    getattr(FE, "guard_device", lambda d: None)(_d)
+check("farm_event：只有 iPad 打開前景 App 檢查（guard_app），其他裝置不變",
+      {n: d.guard_app for n, d in _gd.items()} == {"ipad": True, "main16pm": False, "iphone8": False, "iphone7": False},
+      {n: d.guard_app for n, d in _gd.items()})
+
+# ---------- iPad（2026-12-08 真實畫面 tools/fixtures/library_ipad/：OCR 已是遊戲座標；取色走真的 Device.mean_rgb 套 iPad rect）----------
+from ms.core.devices import Device  # noqa: E402
+JP = os.path.join(HERE, "fixtures", "library_ipad")
+LYP = PROFILES["ipad"]["library"]
+
+
+def jp(n):
+    with open(os.path.join(JP, n + ".json"), encoding="utf-8") as f:
+        return json.load(f)
+
+
+def rgbp(n, fake=None):
+    """和實機同一段程式：farm_event 的 dev.mean_rgb(x, y, 0.006, 0.004)（截圖套 iPad rect）。
+    fake＝{按鈕名稱: 顏色}：手動重建沒錄到的按鈕狀態（只換那個按鈕的取色點，其他照真圖）。"""
+    d = Device.__new__(Device)
+    d.rect, d.last_png = PROFILES["ipad"]["rect"], os.path.join(JP, n + ".png")
+    pts = {k: (x - 0.07, y) for k, (x, y) in L.buttons(LYP).items()}
+
+    def f(x, y):
+        for k, c in (fake or {}).items():
+            if abs(x - pts[k][0]) < 1e-9 and abs(y - pts[k][1]) < 1e-9:
+                return c
+        return d.mean_rgb(x, y, 0.006, 0.004)
+    return f
+
+
+WARP = FE.device_target("ipad", E.load_stage("lib_warp") or {})
+ORANGE, BLUE = (214, 102, 3), (60, 96, 122)       # 05_notrap_on 無陷阱亮橘、04_filter 未選的真實取色
+
+
+def MP(n="", tgt=None, fake=None, **kw):
+    m = {"acc": {"target": dict(tgt or TGT()), "rgb": rgbp(n, fake) if n else None, "lib_layout": LYP, "dev": "ipad"}}
+    m.update(kw)
+    return m
+
+
+def actp(n, mem, items=None):
+    it = items if items is not None else jp(n)
+    sc = L.classify(it)
+    a = L.step(sc, it, mem)
+    for _ in range(8):
+        if a["kind"] != "wait":
+            break
+        a = L.step(sc, it, mem)
+    return sc, a
+
+
+check("lib_warp.json：只篩「傳送」、不讀陷阱、只打獎勵未領取、不換隊、smart、設定合格；iPad 不用體力罐",
+      WARP.get("filter_traps") == ["傳送"] and WARP.get("check_traps") is False and WARP.get("reward_any") is False
+      and WARP.get("team") == "" and WARP.get("aim") == "smart" and WARP.get("difficulty") == "極" and WARP.get("source") == "library_sweep"
+      and list(WARP.get("allow_traps") or []) == list(L.TRAP_NAMES) and WARP.get("stamina_cans") is False and L.validate(WARP) == "", WARP)
+for n, want in (("00_home", "home"), ("01_quest_grid", "quest_grid"), ("02_library", "lib_list"), ("04_filter", "lib_filter"),
+                ("05_notrap_on", "lib_filter"), ("06_diff_menu", "lib_filter"), ("07_diff_set", "lib_filter"),
+                ("08_reward_menu", "lib_filter"), ("09_reward_set", "lib_filter"), ("10_filtered", "lib_list"), ("11_banner", "lib_banner"),
+                ("12_detail", "lib_detail"), ("13_back_banner", "lib_banner"), ("15_back", "lib_banner"), ("16_after_back", "lib_banner")):
+    check(f"iPad 分類 {n} -> {want}", L.classify(jp(n)) == want, L.classify(jp(n)))
+# 位置表和真實畫面的字對得上（表上的值就是從這幾張量的）
+_t = {i["text"]: (i["x"], i["y"]) for i in jp("04_filter")}
+_full = [(i["x"], i["y"]) for i in jp("04_filter") if i["text"] == "全部"]
+check("iPad 位置表：無陷阱／決定／傳送 和 04_filter 的字心差 ≤0.005，稀有度／難度／獎勵／運MAX 四欄各有一個「全部」在 ≤0.005 內",
+      all(abs(_t[w][0] - LYP[k][0]) <= 0.005 and abs(_t[w][1] - LYP[k][1]) <= 0.005 for w, k in (("無陷阱", "no_trap"), ("決定", "decide")))
+      and abs(_t["傳送"][0] - LYP["traps"]["傳送"][0]) <= 0.005 and abs(_t["傳送"][1] - LYP["traps"]["傳送"][1]) <= 0.005
+      and all(sum(abs(x - LYP[k][0]) <= 0.005 and abs(y - LYP[k][1]) <= 0.005 for x, y in _full) == 1
+              for k in ("rarity", "diff_dd", "reward_dd", "luck")), (_t, _full))
+_c = {k: rgbp("04_filter")(x - 0.07, y) for k, (x, y) in L.buttons(LYP).items()}
+check("iPad 04_filter 全部未選：10 個按鈕取色都是藍灰（不是橘、看得準）",
+      all(L.is_orange(rgbp("04_filter"), x, y) is False and L.color_sure(_c[k]) for k, (x, y) in L.buttons(LYP).items()), _c)
+check("iPad 05_notrap_on：無陷阱取色是橘", L.is_orange(rgbp("05_notrap_on"), *LYP["no_trap"]) is True)
+
+# 正常流程（預設「無陷阱」，照 taps.log 當時實際點的位置）
+sc, a = actp("00_home", MP())
+check("iPad 主選單 -> 冒險", at(a, 0.502, 0.785), a)
+sc, a = actp("01_quest_grid", MP())
+check("iPad 冒險分類 -> 追憶書庫圖示（標籤 y − 0.036）", at(a, 0.376, 0.517), a)
+sc, a = actp("02_library", MP("02_library"))
+check("iPad 列表（330pt）還沒確認篩選 -> 打開篩選（「屬性」讀成「腦性」，點表上位置）", at(a, *LYP["filter_icon"]), a)
+sc, a = actp("04_filter", MP("04_filter"))
+check("iPad 篩選面板（全未選）-> 選「無陷阱」", at(a, *LYP["no_trap"]) and "選「無陷阱」" in a["why"], a)
+sc, a = actp("05_notrap_on", MP("05_notrap_on"))
+check("iPad 無陷阱亮橘（字讀成「無降阱」，位置對）-> 不再點它，打開難度選單", at(a, *LYP["diff_dd"]), a)
+sc, a = actp("06_diff_menu", MP("06_diff_menu"))
+check("iPad 難度選單（面板變暗、「決定」讀成「決足」）-> 點「極」", at(a, 0.468, 0.556) and "難度選「極」" in a["why"], a)
+sc, a = actp("07_diff_set", MP("07_diff_set"))
+check("iPad 難度是極 -> 打開獎勵選單", at(a, *LYP["reward_dd"]), a)
+sc, a = actp("08_reward_menu", MP("08_reward_menu"))
+check("iPad 獎勵選單（「奖勵末領取」、無陷阱讀成「無海阱」）-> 點獎勵未領取", sc == "lib_filter" and at(a, 0.783, 0.606), f"{sc} {a}")
+m = MP("09_reward_set")
+sc, a = actp("09_reward_set", m)
+check("iPad 四項都對（無陷阱橘、難度極、獎勵「獎勵末領取」、稀有度／運MAX 全部）-> 決定", at(a, 0.743, 0.816) and m.get("filter_done"), a)
+m = MP(filter_done=True)
+sc, a = actp("10_filtered", m)
+check("iPad 篩選後列表（極 35 關）-> 點第 1 個圖示", at(a, 0.131, 0.563) and m["acc"]["lib"]["left"] == 35, a)
+m = MP(filter_done=True)
+m["acc"]["lib"] = {"traps": {}, "skipped": ["a", "b", "c", "d", "e", "f"]}
+sc, a = actp("10_filtered", m)
+check("iPad 已跳過 6 關 -> 第 2 列第 2 個", at(a, LYP["grid_x"][1], 0.478 + LYP["first_dy"] + LYP["row_dy"]), a)
+m = MP(filter_done=True)
+sc, a = actp("11_banner", m)
+check("iPad 橫幅（「未領取獎動」、還沒讀陷阱）-> 點極的詳情", at(a, 0.841, 0.494) and m["cur"] == "您喜歡遠樣的熱鬧嗎？" and not m.get("lib_ok"), a)
+sc, a = actp("12_detail", m)
+check("iPad 詳情「無關卡情報」-> 記成沒有陷阱、按 OK", at(a, 0.502, 0.863) and m["acc"]["lib"]["traps"].get(m["cur"]) == [], a)
+sc, a = actp("13_back_banner", m)
+check("iPad 回到橫幅 -> 點「極」那一列，才允許出擊", at(a, 0.35, 0.478) and m.get("lib_ok") and m.get("stage") == m["cur"], a)
+for n in ("14_play_type", "14b_play_type"):
+    it = jp(n)
+    check(f"iPad {n}：標題讀成「邋擇遊玩類型」-> 分類是 menu_other（共用分類不放寬）", L.classify(it) == "menu_other", L.classify(it))
+    m = MP(filter_done=True, lib_ok=True)
+    a = L.step(L.classify(it), it, m)
+    check(f"iPad {n}：剛在橫幅點了極 -> 當成選擇遊玩類型，點「單人」", at(a, 0.272, 0.572) and a["why"] == "選擇遊玩類型：單人", a)
+    T.note_forward(a["why"], m)
+    check(f"iPad {n}：點單人有記前進時間（過場先等）", "fwd_t" in m, m)
+    check(f"iPad {n} 之後的暗掉過場（iPhone 7 真實畫面 25）-> 只等", L.step("menu_other", j7("25_loading_menu_other"), m)["kind"] == "wait")
+    a = L.step("menu_other", it, MP(filter_done=True))
+    check(f"iPad {n}：這一場沒在橫幅點過極 -> 不點單人", not (a["kind"] == "tap" and "單人" in a["why"]), a)
+    m = MP(filter_done=True, lib_ok=True)
+    m["acc"]["dev"] = "iphone8"
+    a = L.step("menu_other", it, m)
+    check(f"iPad {n} 的字給 iPhone 8（不放寬）-> 不點單人", not (a["kind"] == "tap" and "單人" in a["why"]), a)
+m = MP()
+sc, a = actp("15_back", m)
+check("iPad 這一場還沒確認篩選的橫幅 -> 按 iPad 的返回箭頭關掉（15_back 實測有效的位置）", at(a, *LYP["back"]) and not m.get("lib_ok"), a)
+
+# lib_warp（實際載入的關卡檔 + iPad 不用體力罐）：篩選要選「傳送」、取消「無陷阱」
+sc, a = actp("04_filter", MP("04_filter", WARP))
+check("iPad lib_warp 全未選 -> 先選「傳送」", at(a, *LYP["traps"]["傳送"], tol=0.002) and "選「傳送」" in a["why"], a)
+m = MP("09_reward_set", WARP)
+sc, a = actp("09_reward_set", m)
+check("iPad lib_warp 遊戲記著上次的無陷阱（09 真圖）-> 先選「傳送」，不會直接按決定", at(a, *LYP["traps"]["傳送"], tol=0.002)
+      and not m.get("filter_done"), a)
+sc, a = actp("09_reward_set", MP("09_reward_set", WARP, fake={"傳送": ORANGE}))
+check("手動重建（09 真圖、傳送取色改成真實的橘色）：傳送和無陷阱都亮 -> 取消「無陷阱」", at(a, *LYP["no_trap"]) and "取消「無陷阱」" in a["why"], a)
+sc, a = actp("04_filter", MP("04_filter", WARP, fake={"傳送": ORANGE}))
+check("手動重建（04 真圖、只有傳送是橘）-> 打開難度選單", at(a, *LYP["diff_dd"]), a)
+sc, a = actp("06_diff_menu", MP("06_diff_menu", WARP))
+check("iPad lib_warp 難度選單 -> 點「極」", at(a, 0.468, 0.556), a)
+sc, a = actp("07_diff_set", MP("07_diff_set", WARP, fake={"傳送": ORANGE, "無陷阱": BLUE}))
+check("手動重建（07 真圖、傳送橘無陷阱未選）：難度極 -> 打開獎勵選單", at(a, *LYP["reward_dd"]), a)
+sc, a = actp("08_reward_menu", MP("08_reward_menu", WARP))
+check("iPad lib_warp 獎勵選單 -> 獎勵未領取", at(a, 0.783, 0.606), a)
+m = MP("09_reward_set", WARP, fake={"傳送": ORANGE, "無陷阱": BLUE})
+sc, a = actp("09_reward_set", m)
+check("手動重建（09 真圖、傳送橘無陷阱未選）：四項都對 -> 決定（陷阱 傳送、難度 極、獎勵未領取）",
+      at(a, 0.743, 0.816) and m.get("filter_done") and "陷阱 傳送、難度 極、獎勵獎勵未領取" in a["why"], a)
+m = MP(tgt=WARP, filter_done=True)
+sc, a = actp("11_banner", m)
+check("iPad lib_warp 橫幅（不讀陷阱）-> 直接點「極」那一列", at(a, 0.35, 0.478) and m.get("lib_ok") and m.get("stage"), a)
+m = MP(tgt=WARP, filter_done=True, cur="您喜歡遠樣的熱鬧嗎？")
+sc, a = actp("12_detail", m)
+check("iPad lib_warp 詳情頁 -> 只按 OK（不點「?」）", at(a, 0.502, 0.863) and "OK" in a["why"], a)
+it = [i for i in jp("12_detail") if "無關卡情報" not in i["text"]]
+a = L.step(L.classify(it), it, MP(tgt=TGT(), filter_done=True, cur="某關"))
+check("iPad 要讀陷阱的詳情（拿掉「無關卡情報」，改過文字）-> 沒量過「?」，停", a["kind"] == "stop" and "?" in a["why"], a)
+
+# 安全：面板變暗、錨點／決定只在表上位置放寬、只限 iPad
+it = [i for i in jp("06_diff_menu") if L.norm(i["text"]) not in ("超究極", "激究極")]
+m = MP("06_diff_menu", WARP)
+acts = [L.step(L.classify(it), it, m) for _ in range(7)]
+check("iPad 選單關閉中（06 真圖拿掉選項字，改過文字）：面板暗、無陷阱暗橘 -> 先等、等太久停，從頭到尾不點",
+      [x["kind"] for x in acts] == ["wait"] * 5 + ["stop"] * 2 and "暗" in acts[0]["why"] and "暗" in acts[5]["why"],
+      [(x["kind"], x["why"]) for x in acts])
+it = [i for i in jp("08_reward_menu") if "領取" not in i["text"]]
+a = L.step(L.classify(it), it, MP("08_reward_menu", WARP))
+check("iPad 獎勵選單收起中（08 真圖拿掉選項字，改過文字）-> 面板暗，等、不點", a["kind"] == "wait" and "暗" in a["why"], a)
+m = MP("05_notrap_on")
+m["acc"]["dev"] = "iphone8"          # 同一張 iPad 面板，裝置不在 OCR_LOOSE
+sc, a = actp("05_notrap_on", m)
+check("不放寬的裝置：「無降阱」不算無陷阱 -> 停，不點", a["kind"] == "stop" and "無陷阱" in a["why"], a)
+it = [dict(i, x=i["x"] + 0.02) if L.norm(i["text"]) == "無降阱" else i for i in jp("05_notrap_on")]
+a = actp("05_notrap_on", MP("05_notrap_on"), it)[1]
+check("iPad「無降阱」不在表上位置（右移 0.02，改過文字）-> 停，不點", a["kind"] == "stop", a)
+it = [dict(i, text="無陷阱") if L.norm(i["text"]) == "無降阱" else i for i in jp("05_notrap_on")]
+it = [dict(i, x=i["x"] + 0.02) if L.norm(i["text"]) == "無陷阱" else i for i in it]
+a = actp("05_notrap_on", MP("05_notrap_on"), it)[1]
+check("iPad 精確的「無陷阱」但位置不對（改過文字）-> 版面不一樣，停", a["kind"] == "stop" and "版面" in a["why"], a)
+it = [dict(i, text="決足") if L.norm(i["text"]) == "決定" else i for i in jp("09_reward_set")]
+m = MP("09_reward_set")
+a = actp("09_reward_set", m, it)[1]
+check("iPad「決定」讀成「決足」（09 改過文字；06/08 真實讀法）-> 在表上位置照樣決定", at(a, 0.743, 0.816) and m.get("filter_done"), a)
+it2 = [dict(i, y=i["y"] - 0.05) if L.norm(i["text"]) == "決足" else i for i in it]
+a = actp("09_reward_set", MP("09_reward_set"), it2)[1]
+check("iPad「決足」不在表上位置（上移 0.05，改過文字）-> 不決定", not (a["kind"] == "tap" and "決定" in a["why"]), a)
+it = [i for i in jp("04_filter") if "陷阱" not in i["text"] or "關卡" in i["text"]]
+a = actp("04_filter", MP("04_filter"), it)[1]
+check("iPad 篩選面板讀不到無陷阱（拿掉字）-> 停（認不出版面不點）", a["kind"] == "stop", a)
+sc, a = actp("04_filter", MP(""))
+check("iPad 取不到顏色 -> 停", a["kind"] == "stop", a)
+it = [dict(i, text="★5") if abs(i["y"] - LYP["rarity"][1]) < 0.012 and abs(i["x"] - LYP["rarity"][0]) < 0.1 else i for i in jp("09_reward_set")]
+a = L.step(L.classify(it), it, MP("09_reward_set"))
+check("iPad 稀有度是「★5」（改過文字）-> 停", a["kind"] == "stop" and "稀有度" in a["why"], a)
+it = [i for i in jp("11_banner") if "未領取" not in i["text"]]
+a = actp("11_banner", MP(tgt=WARP, filter_done=True), it)[1]
+check("iPad 橫幅沒有「未領取獎勵」（拿掉字）-> 停，不出擊", a["kind"] == "stop", a)
+it = [i for i in jp("10_filtered") if not (L.norm(i["text"]) == "極" and i["x"] < 0.15)]
+a = actp("10_filtered", MP(tgt=WARP, filter_done=True), it)[1]
+check("iPad 篩選後沒有「極」標頭（拿掉字）-> 掃蕩結束不點", a["kind"] == "no_new", a)
+_tr = os.path.join(HERE, "fixtures", "training", "demo", "ipad")
+
+
+def _gp(path):
+    x0, y0, x1, y1 = PROFILES["ipad"]["rect"]
+    return [dict(i, x=(i["x"] - x0) / (x1 - x0), y=(i["y"] - y0) / (y1 - y0))
+            for i in json.load(open(path, encoding="utf-8")) if x0 <= i["x"] <= x1]
+
+
+for f, sc_want in (("121411", "helper"), ("121413", "helper"), ("121417", "team"), ("121653", "team")):
+    it = _gp(os.path.join(_tr, f + ".vision.json"))      # iPad 真實的幫手／隊伍頁（2026-11 訓練冒險，不是書庫的關卡）
+    sc = L.classify(it)
+    a = L.step(sc, it, MP(tgt=WARP))
+    check(f"iPad {sc_want} {f}：沒在橫幅確認過 -> 不選幫手、不出擊", sc == sc_want and a["kind"] == "stop", f"{sc} {a}")
+it = _gp(os.path.join(_tr, "121417.vision.json"))
+m = MP(tgt=WARP, lib_ok=True)
+acts = [L.step("team", it, m) for _ in range(2)]
+check("iPad 隊伍頁（lib_warp team 空白）-> 不滑隊伍、直接出擊", all(x["kind"] != "swipe" for x in acts) and acts[0]["kind"] == "tap"
+      and "出擊" in acts[0]["why"], acts)
+m = MP(tgt=dict(WARP, team="隊伍3"), lib_ok=True)
+acts = [L.step("team", it, m) for _ in range(3)]
+check("iPad 隊伍頁指定了隊伍、iPad 沒有 team_swipe -> 不滑、停", acts[-1]["kind"] == "stop" and all(x["kind"] not in ("swipe", "tap") for x in acts), acts)
+it = _gp(os.path.join(HERE, "fixtures", "bond", "20261104-224806", "ipad", "016.vision.json"))
+a = L.step(L.classify(it), it, MP(tgt=WARP, filter_done=True, lib_ok=True))
+check("iPad 危險畫面（禮物箱全部刪除，真實畫面）-> 停，不點", L.classify(it) == "danger" and a["kind"] == "stop", a)
+for n in sorted(f[:-5] for f in os.listdir(JP) if f.endswith(".json")):
+    for tg in (TGT(), WARP):
+        for kw in ({}, {"filter_done": True}, {"filter_done": True, "lib_ok": True}):
+            it = jp(n)
+            sc = L.classify(it)
+            a = L.step(sc, it, MP(n, tg, **kw))
+            if a["kind"] in ("shoot", "swipe") or (a["kind"] == "tap" and a["y"] > 0.88):
+                check(f"iPad {n} {tg['filter_traps']} {kw} 不該有這個動作", False, f"{sc} {a}")
+check("iPad 全部書庫畫面重播（無陷阱／lib_warp × 3 種狀態）：沒有出手、沒有滑、沒有點底部分頁", True)
 
 print("\nALL TESTS PASSED" if not fails else f"\n{fails} FAILED")
 sys.exit(1 if fails else 0)

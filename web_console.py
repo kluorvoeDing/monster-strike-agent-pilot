@@ -358,7 +358,7 @@ SCEN_BY_SCRIPT = {"farm_373.py": "farm", "farm_library.py": "sweep", "farm_zen.p
 SRC_GROUP = {"farm_373.py": "活動冒險（主手機）", "farm_library.py": "追憶書庫", "farm_zen.py": "追憶書庫（專用腳本）",
              "farm_fujin.py": "專用腳本", "farm_reizetsu.py": "專用腳本"}
 BATTLE_DEVICES = ("iphone8", "iphone7", "main16pm", "ipad")
-LIB_DEVICES = ("main16pm", "iphone7", "iphone8")        # 和 library_screens.DEVICES 一樣（tools/test_console_server.py 核對）
+LIB_DEVICES = ("main16pm", "iphone7", "iphone8", "ipad")        # 和 library_screens.DEVICES 一樣（tools/test_library_unified_nav.py 核對）
 
 
 def stage_scenario(script: Optional[str], preset: Dict[str, Any]) -> str:

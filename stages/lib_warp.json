@@ -1,0 +1,32 @@
+{
+  "id": "lib_warp",
+  "quest_name": "追憶書庫 傳送 · 極（素材收集）",
+  "engine": "unified",
+  "scenario": "sweep",
+  "difficulty": "極",
+  "nav": {
+    "source": "library_sweep",
+    "filter_traps": [
+      "傳送"
+    ],
+    "allow_traps": [
+      "重力護罩",
+      "傷害壁",
+      "傳送",
+      "地雷",
+      "板塊",
+      "魔法陣",
+      "風扇",
+      "減速壁",
+      "移轉壁"
+    ],
+    "check_traps": false
+  },
+  "aim": "smart",
+  "aim_slot": 3,
+  "lucifer_slots": [],
+  "shot_ms": 440,
+  "ss": false,
+  "team": "",
+  "notes": "2026-12-08 使用者要求：iPad 收 warp（傳送）與多場景真實截圖，1～2 場；沿用目前隊伍（不換隊）、只打獎勵未領取（不寫 nav.reward）；體力不夠即停，不用體力罐（iPad 紅線 2）。"
+}

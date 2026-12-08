@@ -1,0 +1,29 @@
+2026-12-08 11:10:33 [ipad] -> tap (0.089, 0.985) 商店頁：使用者同意點底部「主選單」分頁回首頁 -> -
+2026-12-08 11:11:09 準備點 (0.502, 0.785) screen (0.5008, 0.7924) tap-text「冒險」→「冒險」字心 [screen=home] -> 01_quest_grid
+2026-12-08 11:11:09 [ipad] -> tap (0.502, 0.785) tap-text「冒險」→「冒險」字心 -> 01_quest_grid
+2026-12-08 11:11:28 準備點 (0.376, 0.517) screen (0.4510, 0.5331) tap-xy 追憶書庫圖示（標籤 y-0.036，看圖確認在圖示上）（依據 01_quest_grid，看圖指定） [screen=quest_grid, 重疊 0.94] -> 02_library
+2026-12-08 11:11:28 [ipad] -> tap (0.376, 0.517) tap-xy 追憶書庫圖示（標籤 y-0.036，看圖確認在圖示上）（依據 01_quest_grid，看圖指定） -> 02_library
+2026-12-08 11:11:51 準備點 (0.734, 0.178) screen (0.5924, 0.2055) tap-xy 篩選鈕（OCR 讀成「腦性」的「屬性」字心）（依據 02_library，OCR 字心「腦性」） [screen=lib_list, 重疊 0.76] -> 04_filter
+2026-12-08 11:11:51 [ipad] -> tap (0.734, 0.178) tap-xy 篩選鈕（OCR 讀成「腦性」的「屬性」字心）（依據 02_library，OCR 字心「腦性」） -> 04_filter
+2026-12-08 11:12:34 準備點 (0.181, 0.572) screen (0.3740, 0.5863) tap-xy 無陷阱（OCR 字心）（依據 04_filter，OCR 字心「無陷阱」） [screen=lib_filter, 重疊 1.00] -> 05_notrap_on
+2026-12-08 11:12:34 [ipad] -> tap (0.181, 0.572) tap-xy 無陷阱（OCR 字心）（依據 04_filter，OCR 字心「無陷阱」） -> 05_notrap_on
+2026-12-08 11:12:50 準備點 (0.468, 0.654) screen (0.4874, 0.6656) tap-xy 難度下拉欄的值（OCR 字心）（依據 05_notrap_on，OCR 字心「全部」） [screen=lib_filter, 重疊 1.00] -> 06_diff_menu
+2026-12-08 11:12:50 [ipad] -> tap (0.468, 0.654) tap-xy 難度下拉欄的值（OCR 字心）（依據 05_notrap_on，OCR 字心「全部」） -> 06_diff_menu
+2026-12-08 11:13:11 準備點 (0.468, 0.556) screen (0.4874, 0.5708) tap-xy 難度選單的「極」選項（OCR 字心）（依據 06_diff_menu，OCR 字心「極」） [screen=lib_filter, 重疊 0.88] -> 07_diff_set
+2026-12-08 11:13:11 [ipad] -> tap (0.468, 0.556) tap-xy 難度選單的「極」選項（OCR 字心）（依據 06_diff_menu，OCR 字心「極」） -> 07_diff_set
+2026-12-08 11:13:26 準備點 (0.781, 0.654) screen (0.6110, 0.6656) tap-xy 初次過關獎勵下拉欄的值（OCR 字心）（依據 07_diff_set，OCR 字心「全部」） [screen=lib_filter, 重疊 1.00] -> 08_reward_menu
+2026-12-08 11:13:26 [ipad] -> tap (0.781, 0.654) tap-xy 初次過關獎勵下拉欄的值（OCR 字心）（依據 07_diff_set，OCR 字心「全部」） -> 08_reward_menu
+2026-12-08 11:13:46 準備點 (0.783, 0.606) screen (0.6118, 0.6192) tap-xy 獎勵選單的「獎勵未領取」選項（OCR 字心，讀成「奖勵末領取」）（依據 08_reward_menu，OCR 字心「奖勵末領取」） [screen=lib_list, 重疊 0.74] -> 09_reward_set
+2026-12-08 11:13:46 [ipad] -> tap (0.783, 0.606) tap-xy 獎勵選單的「獎勵未領取」選項（OCR 字心，讀成「奖勵末領取」）（依據 08_reward_menu，OCR 字心「奖勵末領取」） -> 09_reward_set
+2026-12-08 11:14:02 準備點 (0.741, 0.817) screen (0.5952, 0.8231) tap-xy 決定（OCR 字心）（依據 09_reward_set，OCR 字心「決定」） [screen=lib_filter, 重疊 0.79] -> 10_filtered
+2026-12-08 11:14:02 [ipad] -> tap (0.741, 0.817) tap-xy 決定（OCR 字心）（依據 09_reward_set，OCR 字心「決定」） -> 10_filtered
+2026-12-08 11:14:20 準備點 (0.131, 0.563) screen (0.3542, 0.5776) tap-xy 列表第 1 個關卡圖示（極標頭下 0.085，看 02_library 圖量的格位）（依據 10_filtered，看圖指定） [screen=lib_list, 重疊 0.65] -> 11_banner
+2026-12-08 11:14:20 [ipad] -> tap (0.131, 0.563) tap-xy 列表第 1 個關卡圖示（極標頭下 0.085，看 02_library 圖量的格位）（依據 10_filtered，看圖指定） -> 11_banner
+2026-12-08 11:14:44 準備點 (0.842, 0.494) screen (0.6351, 0.5109) tap-xy 極那列的「詳情」（OCR 字心）（依據 11_banner，OCR 字心「詳情」） [screen=lib_banner, 重疊 0.84] -> 12_detail
+2026-12-08 11:14:44 [ipad] -> tap (0.842, 0.494) tap-xy 極那列的「詳情」（OCR 字心）（依據 11_banner，OCR 字心「詳情」） -> 12_detail
+2026-12-08 11:15:02 準備點 (0.502, 0.863) screen (0.5008, 0.8675) tap-text「OK」→「OK」字心 [screen=lib_detail] -> 13_back_banner
+2026-12-08 11:15:02 [ipad] -> tap (0.502, 0.863) tap-text「OK」→「OK」字心 -> 13_back_banner
+2026-12-08 11:15:18 準備點 (0.350, 0.478) screen (0.4407, 0.4954) tap-xy 橫幅「極」那列（程式固定點 x=0.35、極的 y；看 11_banner 圖確認在該列上）（依據 13_back_banner，看圖指定） [screen=lib_banner, 重疊 0.91] -> 14_play_type
+2026-12-08 11:15:18 [ipad] -> tap (0.350, 0.478) tap-xy 橫幅「極」那列（程式固定點 x=0.35、極的 y；看 11_banner 圖確認在該列上）（依據 13_back_banner，看圖指定） -> 14_play_type
+2026-12-08 11:15:50 準備點 (0.084, 0.156) screen (0.3357, 0.1842) tap-xy 左上返回箭頭（看 02_library／11_banner 圖量的位置，沒有 OCR 字）（依據 14b_play_type，看圖指定） [screen=menu_other, 重疊 0.90] -> 15_back
+2026-12-08 11:15:50 [ipad] -> tap (0.084, 0.156) tap-xy 左上返回箭頭（看 02_library／11_banner 圖量的位置，沒有 OCR 字）（依據 14b_play_type，看圖指定） -> 15_back

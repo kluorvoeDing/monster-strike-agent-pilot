@@ -5,7 +5,8 @@
 （farm_event 放進 mem["acc"]["lib_layout"]；沒有就停）：主手機沿用 farm_library.py 量過的值，iPhone 7 是 2026-12-02 A28 錄的。
 篩選面板先核對「無陷阱」這個字的位置和表上一樣，才相信表上的按鈕位置（版面不一樣就停，不會取錯顏色、點錯按鈕）。
 陷阱詳情的「?」只在主手機量過（DETAIL_HELP）；其他台遇到有陷阱的關卡就停（篩「無陷阱」時詳情都是「無關卡情報」）。
-真實畫面：tools/fixtures/library/*.vision.json（舊主手機截圖用 Mac Vision 重新辨識）、tools/fixtures/library_jb7/（iPhone 7）。
+真實畫面：tools/fixtures/library/*.vision.json（舊主手機截圖用 Mac Vision 重新辨識）、tools/fixtures/library_jb7/（iPhone 7）、
+tools/fixtures/library_ipad/（iPad，2026-12-08）。iPad 的 OCR 常讀錯字（OCR_LOOSE）：只在固定畫面、固定位置放寬，其他裝置照舊精確比對。
 
 一場的流程：主選單 →「冒險」→ 冒險分類「追憶書庫」→ 書庫列表 → 打開篩選（每一場都重新確認，遊戲不一定記得）
      → 陷阱／難度「極」／初次過關獎勵「獎勵未領取」都對了才按「決定」→ 點列表上第一個沒被跳過的關卡
@@ -27,7 +28,10 @@ from ms.screens import event as E
 from ms.screens import training as T
 from ms.screens.common import Item, Action, find, has, norm, stop, tap, wait
 
-DEVICES = ("main16pm", "iphone7", "iphone8")   # 量過位置的裝置；iPhone 8 和 iPhone 7 同尺寸，2026-12-02 先沿用 iPhone 7 的位置（「無陷阱」位置對不上就停）
+DEVICES = ("main16pm", "iphone7", "iphone8", "ipad")   # 量過位置的裝置；iPhone 8 和 iPhone 7 同尺寸，2026-12-02 先沿用 iPhone 7 的位置（「無陷阱」位置對不上就停）；iPad 2026-12-08
+# iPad 截圖縮得小，OCR 常讀錯字（tools/fixtures/library_ipad）：亮橘的「無陷阱」讀成「無降阱」、選單開著讀成「無海阱」，
+# 「決定」讀成「決足」，「選擇遊玩類型」讀成「邋擇遊玩類型」。這些裝置只在該畫面、該位置放寬比對，並多一道「面板變暗就不點」
+OCR_LOOSE = ("ipad",)
 POINTS_PER_RUN = 10
 DIFFICULTIES = ("極",)                    # 只有「極」有真實畫面
 TRAP_NAMES = ("重力護罩", "傷害壁", "傳送", "地雷", "板塊", "魔法陣", "風扇", "減速壁", "移轉壁")
@@ -86,7 +90,8 @@ def classify(items: List[Item]) -> str:
         return "lib_info"
     if not any(norm(i["text"]) == "追憶書庫" and 0.15 <= i["y"] <= 0.22 and i["x"] < 0.5 for i in items):
         return base
-    if "關卡陷阱" in txt and ("初次過關獎勵" in txt or has(items, "決定")):
+    # 稀有度＋運MAX 是篩選面板的欄名：iPad 獎勵選單開著時「初次過關獎勵」被蓋住、「決定」讀成「決足」（library_ipad/08_reward_menu）
+    if "關卡陷阱" in txt and ("初次過關獎勵" in txt or has(items, "決定") or ("稀有度" in txt and "運MAX" in txt)):
         return "lib_filter"
     if len(_details(items)) >= 2 and "消耗" in txt:
         return "lib_banner"
@@ -96,6 +101,29 @@ def classify(items: List[Item]) -> str:
 # ---------- 小工具 ----------
 def field_word(i: Item) -> str:
     return re.sub(r"[^\w]", "", norm(i["text"]))
+
+
+def loose(mem: Dict[str, Any]) -> bool:
+    """這台的 OCR 要不要在固定位置放寬比對（OCR_LOOSE）。"""
+    return (mem.get("acc") or {}).get("dev") in OCR_LOOSE
+
+
+def _near(i: Item, xy: Tuple[float, float], dx: float, dy: float) -> bool:
+    return abs(i["x"] - xy[0]) <= dx and abs(i["y"] - xy[1]) <= dy
+
+
+def color_sure(c: Any) -> bool:
+    """篩選按鈕的顏色看得準嗎：亮橘（已選）或正常的藍灰（未選，約 (60,95,122)）。選單開著時整面變暗
+    （未選 (29,46,60)、已選 (106,50,2)，library_ipad/06、08），暗橘會被 is_orange 判成未選、點了反而取消，所以要先等。"""
+    if not c:
+        return False
+    return (c[0] > 170 and c[2] < 80) or (c[2] > 100 and c[2] > c[0])
+
+
+def play_type_title(items: List[Item]) -> bool:
+    """「選擇遊玩類型」標題（iPad 讀成「邋擇遊玩類型」，library_ipad/14_play_type）＋下面有「單人」。"""
+    return any("遊玩類型" in norm(i["text"]) and 0.10 <= i["y"] <= 0.28 and i["x"] < 0.5 for i in items) \
+        and find(items, "單人", y0=0.35) is not None
 
 
 def field_text(items: List[Item], x: float, y: float, dx: float = 0.10, dy: float = 0.012) -> str:
@@ -167,6 +195,9 @@ def filter_step(items: List[Item], mem: Dict[str, Any], tgt: Dict[str, Any], lay
     if _count(mem, "filter_n") > 40:
         return stop("篩選面板：操作了 40 步還沒設定好")
     nt = next((i for i in items if norm(i["text"]) == NO_TRAP), None)
+    if not nt and loose(mem):
+        # 只在表上的位置（±NO_TRAP_TOL）接受「無＋一個字＋阱」（iPad 亮橘時讀成「無降阱」、選單開著讀成「無海阱」）
+        nt = next((i for i in items if re.fullmatch(r"無\w阱", field_word(i)) and _near(i, lay["no_trap"], NO_TRAP_TOL, NO_TRAP_TOL)), None)
     if not nt:
         return wait("篩選面板：等「無陷阱」的字（用來核對版面）") if _count(mem, "nt_miss") < 4 else stop("篩選面板讀不到「無陷阱」，無法核對這台的版面")
     if abs(nt["x"] - lay["no_trap"][0]) > NO_TRAP_TOL or abs(nt["y"] - lay["no_trap"][1]) > NO_TRAP_TOL:
@@ -198,6 +229,14 @@ def filter_step(items: List[Item], mem: Dict[str, Any], tgt: Dict[str, Any], lay
     state = {n: is_orange(rgb, x, y) for n, (x, y) in btn.items()}
     if any(v is None for v in state.values()):
         return stop("篩選面板：讀不到按鈕顏色，無法確認哪些已選")
+    if loose(mem):
+        unsure = [n for n, (x, y) in btn.items() if not color_sure(rgb(x - 0.07, y))]
+        if unsure:
+            # 選單打開／關閉的動畫中面板是暗的：暗橘會被當成未選（點了變成取消），先等
+            if _count(mem, "dim_n") < 6:
+                return wait(f"篩選面板變暗（選單開著？）：{'、'.join(unsure)} 的顏色看不準，等")
+            return stop(f"篩選面板一直是暗的：{'、'.join(unsure)} 的顏色看不準，不點")
+        mem.pop("dim_n", None)
     for n, on in state.items():
         if on != (n in want):
             return tap(btn[n], f"篩選：{'選' if n in want else '取消'}「{n}」")
@@ -206,8 +245,8 @@ def filter_step(items: List[Item], mem: Dict[str, Any], tgt: Dict[str, Any], lay
     rw_now = field_text(items, *lay["reward_dd"])
     if (rw_now != "全部") if any_r else ("領取" not in rw_now):
         return tap(lay["reward_dd"], "篩選：打開初次過關獎勵選單")
-    dec = next((i for i in items if norm(i["text"]) == "決定" and abs(i["x"] - lay["decide"][0]) <= 0.05
-                and abs(i["y"] - lay["decide"][1]) <= 0.02), None)
+    dec = next((i for i in items if (norm(i["text"]) == "決定" or (loose(mem) and re.fullmatch(r"決\w", field_word(i))))
+                and abs(i["x"] - lay["decide"][0]) <= 0.05 and abs(i["y"] - lay["decide"][1]) <= 0.02), None)
     if not dec:
         return wait("篩選面板：等「決定」") if _count(mem, "decide_miss") < 4 else stop("篩選面板：表上的位置讀不到「決定」，不點")
     mem["filter_done"] = True
@@ -420,6 +459,8 @@ def step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Action:
         if screen == "lib_filter":
             return filter_step(items, mem, tgt, lay)
         return banner_step(items, mem, tgt, lay)
+    if screen == "menu_other" and loose(mem) and mem.get("lib_ok") and not mem.get("cleared") and play_type_title(items):
+        screen = "play_type"     # 剛在橫幅點了「極」：iPad 把「選擇遊玩類型」讀錯，照遊玩類型畫面處理（點「單人」）
     if screen == "lib_no_points":
         return {"kind": "no_new", "why": "書庫點數不足（點數用完了）：掃蕩結束，什麼都不點"}
     if screen == "lib_info":

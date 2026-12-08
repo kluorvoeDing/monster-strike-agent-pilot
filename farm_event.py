@@ -12,7 +12,8 @@
   主手機、iPad 只打目前登入的帳號，遊戲要先開著。
 - 隊伍用遊戲裡「上次使用的隊伍」（請先在遊戲裡換好對應陷阱能力的角色），不點道具。例外：書庫在 iPhone 7／8、關卡檔寫了 team 時，
   隊伍頁會橫向滑到指定的「隊伍N」（2026-12-05，event_screens.team_check + PROFILES[...]["library"]["team_swipe"]）；其他情況腳本不換隊伍。
-- 打輸（出現接關）：不點，關遊戲，停止。體力不夠只用體力罐（每場最多 3 罐），沒有就停。
+- 打輸（出現接關）：不點，關遊戲，停止。體力不夠只用體力罐（每場最多 3 罐），沒有就停；iPad 體力不夠一律停（device_target）。
+- iPad 點擊前先查前景 App（guard_device）：不是怪物彈珠就不送。
 - 規則：AGENTS.md（不花寶珠、不點獎勵關卡、每次點擊寫日誌、認不出就停）。
 """
 import datetime
@@ -101,6 +102,23 @@ def last_risky(key: str) -> bool:
     return jload(LEDGER, {}).get(key, {}).get("_last", {}).get("status") in ("lost", "failed", "fatal")
 
 
+NO_CAN_DEVICES = ("ipad",)      # AGENTS 紅線 2：任何角色的 iPad 體力不夠一律停（不管指揮艙「體力罐」開關）
+GUARD_DEVICES = ("ipad",)       # 點擊、拉弓前先查前景 App 是不是怪物彈珠（iPad 是日常用機）
+
+
+def device_target(dev_name: str, tgt: Dict[str, Any]) -> Dict[str, Any]:
+    """這台裝置實際用的關卡設定：iPad 一律不用體力罐（回傳新的 dict，不改傳進來的）。"""
+    if dev_name in NO_CAN_DEVICES:
+        return dict(tgt, stamina_cans=False)
+    return tgt
+
+
+def guard_device(dev) -> None:
+    """iPad 打開前景 App 檢查（devices.IphoneUseDevice._can_send：前景不是怪物彈珠就不送點擊）；其他裝置不動。"""
+    if dev.name in GUARD_DEVICES:
+        dev.guard_app = True
+
+
 def parse_plan(args: List[str]) -> List[Tuple[str, int]]:
     """--plan roa:2,maou:1，或 --stage roa --count 2（--stage 可用逗號列多關，每關各 --count 場）。"""
     if "--plan" in args:
@@ -149,6 +167,7 @@ def play_plan(dev, plan: List[Tuple[str, int]], key: str, my_name: str) -> Tuple
                 raise RoundFailed("已停止")
             log(f"[{dev.name}] ---- {tgt['name']} 第 {k + 1}/{n} 場 ----")
             tgt = E.load_stage(sid) or tgt   # 每一場重讀關卡檔：指揮艙改了瞄準方式，下一場就生效（檔案讀不到就用上一場的）
+            tgt = device_target(dev.name, tgt)   # 重讀後才套：iPad 體力不夠一律停（紅線 2）
             if tgt.get("aim_note"):
                 log(f"[{dev.name}] {tgt['name']}：{tgt['aim_note']}")
             mem_acc: Dict[str, Any] = {"target": tgt, "key": key, "resume_risk": risky, "aim": tgt["aim"], "aim_slot": tgt["aim_slot"],
@@ -303,6 +322,7 @@ def main() -> None:
         log("===== 活動冒險結束（裝置被佔用或連不上） =====")
         return
     dev = got[0]
+    guard_device(dev)
     if account and not dev.can_switch:
         log(f"[{dev_name}] 這台不能換帳號，--account 不適用")
         dev.close()
