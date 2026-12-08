@@ -932,6 +932,186 @@ for _t in ("cnew", "C NEW", "CNEW."):         # 大小寫、空白、標點：fi
 it = [i for i in jp("10_filtered") if not (L.norm(i["text"]) == "極" and i["x"] < 0.15)]
 a = actp("10_filtered", MP(tgt=WARP, filter_done=True), it)[1]
 check("iPad 篩選後沒有「極」標頭（拿掉字）-> 掃蕩結束不點", a["kind"] == "no_new", a)
+
+# ---------- 2026-12-08 16:36 iPad lib_warp：初次過關獎勵下拉「開→選→開→選」交替 6 輪（tools/fixtures/live_1208_r2 第 1 案）----------
+# 開著＝真實畫面 ipad_filter_reward_loop_1637（png＋同一張 png 的 Vision OCR，已換成遊戲座標）：面板變暗、選項「奖助末領取」已是橘色選中。
+# 關著：那一場沒存到關著的畫面（只存了最後一張 now.png＝開著）。改用 09_reward_set 真圖（關著、欄位橘色「獎勵未領取」），
+# 傳送／無陷阱取色照 lib_warp 換成真實的橘／藍（手動重建），欄位的字改掉（改過文字）模擬「關著時讀不到領取」。
+R2 = os.path.join(HERE, "fixtures", "live_1208_r2")
+with open(os.path.join(R2, "ipad_filter_reward_loop_1637.json"), encoding="utf-8") as _f:
+    OPEN1637 = json.load(_f)
+_RW_PT = (LYP["reward_dd"][0] - getattr(L, "FIELD_DX", 0.09), LYP["reward_dd"][1])     # 欄位取色點（欄位左邊留白）
+
+
+def rgb_file(path, fake=None):
+    """任一張 iPad 截圖照實機取色；fake＝{按鈕名稱或 "獎勵欄": 顏色}（手動重建）。"""
+    d = Device.__new__(Device)
+    d.rect, d.last_png = PROFILES["ipad"]["rect"], path
+    pts = dict({k: (x - 0.07, y) for k, (x, y) in L.buttons(LYP).items()}, **{"獎勵欄": _RW_PT})
+
+    def f(x, y):
+        for k, c in (fake or {}).items():
+            if abs(x - pts[k][0]) < 1e-9 and abs(y - pts[k][1]) < 1e-9:
+                return c
+        return d.mean_rgb(x, y, 0.006, 0.004)
+    return f
+
+
+_P1637 = os.path.join(R2, "ipad_filter_reward_loop_1637.png")
+_W_FAKE = {"傳送": ORANGE, "無陷阱": BLUE}
+check("1637 真圖：分類是篩選面板、選項讀成「奖助末領取」、欄位讀成「獎勵末領取」",
+      L.classify(OPEN1637) == "lib_filter" and any(i["text"] == "奖助末領取" for i in OPEN1637)
+      and L.field_text(OPEN1637, *LYP["reward_dd"]) == "獎勵末領取", L.field_text(OPEN1637, *LYP["reward_dd"]))
+_c = rgb_file(_P1637)(*_RW_PT), rgbp("09_reward_set")(*_RW_PT), rgbp("07_diff_set")(*_RW_PT), rgbp("08_reward_menu")(*_RW_PT)
+check("獎勵欄取色：1637（開著）／09 是亮橘，07／08（全部）是藍灰；選單開著時欄位本身不會變暗",
+      L.is_orange(lambda x, y: _c[0], 0.07, 0) and L.is_orange(lambda x, y: _c[1], 0.07, 0)
+      and not L.is_orange(lambda x, y: _c[2], 0.07, 0) and not L.is_orange(lambda x, y: _c[3], 0.07, 0), _c)
+
+
+def closed09(field=None, base="09_reward_set"):
+    """關著的面板（真圖 base），獎勵欄的字換成 field（None＝照真圖、""＝拿掉那一格）。"""
+    out = []
+    for i in jp(base):
+        if abs(i["x"] - LYP["reward_dd"][0]) <= 0.1 and abs(i["y"] - LYP["reward_dd"][1]) <= 0.012 and field is not None:
+            if field:
+                out.append(dict(i, text=field))
+            continue
+        out.append(i)
+    return out
+
+
+def replay_reward(closed, tgt=WARP, dev="ipad", fake=None, base="09_reward_set", steps=8, stale=0):
+    """模擬遊戲：一開始關著；點「打開獎勵選單」-> 下一張是 1637 開著；點選項 -> 下一張又是關著（同一張）。回 (動作清單, mem)。
+    stale＝每次點完先再看幾張「點之前的舊畫面」（防重點擋下、點擊沒送出；這些張的動作不算進清單）。"""
+    m = MP(tgt=tgt)
+    m["acc"]["dev"] = dev
+    rgb_closed, rgb_open = rgb_file(os.path.join(JP, base + ".png"), dict(_W_FAKE, **(fake or {}))), rgb_file(_P1637)
+    acts, frame = [], "closed"
+    for _ in range(steps):
+        it = closed if frame == "closed" else OPEN1637
+        m["acc"]["rgb"] = rgb_closed if frame == "closed" else rgb_open
+        a = L.step(L.classify(it), it, m)
+        acts.append((frame, a))
+        if a["kind"] != "tap" or "決定" in a["why"]:
+            break
+        for _ in range(stale):
+            b = L.step(L.classify(it), it, m)
+            if b["kind"] != "tap" or b["why"] != a["why"]:
+                acts.append((frame + "_舊", b))
+                return acts, m
+        if "打開初次過關獎勵選單" in a["why"]:
+            frame = "open"
+        elif "初次過關獎勵選" in a["why"]:
+            frame = "closed"
+        else:
+            break
+    return acts, m
+
+
+def _whys(acts):
+    return [(f, a["kind"], a["why"]) for f, a in acts]
+
+
+def _decided_closed(acts):
+    """最後是在「關著」的畫面按決定，而且開著的畫面從來沒按過決定。"""
+    return acts[-1][0] == "closed" and acts[-1][1]["kind"] == "tap" and "決定" in acts[-1][1]["why"] \
+        and at(acts[-1][1], *LYP["decide"], tol=0.01) and not any(f == "open" and a["kind"] == "tap" and "決定" in a["why"] for f, a in acts)
+
+
+m = MP(tgt=WARP)
+m["acc"]["rgb"] = rgb_file(_P1637)
+a = L.step("lib_filter", OPEN1637, m)
+check("1637 真圖（下拉開著、已選中）-> 點「獎勵未領取」把選單關掉，不按決定", at(a, 0.783, 0.606) and "決定" not in a["why"], a)
+m = MP(tgt=WARP, rw_picked=True, rw_open_n=1)
+m["acc"]["rgb"] = rgb_file(_P1637)
+a = L.step("lib_filter", OPEN1637, m)
+check("1637 真圖、已經記過「選過獎勵」-> 照樣點選項關單（開著絕不按決定）", at(a, 0.783, 0.606), a)
+m = MP(tgt=WARP)
+m["acc"]["rgb"] = rgb_file(_P1637)
+acts = [L.step("lib_filter", OPEN1637, m) for _ in range(4)]
+check("1637 真圖連看 4 張同一張開著（點了選項後的舊畫面，防重點沒送出）-> 每張都是點選項、不誤停、不按決定（連點由引擎 tap_guard 擋）",
+      all(at(x, 0.783, 0.606) for x in acts) and m.get("rw_pick_n") == 1, [(x["kind"], x["why"]) for x in acts])
+# 點選項的上限：中間夾著別的點擊（這裡用拿掉「極」的 09 關著畫面 -> 打開難度選單，改過文字）才算新的一次，第 4 次停
+_no_ji = [i for i in closed09() if not (L.norm(i["text"]) == "極" and abs(i["y"] - LYP["diff_dd"][1]) <= 0.015)]
+m = MP(tgt=WARP)
+_rgb9 = rgb_file(os.path.join(JP, "09_reward_set.png"), _W_FAKE)
+acts = []
+for k in range(7):
+    m["acc"]["rgb"] = rgb_file(_P1637) if k % 2 == 0 else _rgb9
+    acts.append(L.step("lib_filter", OPEN1637 if k % 2 == 0 else _no_ji, m))
+    if acts[-1]["kind"] != "tap":
+        break
+check("點選項上限（1637 開著與 09 拿掉「極」交替，改過文字）：選項點 3 次後第 4 次停，從不按決定",
+      [x["kind"] for x in acts] == ["tap"] * 6 + ["stop"] and "3 次" in acts[-1]["why"]
+      and not any(x["kind"] == "tap" and "決定" in x["why"] for x in acts), [(x["kind"], x["why"]) for x in acts])
+it = [i for i in OPEN1637 if "領取" not in i["text"] or i["y"] > 0.63]
+m = MP(tgt=WARP)
+m["acc"]["rgb"] = rgb_file(_P1637)
+acts = [L.step("lib_filter", it, m) for _ in range(7)]
+check("1637 真圖拿掉選項字（改過文字）：面板暗 -> 只等、等太久停，從不按決定也不開下拉",
+      all(x["kind"] in ("wait", "stop") for x in acts) and acts[-1]["kind"] == "stop", [(x["kind"], x["why"]) for x in acts])
+
+acts, m = replay_reward(closed09(""))
+check("回歸（1637 開＋09 關著讀不到欄位字，手動重建＋改過文字）：開一次 -> 選「獎勵未領取」關單 -> 欄位橘色＋選過 -> 決定，不再開",
+      [a["why"] for _, a in acts].count("篩選：打開初次過關獎勵選單") == 1 and _decided_closed(acts) and m.get("filter_done"), _whys(acts))
+check("按了決定 -> 這一次篩選的「選過獎勵」標記、開單／點選項次數都清掉", not {"rw_picked", "rw_open_n", "rw_pick_n", "rw_last"} & set(m), m)
+acts, m = replay_reward(closed09("獎勵末領"))
+check("回歸（09 關著欄位讀成「獎勵末領」沒有「取」，改過文字）：開一次、選、決定",
+      [a["why"] for _, a in acts].count("篩選：打開初次過關獎勵選單") == 1 and _decided_closed(acts), _whys(acts))
+acts, m = replay_reward(closed09("獎勵赤類取"))
+check("09 關著欄位讀成「獎勵赤類取」（改過文字；同一欄位像素在重建圖上 Vision 真的這樣讀）：欄位橘色 -> 直接決定，不開下拉",
+      len(acts) == 1 and _decided_closed(acts), _whys(acts))
+acts, m = replay_reward(closed09("全部"))
+_w = _whys(acts)
+check("上限（09 關著欄位讀成「全部」＝和目標相反，改過文字）：開 2 次都沒選上 -> 第 3 次要開時停，從不按決定",
+      [a["why"] for _, a in acts].count("篩選：打開初次過關獎勵選單") == 2 and acts[-1][1]["kind"] == "stop"
+      and "2 次" in acts[-1][1]["why"] and not any(a["kind"] == "tap" and "決定" in a["why"] for _, a in acts), _w)
+acts, m = replay_reward(closed09("全部"), stale=2)
+check("上限＋舊畫面（每次點完再看 2 張舊畫面，改過文字）：舊畫面不加次數，照樣在第 3 次開時停、從不按決定",
+      [a["why"] for _, a in acts].count("篩選：打開初次過關獎勵選單") == 2 and acts[-1][1]["kind"] == "stop" and acts[-1][0] == "closed"
+      and "2 次" in acts[-1][1]["why"] and not any(a["kind"] == "tap" and "決定" in a["why"] for _, a in acts), _whys(acts))
+acts, m = replay_reward(closed09(""), stale=2)
+check("回歸＋舊畫面（09 關著讀不到欄位字，每次點完再看 2 張舊畫面）：開一次、選、決定，不誤停",
+      [a["why"] for _, a in acts].count("篩選：打開初次過關獎勵選單") == 1 and _decided_closed(acts), _whys(acts))
+acts, m = replay_reward(closed09(""), fake={"獎勵欄": BLUE})
+check("上限（09 讀不到欄位字、欄位取色改成藍灰，手動重建）：選過也不算數 -> 開 2 次後停", acts[-1][1]["kind"] == "stop"
+      and not any(a["kind"] == "tap" and "決定" in a["why"] for _, a in acts), _whys(acts))
+# reward_any（篩「全部」）：同樣不能無限開，也照樣能前進
+_ANY = dict(WARP, reward_any=True)
+acts, m = replay_reward(closed09(), tgt=_ANY)
+check("reward_any 上限（09 真圖欄位是「獎勵未領取」，選「全部」沒生效）-> 選的是「全部」（y≈0.554），開 2 次後停、不決定",
+      any(at(a, 0.785, 0.554) and "全部" in a["why"] for _, a in acts) and acts[-1][1]["kind"] == "stop"
+      and [a["why"] for _, a in acts].count("篩選：打開初次過關獎勵選單") == 2 and not any(a["kind"] == "tap" and "決定" in a["why"] for _, a in acts), _whys(acts))
+acts, m = replay_reward(closed09("", base="07_diff_set"), tgt=_ANY, base="07_diff_set")
+check("reward_any（07 真圖欄位藍灰「全部」、拿掉欄位字，改過文字）：開一次選「全部」-> 欄位藍灰＋選過 -> 決定",
+      [a["why"] for _, a in acts].count("篩選：打開初次過關獎勵選單") == 1 and _decided_closed(acts), _whys(acts))
+acts, m = replay_reward(closed09(base="07_diff_set"), tgt=_ANY, base="07_diff_set")
+check("reward_any（07 真圖欄位就是「全部」）-> 直接決定（行為不變）", len(acts) == 1 and _decided_closed(acts), _whys(acts))
+# 其他裝置不放寬：同一張 iPad 面板給 iPhone 8（無降阱改回無陷阱才進得到獎勵欄），欄位讀不到字 -> 開下拉，2 次後停，不靠顏色放行
+_c9 = [dict(i, text="無陷阱") if L.norm(i["text"]) == "無降阱" else i for i in closed09("")]
+acts, m = replay_reward(_c9, dev="iphone8")
+check("不放寬的裝置（iPad 面板給 iPhone 8，改過文字）：讀不到欄位字 -> 不靠顏色／標記放行，開 2 次後停",
+      acts[0][1]["why"] == "篩選：打開初次過關獎勵選單" and acts[-1][1]["kind"] == "stop" and not any(a["kind"] == "tap" and "決定" in a["why"] for _, a in acts), _whys(acts))
+_c9 = [dict(i, text="無陷阱") if L.norm(i["text"]) == "無降阱" else i for i in closed09("獎勵赤類取")]
+acts, m = replay_reward(_c9, dev="iphone8", steps=1)
+check("不放寬的裝置：「獎勵赤類取」不算獎勵未領取 -> 開下拉（不決定）", acts[0][1]["why"] == "篩選：打開初次過關獎勵選單", _whys(acts))
+# 標記的生命週期：退回主選單／冒險分類（重新進篩選）要清掉
+for _scr in ("home", "quest_grid"):
+    m = MP(tgt=WARP, filter_done=True, rw_picked=True, rw_open_n=2, rw_pick_n=2, rw_last="open")
+    L.step(_scr, jp("00_home" if _scr == "home" else "01_quest_grid"), m)
+    check(f"退回 {_scr} -> 「選過獎勵」標記和開單次數清掉（比照 filter_done）",
+          not {"rw_picked", "rw_open_n", "rw_pick_n", "rw_last"} & set(m) and "filter_done" not in m, m)
+# 防重點的舊畫面（2026-12-08 審查）：引擎的 2.5 秒防重點在 step 之後，同一張畫面會連續進 step，次數不能每次都加
+for _n, _k, _want in (("12_diff_set", 3, "篩選：打開初次過關獎勵選單"), ("13_reward_menu", 4, "篩選：初次過關獎勵選「獎勵未領取」")):
+    m = M7(_n)
+    acts = [L.step(L.classify(j7(_n)), j7(_n), m) for _ in range(_k)]
+    check(f"iPhone 7 {_n} 真圖連看 {_k} 張（舊畫面）-> 每張都是「{_want}」，不誤停", all(x["kind"] == "tap" and x["why"] == _want for x in acts),
+          [(x["kind"], x["why"]) for x in acts])
+m = MP("09_reward_set", WARP, fake=_W_FAKE)
+_c0 = closed09("")
+acts = [L.step("lib_filter", _c0, m) for _ in range(3)]
+check("iPad 09 關著讀不到欄位字（改過文字）連看 3 張（舊畫面）-> 每張都是打開獎勵選單，不誤停、開單只算 1 次",
+      all(x["why"] == "篩選：打開初次過關獎勵選單" for x in acts) and m.get("rw_open_n") == 1, [(x["kind"], x["why"]) for x in acts])
 _tr = os.path.join(HERE, "fixtures", "training", "demo", "ipad")
 
 

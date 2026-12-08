@@ -43,6 +43,8 @@ NO_TRAP_TOL = 0.008                       # 「無陷阱」字的位置和表上
 DETAIL_HELP = {"main16pm": (0.86, 0.292)}  # 關卡詳情「關卡情報」旁的「?」（只有主手機量過）
 # 橫幅開著時按左上返回箭頭只會關掉橫幅（位置在 PROFILES 的 back）
 LEGEND_FULL = 3                           # 陷阱詳情一頁約 3 個，滿了可能沒列完
+FIELD_DX = 0.09                           # 初次過關獎勵欄的取色點＝欄位中心左邊 0.09（欄位左邊留白；-0.07 會取到字，混成 (211,153,97)）
+REWARD_OPEN_MAX = 2                       # 同一次篩選最多打開獎勵下拉幾次（2026-12-08 16:36 iPad 開／選交替 6 輪）
 
 
 def validate(tgt: Dict[str, Any]) -> str:
@@ -132,6 +134,55 @@ def field_text(items: List[Item], x: float, y: float, dx: float = 0.10, dy: floa
     return re.sub(r"[^\w]", "", norm(min(near, key=lambda i: abs(i["x"] - x))["text"])) if near else ""
 
 
+def field_orange(rgb: Any, xy: Tuple[float, float]) -> Optional[bool]:
+    """下拉欄位是不是橘色（選了「全部」以外的值）。iPad 真圖量過（tools/fixtures/library_ipad、live_1208_r2）：
+    「獎勵未領取」亮橘約 (218,106,3)、「全部」藍灰約 (59,95,121)；選單開著時欄位本身不變暗。只有 iPad（OCR_LOOSE）用。"""
+    c = rgb(xy[0] - FIELD_DX, xy[1]) if rgb else None
+    if not c or not color_sure(c):
+        return None
+    return c[0] > 170 and c[2] < 80
+
+
+def _reward_set(items: List[Item], mem: Dict[str, Any], lay: Dict[str, Any], any_r: bool) -> bool:
+    """初次過關獎勵欄已經是目標值了嗎（選單關著時）。
+    精確比對：欄位讀到「全部」（重打模式）／含「領取」。
+    iPad（OCR_LOOSE）放寬，只看表上的欄位位置：2026-12-08 16:36 關著的欄位字讀不出「領取」（那張沒存到；同樣的欄位像素
+    Vision 讀過「獎勵末領取」「奖勵末領取」「獎勵赤類取」），開／選交替 6 輪。改用欄位顏色當主要依據（下拉只有「全部」「獎勵未領取」兩個值，
+    橘色＝獎勵未領取、藍灰＝全部），再加上「這一次篩選親手在開著的下拉點過目標選項」（rw_picked）或字形像（3～5 字＋「取」）。
+    讀到的字是相反的值（目標未領取卻讀到「全部」）一律不算。"""
+    w = field_text(items, *lay["reward_dd"])
+    if (w == "全部") if any_r else ("領取" in w):
+        return True
+    if not loose(mem):
+        return False
+    orange = field_orange(mem["acc"].get("rgb"), lay["reward_dd"])
+    if orange is None:
+        return False
+    if any_r:
+        return orange is False and bool(mem.get("rw_picked")) and "取" not in w
+    return orange is True and w != "全部" and (bool(mem.get("rw_picked")) or re.fullmatch(r"\w{3,5}取", w) is not None)
+
+
+def _reset_filter_marks(mem: Dict[str, Any]) -> None:
+    """這一次篩選的獎勵下拉紀錄（和 filter_done 同壽命：按了決定、退回主選單／冒險分類就清掉）。"""
+    mem.pop("rw_picked", None)
+    mem.pop("rw_open_n", None)
+    mem.pop("rw_pick_n", None)
+    mem.pop("rw_last", None)
+
+
+def _rw_count(mem: Dict[str, Any], kind: str) -> int:
+    """獎勵下拉「打開」（open）／「點選項」（pick）的次數：只在狀態轉換時 +1（上一個下拉動作不是同一種才算）。
+    引擎的 2.5 秒防重點在 step 之後：點完「打開」後下一張可能還是關著的舊畫面，step 照樣被呼叫、點擊卻沒送出；
+    每次呼叫都 +1 會把正常掃蕩誤停（2026-12-08 審查：iPhone 7 12_diff_set 連 3 張就停）。同一動作連續重複由引擎 tap_guard 擋。
+    其他點擊（陷阱、難度）會清掉 rw_last；等待不清。不用時間，測試可重現。"""
+    key = "rw_open_n" if kind == "open" else "rw_pick_n"
+    if mem.get("rw_last") != kind:
+        mem[key] = mem.get(key, 0) + 1
+        mem["rw_last"] = kind
+    return mem.get(key, 0)
+
+
 def is_orange(rgb: Any, x: float, y: float) -> Optional[bool]:
     """篩選按鈕是不是已選（橘色）。取色點在按鈕中心左邊 0.07；rgb 是 mem["acc"]["rgb"]（看最後一張截圖）。"""
     c = rgb(x - 0.07, y) if rgb else None
@@ -206,15 +257,25 @@ def filter_step(items: List[Item], mem: Dict[str, Any], tgt: Dict[str, Any], lay
     # 難度選單開著（選項 超究極…極…其他）：用完整的字挑，下面欄位本身也會顯示目前的值，所以只看欄位上方
     if any(norm(i["text"]) in ("超究極", "激究極") for i in items):
         opt = next((i for i in items if norm(i["text"]) == diff and 0.40 <= i["x"] <= 0.56 and 0.20 <= i["y"] <= dd_y - 0.03), None)
+        mem.pop("rw_last", None)
         return tap(opt, f"篩選：難度選「{diff}」") if opt else stop(f"篩選：難度選單打開了但找不到「{diff}」")
     any_r = bool(tgt.get("reward_any"))
     reward_word = "全部" if any_r else "獎勵未領取"
     # 獎勵選單開著（欄位上方出現「獎勵未領取」，再上面是「全部」：iPhone 7 欄位 0.664、選項 0.616／0.569）
+    # 開著時一律點目標選項把選單關掉（已經是選中的也點：點了只會關單），絕不在開著時按「決定」。
+    # 記下「這一次篩選親手點過目標選項」（rw_picked），關上後 iPad 欄位字讀不準時配合欄位顏色放行（_reward_set）
     opt = next((i for i in items if "領取" in norm(i["text"]) and i["x"] > 0.6 and rw_y - 0.08 <= i["y"] <= rw_y - 0.03), None)
     if opt:
+        if _rw_count(mem, "pick") > REWARD_OPEN_MAX + 1:
+            # 不無限點選項（開單最多 2 次＋面板一打開就是開著的那 1 次）；同一張開著的畫面連續重複不加次數
+            return stop(f"篩選：初次過關獎勵選項已經點了 {REWARD_OPEN_MAX + 1} 次，還是沒設定好，不再點、不按決定")
         if any_r:
             allo = next((i for i in items if field_word(i) == "全部" and i["x"] > 0.6 and opt["y"] - 0.07 <= i["y"] <= opt["y"] - 0.025), None)
-            return tap(allo, "篩選：初次過關獎勵選「全部」（可重打已過關）") if allo else stop("篩選：獎勵選單打開了但找不到「全部」")
+            if not allo:
+                return stop("篩選：獎勵選單打開了但找不到「全部」")
+            mem["rw_picked"] = True
+            return tap(allo, "篩選：初次過關獎勵選「全部」（可重打已過關）")
+        mem["rw_picked"] = True
         return tap(opt, "篩選：初次過關獎勵選「獎勵未領取」")
     fields = [("稀有度", field_text(items, *lay["rarity"])), ("運MAX", field_text(items, *lay["luck"]))]
     wrong = next(((n, g) for n, g in fields if g and g != "全部"), None)
@@ -239,17 +300,23 @@ def filter_step(items: List[Item], mem: Dict[str, Any], tgt: Dict[str, Any], lay
         mem.pop("dim_n", None)
     for n, on in state.items():
         if on != (n in want):
+            mem.pop("rw_last", None)
             return tap(btn[n], f"篩選：{'選' if n in want else '取消'}「{n}」")
     if not any(norm(i["text"]) == diff and 0.40 <= i["x"] <= 0.56 and abs(i["y"] - dd_y) <= 0.015 for i in items):
+        mem.pop("rw_last", None)
         return tap(lay["diff_dd"], "篩選：打開難度選單")
-    rw_now = field_text(items, *lay["reward_dd"])
-    if (rw_now != "全部") if any_r else ("領取" not in rw_now):
+    if not _reward_set(items, mem, lay, any_r):
+        if _rw_count(mem, "open") > REWARD_OPEN_MAX:
+            rw_now = field_text(items, *lay["reward_dd"])
+            return stop(f"篩選：初次過關獎勵選單已經打開 {REWARD_OPEN_MAX} 次，關上後欄位還是確認不了「{reward_word}」"
+                        f"（讀到「{rw_now or '（沒有字）'}」），不再開、不按決定")
         return tap(lay["reward_dd"], "篩選：打開初次過關獎勵選單")
     dec = next((i for i in items if (norm(i["text"]) == "決定" or (loose(mem) and re.fullmatch(r"決\w", field_word(i))))
                 and abs(i["x"] - lay["decide"][0]) <= 0.05 and abs(i["y"] - lay["decide"][1]) <= 0.02), None)
     if not dec:
         return wait("篩選面板：等「決定」") if _count(mem, "decide_miss") < 4 else stop("篩選面板：表上的位置讀不到「決定」，不點")
     mem["filter_done"] = True
+    _reset_filter_marks(mem)
     return tap(dec, f"篩選確認（陷阱 {'、'.join(sorted(want)) or '不限'}、難度 {diff}、獎勵{reward_word}）：決定")
 
 
@@ -444,6 +511,7 @@ def step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Action:
     if screen in ("home", "quest_grid") and not mem.get("cleared") and not mem.get("defeated"):
         mem.pop("filter_done", None)       # 退回主選單／冒險分類再進書庫：遊戲不一定記得篩選，重新確認（2026-12-02 審查）
         mem.pop("lib_ok", None)
+        _reset_filter_marks(mem)
     if screen == "quest_grid" and not mem.get("cleared") and not mem.get("defeated"):
         lab = next((i for i in items if norm(i["text"]) == "追憶書庫" and 0.30 <= i["y"] <= 0.90), None)
         if not lab:

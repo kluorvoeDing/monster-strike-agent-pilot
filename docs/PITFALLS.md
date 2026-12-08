@@ -33,6 +33,7 @@
 - 換回合 2～3 秒認不出輪到誰是正常的（主帳一回合約 16 秒）→ 只等，不能用時間盲拉。
 - 主手機、iPad 腳本不會自己開遊戲 → 看到遊戲畫面前只等不點（`mem_acc["no_open_tap"]`）。
 - 結算途中被中斷 → 重開時導航要能把結算跑完（`run_settlement`）。
+- 統一引擎（`ms/battle/loop.py` 的 `play_stage`）連點保護 `ms/battle/tap_guard.TapGuard`：key＝(screen, x 取 2 位, y 取 2 位)；同 key 連續第 5 次要點、或兩個 key A→B 交替第 5 輪（第 10 下）要點，且期間 screen 名稱沒變 → 送出前停（存圖 `tap_loop`、`RoundFailed`）；screen 名稱變了就重置。完全豁免 screen（各有自己的上限）：`conn_error`、`badge_full`、`rank_up`；`info_popup`、`popup`、`defeat` 放寬門檻 `RELAXED_LIMIT`＝12（同一點第 12 下、或交替第 12 輪＝第 24 下送出前停）；豁免 why 開頭「開場動畫」「結算」。
 
 ## 3. 書庫篩選與禁止再挑戰
 
@@ -53,6 +54,7 @@
 - 書庫換隊（iPhone 7／8 `team_swipe`）→ 在角色列橫向滑，兩邊三角形點了不會換隊；號碼沒變、越滑越遠或超過 6 次（`TEAM_SWITCH_MAX`）就停，換到後連續兩張都對才出擊。
 - iPad 書庫（2026-12-08 起）→ 已在書庫裝置白名單（`library.DEVICES`、`farm_event` 開頭檢查）；不在名單的裝置一律不跑。
 - iPad 的 OCR 讀錯字（「無降阱」「決足」「邋擇遊玩類型」）→ 只在固定畫面、固定位置放寬（`library.OCR_LOOSE`），篩選面板變暗（選單開著）顏色看不準先等、等太久停；其他裝置照舊精確比對。
+- iPad 初次過關獎勵下拉關上後欄位 OCR 常讀錯（「獎勵末領取」「獎勵赤類取」）→ iPad（`library.OCR_LOOSE`）以欄位顏色為主：欄位中心左 0.09（`FIELD_DX`）取色亮橘，再加「這次篩選親手點過目標選項」（`rw_picked`）或字形像 `\w{3,5}取` 才算已選；下拉開著一律點目標選項關單、開著絕不按「決定」；開下拉最多 2 次（`REWARD_OPEN_MAX`）、點選項最多 3 次，超過就停；次數只在「動作切換」時計一次（`_rw_count`、`rw_last`，舊畫面重送不算），同一動作連續重複交給 tap_guard。其他裝置照舊精確比對。
 - iPad 帶 `--account` → 退出（`can_switch` 是 False，不換帳號）；書庫也沒有 `team_swipe`，不換隊。
 - 體力不夠（2026-12-08 起所有裝置含 iPad、連線房主與加入者一樣）→ 指揮艙「體力罐」關著就停（活動／書庫／連線，`event.step`）；開著只在讀到「體力罐持有數」≥1、按鈕是完整「體力罐」（在持有數那行下方、畫面中間）才點，每場最多點 3 次、點完 2.5 秒內不重點（`common.stamina_step`）。
 - iPad 開跑 → 前景不是怪物彈珠就不送點擊、不拉弓（`farm_event.GUARD_DEVICES`）。

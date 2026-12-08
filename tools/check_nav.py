@@ -93,7 +93,8 @@ TEST_TIMEOUT = 300   # test_battle_rules 約 170 秒（2026-12-05）
 # Phase 3B：實體檔已搬進 ms/，根目錄同名檔只剩別名 shim；舊檔名保留（保護範圍只增不減），實體檔一律列入。
 REDLINE = {"bond_devices.py", "account_runner.py", "bond_screens.py", "farm_373.py", "orb_ledger.py",
            "ms/core/safety.py", "ms/battle/loop.py", "ms/core/devices.py", "ms/core/runner.py", "ms/screens/common.py",
-           "ms/core/orbs.py", "ms/battle/collect.py", "ms/battle/friend_trial.py"}
+           "ms/core/orbs.py", "ms/battle/collect.py", "ms/battle/friend_trial.py",
+           "ms/battle/tap_guard.py"}
 
 # 戰鬥核心 = test_battle_rules.py 直接 import 的模組；--fast 沒改到這些就不跑 test_battle_rules。
 BATTLE_CORE = {"ball_tracker.py", "battle_eyes.py", "battle_review.py", "battle_view.py", "bond_devices.py",
@@ -149,7 +150,7 @@ TEST_MAP = {
     'library_screens.py': ['test_library_unified_nav.py'],
     'ms/battle/loop.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_bond_nav.py', 'test_coop_nav.py',
                           'test_event_nav.py', 'test_route.py', 'test_training_nav.py', 'test_trap_collect.py',
-                          'test_friend_trial.py'],
+                          'test_friend_trial.py', 'test_tap_guard.py'],
     'ms/core/safety.py': ['test_373_nav.py', 'test_battle_view.py', 'test_bond_nav.py', 'test_coop_nav.py',
                           'test_fujin_nav.py', 'test_ios_home_nav.py', 'test_library_nav.py', 'test_reizetsu_nav.py',
                           'test_rewards_nav.py', 'test_training_nav.py', 'test_zen_nav.py'],
@@ -197,6 +198,8 @@ TEST_MAP = {
     'ms/battle/collect.py': ['test_trap_collect.py', 'test_friend_trial.py'],
     # 2026-12-08 弱關 BOSS 友情試打（friend_trial.py，會決定拉弓方向、不放 SS；紅線檔）
     'ms/battle/friend_trial.py': ['test_friend_trial.py'],
+    # 2026-12-08 連點沒進展即停（tap_guard.py，loop 點擊前呼叫；AGENTS 紅線 5 SAME_TAP_LIMIT）
+    'ms/battle/tap_guard.py': ['test_tap_guard.py', 'test_event_nav.py', 'test_training_nav.py', 'test_battle_flow.py'],
     # 2026-12-08 血量／愛心判斷（hp.py）；Milestone 5
     'ms/battle/hp.py': ['test_board_v2.py', 'test_trap_collect.py'],
     # 2026-12-08 上方紫色大血條讀值（boss_hp.py；只讀圖）

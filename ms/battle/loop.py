@@ -28,6 +28,7 @@ from ms.screens import common as S
 from ms.battle import shot_log
 from ms.battle import tactics as TC
 from ms.battle import smart as SM
+from ms.battle import tap_guard as TG
 from ms.screens import training as T
 from ms.core.devices import DECK_STRIP_Y, GAME_RECTS, TEAM_SLOTS_X, Device
 
@@ -218,6 +219,7 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
     t0 = time.time()
     last_key, same, unknown = None, 0, 0
     last_tap, same_tap, last_tap_t = None, 0, 0.0
+    guard = TG.TapGuard()               # 連點沒進展即停：同一點第 5 次、兩點交替第 5 輪（screen 沒換）就停（ms/battle/tap_guard.py）
     fired_slot, fired_t = None, 0.0
     eyes = BE.Eyes(dev.name, GAME_RECTS[dev.name])
     eyes.solo = True
@@ -252,6 +254,7 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
         t_cap = time.time()
         items = dev.look()
         screen = screens.classify(items)
+        guard.observe(screen)              # screen 名稱換了＝有進展（含等待畫面）：連點歷史清空
         if screen != "battle":
             eyes.away()            # 位置和輪次重新看，不能沿用離開前的
             battle_prev = 0.0
@@ -333,6 +336,10 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
             if same_tap >= 5 and not act["why"].startswith(("開場動畫", "結算")):
                 dev.keep("same_tap")
                 raise RoundFailed(f"同一個位置點了 5 次畫面都沒變（{act['why']}）")
+            loop_why = guard.check(screen, act["x"], act["y"], act["why"])
+            if loop_why:
+                dev.keep("tap_loop")
+                raise RoundFailed(loop_why)
             dev.tap(act["x"], act["y"], act["why"])
             last_tap_t = time.time()
             T.note_forward(act["why"], mem, last_tap_t)
