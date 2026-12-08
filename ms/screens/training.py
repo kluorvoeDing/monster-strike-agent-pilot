@@ -8,6 +8,7 @@
      → 訓練冒險清單（有 NEW 的區域 → 展開 → 有 NEW 的子關卡，絕不點「獎勵關卡」）
      → 選擇遊玩類型「單人」→ 選擇幫手（大家的過關怪物第一位）→ 選擇隊伍「出擊」→ 戰鬥 → 結算 → 主選單。
 """
+import os
 import re
 import time
 from typing import Any, Dict, List, Optional
@@ -29,6 +30,15 @@ STABLE_LOOKS = 2       # 清單、冒險分類頁會播解鎖動畫：位置連�
 FORWARD_WORDS = ("選擇遊玩類型：單人", "選擇幫手：", "選擇隊伍：出擊")
 FORWARD_WAIT_S = 8.0
 MAX_SCROLL_UP = 3      # 看不到 NEW 時往上捲找幾次，才算這個帳號打完了
+
+
+# 放棄中斷的冒險（opt-in）：只有使用者單場授權、呼叫端設 MS_DECLINE_RESUME=1（值正好是 "1"）才啟用，
+# 預設一律接回（AGENTS 紅線 6）。每次呼叫重讀環境變數。真實畫面：live1108/iphone8_resume_quest（「否」0.684, 0.653）、
+# live1201/iphone8_resume_confirm（「重開」0.311, 0.627／「不重開」0.685, 0.627，疊著「連線中」）
+DECLINE_ENV = "MS_DECLINE_RESUME"
+DECLINE_WAIT_MAX = 6       # 讀不到按鈕、或點過之後同一層還在（過場）：最多再看這麼多張就停，絕不點第二下
+DECLINE_BUSY_WAIT_MAX = 15  # 點過之後同一層還在、而且疊著「連線中」：多等一些（iPhone 7 連線中約 15 秒不消失，見 event.EXTRA_BUSY_WAIT）
+DECLINE_WHY = "依使用者授權放棄中斷的冒險（MS_DECLINE_RESUME）"   # 寫進點擊日誌；不可含「重開中斷」（loop 用它認接回）
 
 
 def swipe(x1: float, y1: float, x2: float, y2: float, why: str, ms: int = 500) -> Action:
@@ -211,6 +221,59 @@ def note_forward(why: str, mem: Dict[str, Any], now: Optional[float] = None) -> 
         mem["fwd_t"] = time.time() if now is None else now
 
 
+def decline_resume_on() -> bool:
+    """MS_DECLINE_RESUME 正好是 "1" 才啟用（" 1"、"true"、"0"、空字串都算沒開）。每次呼叫重讀。"""
+    return os.environ.get(DECLINE_ENV) == "1"
+
+
+def _row_buttons(items: List[Item], word: str, right: bool) -> List[Item]:
+    """對話框按鈕列（y 0.55～0.75）上文字完整等於 word、在指定半邊的項目。"""
+    return [i for i in items if re.sub(r"[^\w]", "", norm(i["text"])) == word and 0.55 <= i["y"] <= 0.75
+            and (i["x"] > 0.5 if right else i["x"] < 0.5)]
+
+
+def _decline_wait(mem: Dict[str, Any], why: str, limit: int = DECLINE_WAIT_MAX) -> Action:
+    n = mem["decline_wait"] = mem.get("decline_wait", 0) + 1
+    if n > limit:
+        return stop(f"放棄中斷的冒險：{why}，等了 {limit} 張還是這樣，不點，停止")
+    return wait(f"放棄中斷的冒險：{why}，再看一張")
+
+
+def decline_resume_step(items: List[Item], mem: Dict[str, Any]) -> Action:
+    """MS_DECLINE_RESUME=1：「要重開中斷的冒險嗎」點「否」→「不重開並結束中斷的冒險？」點「不重開」，各最多 1 次。
+    按鈕只認 OCR 完整讀到的字（不用對稱推）；點過之後同一層還在只等不點，等太久就停。不設 battled，之後照一般導航。"""
+    txt = "".join(norm(i["text"]) for i in items)
+    after = DECLINE_BUSY_WAIT_MAX if "連線中" in txt else DECLINE_WAIT_MAX     # 只用在「已經點過、同一層還在」
+    ask = "要重開中斷的冒險" in txt
+    confirm = "不重開" in txt
+    if ask and confirm:
+        return stop("出擊中的冒險：兩層確認混在一起（或「否」讀成「不重開」），不點，停止")
+    if confirm:
+        if not ("不重開並結束" in txt or "確定要繼續" in txt):
+            return _decline_wait(mem, "有「不重開」但不是「不重開並結束中斷的冒險」確認框")
+        if not mem.get("decline_no_n"):
+            return stop("出擊中的冒險：還沒按過「否」就看到「不重開並結束」確認框，不點，請在遊戲裡決定")
+        if mem.get("decline_confirm_n"):
+            return _decline_wait(mem, "已按過一次「不重開」，確認框還在", after)
+        quit_, keep_ = _row_buttons(items, "不重開", True), _row_buttons(items, "重開", False)
+        if len(quit_) != 1 or len(keep_) != 1 or abs(quit_[0]["y"] - keep_[0]["y"]) > 0.03:
+            return _decline_wait(mem, "確認框沒有同時讀到左邊「重開」、右邊「不重開」兩顆鈕")
+        mem["decline_confirm_n"] = 1
+        mem["decline_wait"] = 0
+        mem["resume_declined"] = True
+        return tap(quit_[0], f"出擊中的冒險：{DECLINE_WHY}：不重開")
+    if ask:
+        if mem.get("decline_no_n"):
+            return _decline_wait(mem, "已按過一次「否」，「要重開中斷的冒險嗎」還在", after)
+        no = _row_buttons(items, "否", True)
+        if len(no) != 1:
+            return _decline_wait(mem, "讀不到右邊的「否」")
+        mem["decline_no_n"] = 1
+        mem["decline_wait"] = 0
+        return tap(no[0], f"出擊中的冒險：{DECLINE_WHY}：否")
+    return _decline_wait(mem, "「出擊中的冒險」視窗沒有看過的提問（可能是放棄後的通知）")
+
+
 def step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Action:
     """回傳下一個動作。kind：tap / swipe / wait / shoot / stop / done / lost / no_new。"""
     if screen == "danger":
@@ -322,6 +385,8 @@ def step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Action:
             return stop("遊戲一直顯示「程式發生錯誤」，重試 4 次都沒好")
         return tap(find(items, "重試"), f"程式發生錯誤：重試（第 {n} 次）")
     if screen == "resume_quest":
+        if decline_resume_on() and not (mem.get("sortie") or mem.get("battled")):
+            return decline_resume_step(items, mem)       # 這一場自己出擊過：那是這輪的戰鬥，照預設接回
         # 「出擊中的冒險：要重開中斷的冒險嗎？〔是〕〔否〕」（2026-11-08 iPhone 8：戰鬥中停腳本後重新登入）
         # 一律按「是」接著打，不管上次怎麼停的（使用者 2026-12-01：「遊戲被中斷你就接回啊」）。接回後如果是打輸畫面，
         # 照打輸的流程處理；出現寶珠接關就停，一下都不點。

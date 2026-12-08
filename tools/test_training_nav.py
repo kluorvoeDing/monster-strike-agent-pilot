@@ -7,6 +7,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+os.environ.pop("MS_DECLINE_RESUME", None)   # 預設（接回）的案例不受外層環境影響；opt-in 案例自己設
 import farm_training as F  # noqa: E402
 import training_screens as T  # noqa: E402
 from bond_devices import GAME_RECTS  # noqa: E402
@@ -189,6 +190,74 @@ both_ = it2 + [dict(i, text="要重開中斷的冒險嗎？") for i in it2[:1]] 
 check("兩層確認混在一起（切換中）-> 停，不點", all(T.step("resume_quest", both_, {"resume_risk": r})["kind"] == "stop" for r in (True, False)))
 misread = [dict(i, text="不重開") if i["text"] == "否" else i for i in it]
 check("第一層的「否」讀成「不重開」-> 停，不點", all(T.step("resume_quest", misread, {"resume_risk": r})["kind"] == "stop" for r in (True, False)))
+
+# ---------- MS_DECLINE_RESUME=1（使用者單場授權放棄中斷的冒險，opt-in）：否 → 不重開，各最多 1 次 ----------
+_old_dr = os.environ.pop("MS_DECLINE_RESUME", None)
+try:
+    a = T.step("resume_quest", it, {})
+    check("沒設 MS_DECLINE_RESUME -> 照舊點「是」接回", near(a, 0.31, 0.65, 0.06) and "（是）" in a["why"], str(a))
+    check("沒設 MS_DECLINE_RESUME -> 第二層確認照舊停", T.step("resume_quest", it2, {})["kind"] == "stop")
+    for v in ("0", "", " 1", "1 ", "true", "yes", "2"):
+        os.environ["MS_DECLINE_RESUME"] = v
+        m = {}
+        a = T.step("resume_quest", it, m)
+        check(f"MS_DECLINE_RESUME={v!r}（不是正好 \"1\"）-> 視為沒開：點「是」", near(a, 0.31, 0.65, 0.06) and "（是）" in a["why"] and m.get("battled"), str(a))
+        check(f"MS_DECLINE_RESUME={v!r} -> 第二層確認照舊停", T.step("resume_quest", it2, {})["kind"] == "stop")
+    os.environ["MS_DECLINE_RESUME"] = "1"
+    m = {"resume_risk": True}
+    a = T.step(T.classify(it), it, m)
+    check("MS_DECLINE_RESUME=1：要重開中斷的冒險嗎 -> 點 OCR 讀到的「否」(0.684, 0.653)",
+          a["kind"] == "tap" and abs(a["x"] - 0.684) < 0.005 and abs(a["y"] - 0.653) < 0.005
+          and "MS_DECLINE_RESUME" in a["why"] and "重開中斷" not in a["why"] and not m.get("battled"), str(a))
+    acts = [T.step("resume_quest", it, m) for _ in range(T.DECLINE_WAIT_MAX + 1)]
+    check("MS_DECLINE_RESUME=1：按過「否」畫面還在 -> 只等不點第二下，等太久停",
+          all(x["kind"] == "wait" for x in acts[:-1]) and acts[-1]["kind"] == "stop", [x["kind"] for x in acts])
+    m = {"resume_risk": True}
+    a1 = T.step("resume_quest", it, m)
+    a2 = T.step(T.classify(it2), it2, m)
+    check("MS_DECLINE_RESUME=1：第二層確認 -> 點 OCR 讀到的「不重開」(0.685, 0.627)",
+          a1["kind"] == "tap" and a2["kind"] == "tap" and abs(a2["x"] - 0.685) < 0.005 and abs(a2["y"] - 0.627) < 0.005
+          and "不重開" in a2["why"] and "重開中斷" not in a2["why"] and m.get("resume_declined") and not m.get("battled"), str(a2))
+    acts = [T.step("resume_quest", it2, m) for _ in range(T.DECLINE_BUSY_WAIT_MAX + 1)]
+    check("MS_DECLINE_RESUME=1：第二次看到確認框（真實畫面疊著「連線中」）-> 不點第二下，多等一些後停",
+          all(x["kind"] == "wait" for x in acts[:-1]) and acts[-1]["kind"] == "stop", [x["kind"] for x in acts])
+    m2 = {"decline_no_n": 1}
+    it2_quiet = [i for i in it2 if i["text"] != "連線中"]
+    a = T.step("resume_quest", it2_quiet, m2)
+    acts = [T.step("resume_quest", it2_quiet, m2) for _ in range(T.DECLINE_WAIT_MAX + 1)]
+    check("手動改字：確認框沒有「連線中」-> 照樣點「不重開」；按過還在只等 DECLINE_WAIT_MAX 張就停",
+          a["kind"] == "tap" and all(x["kind"] == "wait" for x in acts[:-1]) and acts[-1]["kind"] == "stop", [x["kind"] for x in acts])
+    check("MS_DECLINE_RESUME=1：按過「不重開」又看到第一層 -> 不再點「否」",
+          all(T.step("resume_quest", it, m)["kind"] != "tap" for _ in range(3)))
+    check("MS_DECLINE_RESUME=1：放棄後回主選單 -> 照一般導航（不當成戰鬥後）",
+          T.step("home", [{"text": "冒險", "x": 0.5, "y": 0.80, "w": 0.1, "h": 0.03}], m)["kind"] == "tap")
+    check("MS_DECLINE_RESUME=1：沒按過「否」就看到第二層確認 -> 停，不點", T.step("resume_quest", it2, {})["kind"] == "stop")
+    check("MS_DECLINE_RESUME=1：兩層確認混在一起 -> 停，不點", all(T.step("resume_quest", both_, {"resume_risk": r, "decline_no_n": 1})["kind"] == "stop" for r in (True, False)))
+    check("MS_DECLINE_RESUME=1：第一層的「否」讀成「不重開」-> 停，不點", all(T.step("resume_quest", misread, {"resume_risk": r})["kind"] == "stop" for r in (True, False)))
+    no_no = [i for i in it if i["text"] != "否"]
+    mm = {}
+    acts = [T.step("resume_quest", no_no, mm) for _ in range(T.DECLINE_WAIT_MAX + 1)]
+    check("MS_DECLINE_RESUME=1：讀不到「否」-> 等，不用對稱推，等太久停",
+          all(x["kind"] == "wait" for x in acts[:-1]) and acts[-1]["kind"] == "stop", [x["kind"] for x in acts])
+    left_no = [dict(i, x=0.31) if i["text"] == "否" else i for i in it]
+    check("手動改字：「否」在左半邊 -> 不點", T.step("resume_quest", left_no, {})["kind"] == "wait")
+    low_no = [dict(i, y=0.80) if i["text"] == "否" else i for i in it]
+    check("手動改字：「否」不在按鈕列 y 0.55～0.75 -> 不點", T.step("resume_quest", low_no, {})["kind"] == "wait")
+    for nm, bad in (("少了左邊的「重開」", [i for i in it2 if i["text"] != "重開"]),
+                    ("「重開」和「不重開」不在同一列", [dict(i, y=0.70) if i["text"] == "重開" else i for i in it2]),
+                    ("「不重開」跑到左半邊", [dict(i, x=0.45) if i["text"] == "不重開" else i for i in it2])):
+        mm = {"decline_no_n": 1}
+        acts = [T.step("resume_quest", bad, mm) for _ in range(T.DECLINE_WAIT_MAX + 1)]
+        check(f"手動改字：確認框{nm} -> 不點，等太久停", all(x["kind"] == "wait" for x in acts[:-1]) and acts[-1]["kind"] == "stop", [x["kind"] for x in acts])
+    for flag in ("sortie", "battled"):
+        mm = {flag: True}
+        a = T.step("resume_quest", it, mm)
+        check(f"MS_DECLINE_RESUME=1 但這一場已經 {flag} -> 是這輪的戰鬥，照預設接回「是」", near(a, 0.31, 0.65, 0.06) and "（是）" in a["why"], str(a))
+finally:
+    if _old_dr is None:
+        os.environ.pop("MS_DECLINE_RESUME", None)
+    else:
+        os.environ["MS_DECLINE_RESUME"] = _old_dr
 
 it = json.load(open(os.path.join(LIVE, "iphone8_app_error.vision.json"), encoding="utf-8"))
 sc = T.classify(it)

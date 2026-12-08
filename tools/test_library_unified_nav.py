@@ -1147,5 +1147,37 @@ for n in sorted(f[:-5] for f in os.listdir(JP) if f.endswith(".json")):
                 check(f"iPad {n} {tg['filter_traps']} {kw} 不該有這個動作", False, f"{sc} {a}")
 check("iPad 全部書庫畫面重播（無陷阱／lib_warp × 3 種狀態）：沒有出手、沒有滑、沒有點底部分頁", True)
 
+# ---------- 書庫／活動流程遇到「出擊中的冒險」：走同一段 training resume_quest（MS_DECLINE_RESUME opt-in） ----------
+_TR = os.path.join(HERE, "fixtures", "training")
+_rq = json.load(open(os.path.join(_TR, "live1108", "iphone8_resume_quest.vision.json"), encoding="utf-8"))
+_rc = json.load(open(os.path.join(_TR, "live1201", "iphone8_resume_confirm.vision.json"), encoding="utf-8"))
+_old_dr = os.environ.pop("MS_DECLINE_RESUME", None)
+try:
+    for _src, _scr, _mk in (("書庫", L, lambda: M()), ("活動", E, lambda: {"acc": {"target": dict(_ev), "dev": "iphone8"}})):
+        os.environ.pop("MS_DECLINE_RESUME", None)
+        _m = _mk()
+        _a = _scr.step(_scr.classify(_rq), _rq, _m)
+        check(f"{_src}：沒設 MS_DECLINE_RESUME -> 照舊點「是」接回", _scr.classify(_rq) == "resume_quest" and _a["kind"] == "tap"
+              and "（是）" in _a["why"] and _m.get("battled"), str(_a))
+        check(f"{_src}：沒設 MS_DECLINE_RESUME -> 第二層確認停", _scr.step(_scr.classify(_rc), _rc, _mk())["kind"] == "stop")
+        os.environ["MS_DECLINE_RESUME"] = "true"
+        check(f"{_src}：MS_DECLINE_RESUME='true' -> 視為沒開，點「是」", "（是）" in _scr.step("resume_quest", _rq, _mk()).get("why", ""))
+        os.environ["MS_DECLINE_RESUME"] = "1"
+        _m = _mk()
+        _a1 = _scr.step(_scr.classify(_rq), _rq, _m)
+        _a2 = _scr.step(_scr.classify(_rc), _rc, _m)
+        _a3 = [_scr.step("resume_quest", _rc, _m) for _ in range(L.T.DECLINE_BUSY_WAIT_MAX + 1)]
+        check(f"{_src}：MS_DECLINE_RESUME=1 -> 點「否」(0.684, 0.653) 再點「不重開」(0.685, 0.627)，不設 battled",
+              _a1["kind"] == "tap" and abs(_a1["x"] - 0.684) < 0.005 and abs(_a1["y"] - 0.653) < 0.005
+              and _a2["kind"] == "tap" and abs(_a2["x"] - 0.685) < 0.005 and abs(_a2["y"] - 0.627) < 0.005
+              and "MS_DECLINE_RESUME" in _a2["why"] and _m.get("resume_declined") and not _m.get("battled"), f"{_a1} {_a2}")
+        check(f"{_src}：MS_DECLINE_RESUME=1 第二次確認框 -> 不點第二下，最後停", all(x["kind"] != "tap" for x in _a3) and _a3[-1]["kind"] == "stop",
+              [x["kind"] for x in _a3])
+finally:
+    if _old_dr is None:
+        os.environ.pop("MS_DECLINE_RESUME", None)
+    else:
+        os.environ["MS_DECLINE_RESUME"] = _old_dr
+
 print("\nALL TESTS PASSED" if not fails else f"\n{fails} FAILED")
 sys.exit(1 if fails else 0)

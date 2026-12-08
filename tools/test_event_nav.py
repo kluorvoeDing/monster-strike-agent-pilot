@@ -11,6 +11,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+os.environ.pop("MS_DECLINE_RESUME", None)   # 預設（接回）的案例不受外層環境影響；opt-in 案例自己設
 import tempfile as _tf  # noqa: E402
 os.environ.setdefault("MS_SHOTS_DIR", _tf.mkdtemp(prefix="ms_shots_"))   # 不寫進真正的 shots.jsonl／runs.jsonl
 import event_screens as E  # noqa: E402
