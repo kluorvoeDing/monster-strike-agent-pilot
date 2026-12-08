@@ -210,10 +210,43 @@ check("EXTRA CHANCE 1208（真實）-> 認得出讀壞的「放莱」是放棄�
       bool(gb) and abs(gb["x"] - 0.685) < 0.01 and abs(gb["y"] - 0.641) < 0.01, gb)
 sc, a = act(xc, M(ROA, cleared=True))
 check("EXTRA CHANCE 1208（真實，疊連線中）-> 先等、不點", sc == "extra_chance" and a["kind"] == "wait" and "連線中" in a["why"], f"{sc} {a}")
+# 「連線中」持續不消失：2026-12-08 iPhone 7 同一關兩次實機（10:57、13:17）都疊著連線中約 15 秒（8 張）不消失，
+# 原本「連線中一律不點、等到上限就停」兩次都停在這裡。改成：先等 EXTRA_BUSY_WAIT 張，之後只要 give_up_button
+# 明確讀到右邊的「放棄」就照點（why 註明），點了還在沿用 EXTRA_TAP_MAX 後停；讀不到就維持等到上限停、不盲點。
 _m = M(ROA, cleared=True)
-_acts = [E.step("extra_chance", xc, _m) for _ in range(getattr(E, "EXTRA_WAIT_MAX", 0) + 1)]
-check("EXTRA CHANCE 1208（真實）一直連線中 -> 等到上限就停、全程不點",
-      _acts[-1]["kind"] == "stop" and not any(a["kind"] == "tap" for a in _acts), [a["kind"] for a in _acts])
+_bw, _tm = getattr(E, "EXTRA_BUSY_WAIT", 99), E.EXTRA_TAP_MAX
+_acts = [E.step("extra_chance", xc, _m) for _ in range(3 + _tm + 1)]
+_taps = [a for a in _acts if a["kind"] == "tap"]
+check("EXTRA CHANCE 1208（真實）一直連線中、讀得到放棄 -> 等 3 張後點放棄、點了還在 3 次後停",
+      [a["kind"] for a in _acts] == ["wait"] * 3 + ["tap"] * _tm + ["stop"] and _bw == 3
+      and all(near(a, 0.685, 0.641, 0.02) and a["x"] > 0.55 and not_challenge(a)
+              and "連線中持續，仍按放棄" in a["why"] for a in _taps),
+      [(a["kind"], a.get("x"), a["why"]) for a in _acts])
+# 13:17 第二次的真實停止畫面：右鈕被讀成「从葉」(0.687, 0.642)，左鈕「挑戰」(0.311, 0.642)。
+# 第二條規則：右邊同列 2 個字、第 2 字是棄／葉／莱、和「挑戰」左右對稱（0.311 + 0.687 ≈ 1）-> 認得出是放棄鈕
+xc3 = json.load(open(os.path.join(XC, "03_extra_chance_connecting_persist.json"), encoding="utf-8"))
+gb3 = E.give_up_button(xc3)
+check("EXTRA CHANCE 1317（真實）-> 判成 extra_chance、右鈕「从葉」認得出是放棄鈕（回傳 OCR 到的那一項）",
+      E.classify(xc3) == "extra_chance" and bool(gb3) and gb3["text"] == "从葉"
+      and abs(gb3["x"] - 0.687) < 0.01 and abs(gb3["y"] - 0.642) < 0.01, gb3)
+_m = M(ROA, cleared=True)
+_acts = [E.step("extra_chance", xc3, _m) for _ in range(3 + _tm + 1)]
+_taps = [a for a in _acts if a["kind"] == "tap"]
+check("EXTRA CHANCE 1317（真實，从葉）一直連線中 -> 等 3 張後點右鈕、點了還在 3 次後停",
+      [a["kind"] for a in _acts] == ["wait"] * 3 + ["tap"] * _tm + ["stop"]
+      and all(near(a, 0.687, 0.642, 0.01) and a["x"] > 0.55 and not_challenge(a)
+              and "連線中持續，仍按放棄" in a["why"] for a in _taps),
+      [(a["kind"], a.get("x"), a["why"]) for a in _acts])
+# 讀得到／讀不到交錯（同樣疊連線中）：任何一張點擊都只落在 OCR 到的右鈕，讀不到的那張絕不點
+# 手動重建：xc3 拿掉「从葉」（保留連線中）當讀不到的那張
+xc3_none = [i for i in xc3 if i["text"] != "从葉"]
+check("EXTRA CHANCE 1317 拿掉从葉（手動重建）-> 讀不到放棄", E.give_up_button(xc3_none) is None, E.give_up_button(xc3_none))
+_m = M(ROA, cleared=True)
+_acts = [E.step("extra_chance", f, _m) for f in [xc3_none, xc, xc3_none, xc, xc3_none, xc, xc3_none, xc, xc3_none, xc]]
+check("EXTRA CHANCE 連線中、放棄鈕時有時無 -> 只在讀到的那張點右鈕、最後停",
+      all(a["kind"] != "tap" for a in _acts[0::2])
+      and all(near(a, 0.685, 0.641, 0.02) and not_challenge(a) for a in _acts if a["kind"] == "tap")
+      and any(a["kind"] == "stop" for a in _acts), [a["kind"] for a in _acts])
 # 手動重建：拿掉「連線中」那一項（同一張真實畫面，模擬連線框消失後的下一張；按鈕位置不變）
 xc_ok = [i for i in xc if "連線中" not in i["text"]]
 sc, a = act(xc_ok, M(ROA, cleared=True))
@@ -252,10 +285,81 @@ for _k, _it in _bad.items():
 _swap = [dict(i, x=1 - i["x"]) if i["text"] in ("挑戰", "放莱") else i for i in xc_ok]
 _a = E.step("extra_chance", _swap, M(ROA, cleared=True))
 check("EXTRA CHANCE 左右顛倒 -> 不點", _a["kind"] != "tap", _a)
+# 負面（第二條「2 字＋第 2 字棄／葉／莱＋對稱」規則）：底圖用 xc3 拿掉「从葉」（手動重建，挑戰 (0.311, 0.642) 與連線中都還在），
+# 每項只加一個假的右鈕，所以失敗時看得出是哪一個條件沒擋住
+_R = dict(x=0.687, y=0.642)
+_bad2 = {
+    "右邊 3 個字": xc3_none + [dict(_R, text="从葉了")],
+    "2 字但第 2 字不在集合（从業）": xc3_none + [dict(_R, text="从業")],
+    "2 字但第 2 字不在集合（取消）": xc3_none + [dict(_R, text="取消")],
+    "位置不對稱（x 0.60）": xc3_none + [dict(_R, text="从葉", x=0.60)],
+    "从葉在左半邊": xc3_none + [dict(_R, text="从葉", x=0.30)],
+    "从葉和挑戰不同列": xc3_none + [dict(_R, text="从葉", y=0.70)],
+    "挑戰沒讀到": [i for i in xc3 if i["text"] != "挑戰"],
+    "挑戰出現在右邊": [i for i in xc3 if i["text"] != "挑戰"] + [dict(_R, text="挑戰", x=0.80)],
+    "左右顛倒（从葉在左、挑戰在右）": [dict(i, x=1 - i["x"]) if i["text"] in ("挑戰", "从葉") else i for i in xc3],
+    "右邊同列兩個候選": xc3 + [dict(_R, text="从莱", x=0.70)],
+}
+for _k, _it in _bad2.items():
+    _b = E.give_up_button(_it)
+    _m = M(ROA, cleared=True)
+    _acts = [E.step("extra_chance", _it, _m) for _ in range(E.EXTRA_WAIT_MAX + 1)]
+    check(f"EXTRA CHANCE 負面 2（{_k}）-> 不認成放棄、等到上限停、全程不點",
+          _b is None and _acts[-1]["kind"] == "stop" and not any(a["kind"] == "tap" for a in _acts), f"{_b} {[a['kind'] for a in _acts]}")
+# 正面對照：同一張底圖加回對稱位置的「从葉」-> 認得出（確認上面的負面不是底圖本身就壞了）
+_ok2 = E.give_up_button(xc3_none + [dict(_R, text="从葉")])
+check("EXTRA CHANCE 正面對照（xc3 底圖＋對稱从葉）-> 認得出", bool(_ok2) and _ok2["text"] == "从葉", _ok2)
 # 前一張「超級稀有」動畫：不是 EXTRA CHANCE；有點的話不能落在「挑戰」上
 xa = json.load(open(os.path.join(XC, "01_super_rare_anim.json"), encoding="utf-8"))
 sc, a = act(xa, M(ROA, cleared=True, battled=True))
 check("超級稀有動畫（真實）-> 不是 extra_chance、不點挑戰", sc != "extra_chance" and not_challenge(a), f"{sc} {a}")
+
+# ---------- EXTRA CHANCE 上疊連線錯誤〔重試〕〔放棄〕（手動重建）----------
+# 手動重建：xc3（真實 1317 畫面）再加連線錯誤三項：「發生連線錯誤」、「重試」(0.224, 0.63)、「放棄」(0.774, 0.63)。
+# 連線錯誤是 EXTRA CHANCE 的「連線中」失敗跳出來的，蓋在最上層：PITFALLS §4 只點「重試」、絕不點「放棄」。
+# 原本 E.classify 先判 extra_chance，等 3 張後點 (0.774, 0.63)＝連線錯誤的「放棄」（y=0.613 時改點底下的「从葉」）。
+# 判斷要和基底分類一樣是 conn_error；全程沒有任何 x>0.5 的點擊，只點「重試」，照既有上限 CONN_RETRY_MAX 次後停。
+from ms.screens import common as _SC  # noqa: E402
+
+
+def conn_over(base, y=0.63, busy=True):
+    b = [i for i in base if busy or "連線中" not in i["text"]]
+    return b + [dict(text="發生連線錯誤", x=0.5, y=0.45), dict(text="重試", x=0.224, y=y), dict(text="放棄", x=0.774, y=y)]
+
+
+for _k, _it in {"疊連線中": conn_over(xc3), "沒有連線中": conn_over(xc3, busy=False), "按鈕列 y=0.613": conn_over(xc3, y=0.613)}.items():
+    _sc = E.classify(_it)
+    _m = M(ROA, cleared=True)
+    _acts = []
+    for _ in range(_SC.CONN_RETRY_MAX + 2):
+        _m["conn_retry_t"] = 0          # 模擬每張之間已隔 CONN_RETRY_GAP 秒，才碰得到重試上限
+        _acts.append(E.step(_sc, _it, _m))
+    _taps = [a for a in _acts if a["kind"] == "tap"]
+    check(f"EXTRA CHANCE 疊連線錯誤（{_k}，手動重建）-> 判成 conn_error、只點重試、{_SC.CONN_RETRY_MAX} 次後停、全程不點右半邊",
+          _sc == "conn_error" and len(_taps) == _SC.CONN_RETRY_MAX and _acts[_SC.CONN_RETRY_MAX]["kind"] == "stop"
+          and all(near(a, 0.224, _it[-2]["y"], 0.01) and "重試" in a["why"] for a in _taps)
+          and not any(a["kind"] == "tap" and a["x"] > 0.5 for a in _acts),
+          f"{_sc} {[(a['kind'], a.get('x')) for a in _acts]}")
+# 其他基底分類疊上 EXTRA CHANCE（手動重建：真實彈窗畫面＋xc3 狀態列以外的字）：原本都被判成 extra_chance、
+# 點 (0.687, 0.642)，在這些視窗上會點到「出售」（怪物箱滿，紅線 1）、「允許一次」（iOS 定位）或 iOS 主畫面的 App。
+# 要照基底分類：怪物箱滿／空隊伍只停、iOS 主畫面只等、定位只點「不允許」，全程不點右半邊。
+_FXD = os.path.join(ROOT, "tools", "fixtures")
+_xc_body = [i for i in xc3 if i["y"] > 0.03]
+for _base, _rel in [("box_full", "coop/iphone7_box_full.vision.json"),
+                    ("box_full", "coop/ipad_box_full.vision.json"),
+                    ("empty_team", "bond/live1203/iphone8_empty_team.vision.json"),
+                    ("ios_home", "bond/ios_home/main16pm_springboard.vision.json"),
+                    ("location_prompt", "bond/20261104-224806/iphone8/070.json")]:
+    _d = json.load(open(os.path.join(_FXD, _rel), encoding="utf-8"))
+    _it = (_d.get("items") if isinstance(_d, dict) else _d) + _xc_body
+    _sc = E.classify(_it)
+    _m = M(ROA, cleared=True, battled=True)
+    _acts = [E.step(_sc, _it, _m) for _ in range(4)]
+    check(f"EXTRA CHANCE 疊 {_base}（{os.path.basename(_rel)}，手動重建）-> 照 {_base} 處理、不點右半邊",
+          _sc == _base and not any(a["kind"] == "tap" and a["x"] > 0.5 for a in _acts)
+          and not any(near(a, 0.687, 0.642, 0.05) for a in _acts)
+          and all("不允許" in a["why"] for a in _acts if a["kind"] == "tap" and _base == "location_prompt"),
+          f"{_sc} {[(a['kind'], a.get('x'), a.get('y')) for a in _acts]}")
 
 # ---------- 整場串起來：play_stage + 假裝置（真實畫面依序播放） ----------
 class FakeDev:

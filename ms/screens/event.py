@@ -12,7 +12,7 @@
 戰鬥、結算沿用訓練冒險（training_screens／farm_training.play_stage）。
 
 不點：清單 y > 0.86（期間限定禮包、商店分頁）、橫幅右邊的「詳情」、隊伍頁的道具與骰子／硬幣鈕。
-EXTRA CHANCE（追加關卡）：一律按「放棄」（只刷指定的關卡）；連線中先等，找不到「放棄」等幾張就停（give_up_button）。
+EXTRA CHANCE（追加關卡）：一律按「放棄」（只刷指定的關卡）；疊著連線中先等 3 張、之後讀得到「放棄」照點；找不到「放棄」等幾張就停（give_up_button）。
 """
 import re
 from typing import Any, Dict, List, Optional
@@ -148,7 +148,8 @@ _KEEP_BASE = ("danger", "defeat", "retry_offer", "box_full", "empty_team", "frie
               "bonus_intro", "quest_grid", "battle", "clear", "result", "stamina", "rank_up", "conn_error", "loading")
 
 
-EXTRA_WAIT_MAX = 8        # EXTRA CHANCE 視窗：疊著「連線中」或還沒讀到按鈕，最多等幾張就停
+EXTRA_WAIT_MAX = 8        # EXTRA CHANCE 視窗：還沒讀到「放棄」，最多等幾張就停
+EXTRA_BUSY_WAIT = 3       # 疊著「連線中」但讀得到「放棄」：先等幾張，之後照點（連線中會一直在，實機 15 秒不消失）
 EXTRA_TAP_MAX = 3         # 「放棄」按了還在：最多幾張（loop 2.5 秒內同點不重點，所以算的是看到幾張，不一定真的點了幾下）
 
 
@@ -156,23 +157,41 @@ def _bare(t: str) -> str:
     return re.sub(r"[^\w]", "", norm(t))
 
 
+_GIVE_UP_2ND = "棄葉莱"     # 「放棄」第 2 字 OCR 實際讀出過的樣子（棄／葉／莱）
+GIVE_UP_SYM_TOL = 0.03      # 「挑戰」與右鈕左右對稱：x_挑戰 + x_右 ≈ 1（真實 0.9973／0.9973／0.996／0.9982）
+
+
 def give_up_button(items: List[Item]) -> Optional[Item]:
     """EXTRA CHANCE 視窗右邊的「放棄」鈕。寧可停、不可點錯（點到左邊「挑戰」＝打追加關，紅線 3）：
-    左邊要有完整的「挑戰」（x < 0.5），右邊（x > 0.55）同一列（差 < 0.02）有「放棄」或「放＋1 個字」才算。
-    2026-12-08 iPhone 7 真實畫面「放棄」被讀成「放莱」（tools/fixtures/extra_chance_1208），完整比對找不到、第一張就停。
-    不從「挑戰」左右對稱推位置：右鈕要有自己的文字框。"""
+    左邊要有完整的「挑戰」（x < 0.5），右邊（x > 0.55）同一列（差 < 0.02）的文字框符合其一才算：
+      1. 「放棄」或「放＋1 個字」（2026-12-08 11:01 iPhone 7 讀成「放莱」）；
+      2. 剛好 2 個字、不是「挑戰」、第 2 字是棄／葉／莱，而且和那個「挑戰」左右對稱
+         （|x_挑戰 + x_右 − 1| < GIVE_UP_SYM_TOL）（2026-12-08 13:17 iPhone 7 讀成「从葉」，第 1 字逐字列不完）。
+         同一列右邊符合 2 的字（不管對不對稱）超過一個就回 None（寧可停）。
+    真實畫面：tools/fixtures/extra_chance_1208、tools/fixtures/library/46_extra_chance。
+    對稱只當佐證、不拿來推位置：回傳的一定是 OCR 讀到的那個文字框，點擊座標取自它。"""
     ch = [i for i in items if _bare(i["text"]) == "挑戰" and i["x"] < 0.5]
     for i in items:
         t = _bare(i["text"])
         if i["x"] > 0.55 and (t == "放棄" or re.fullmatch(r"放.", t)) and t != "挑戰" \
                 and any(abs(i["y"] - c["y"]) < 0.02 for c in ch):
             return i
+    cand = [i for i in items if i["x"] > 0.55 and any(abs(i["y"] - c["y"]) < 0.02 for c in ch)
+            and len(_bare(i["text"])) == 2 and _bare(i["text"]) != "挑戰" and _bare(i["text"])[1] in _GIVE_UP_2ND]
+    if len(cand) != 1:
+        return None
+    i = cand[0]
+    if any(abs(i["y"] - c["y"]) < 0.02 and abs(c["x"] + i["x"] - 1.0) < GIVE_UP_SYM_TOL for c in ch):
+        return i
     return None
 
 
 def classify(items: List[Item]) -> str:
     base = T.classify(items)
-    if base == "danger":
+    # 這些視窗疊在 EXTRA CHANCE 上時照自己的規則處理，不能被當成 EXTRA CHANCE 去點右邊的鈕：
+    # conn_error〔重試〕〔放棄〕只點重試（右邊是連線錯誤的「放棄」）；box_full／empty_team 只停、ios_home 只等；
+    # location_prompt 是 iOS 系統窗（一定在最上層），右半邊 y≈0.64 是「允許一次」
+    if base in ("danger", "conn_error", "box_full", "empty_team", "ios_home", "location_prompt"):
         return base
     txt = "".join(norm(i["text"]) for i in items)
     # 追加關卡的視窗蓋在結算上：底下的「獲得經驗值」等字會讓它被當成結算去點 OK／點畫面，所以要比結算先判斷
@@ -515,10 +534,12 @@ def step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Action:
     if screen == "stamina" and tgt.get("stamina_cans") is False:
         return stop("體力不夠，指揮艙的「體力罐」是關的：不用體力罐，停止")
     if screen == "extra_chance":
-        # 一律放棄（AGENTS 紅線 3）。疊著「連線中」（2026-12-08 iPhone 7 真實畫面）或按鈕還沒讀到：先等，不點；等太久照舊停
+        # 一律放棄（AGENTS 紅線 3）。按鈕還沒讀到：等，不點，等太久就停（絕不盲點）。
+        # 疊著「連線中」：先等 EXTRA_BUSY_WAIT 張；之後只要 give_up_button 明確讀到右邊的「放棄」就照點
+        # （2026-12-08 iPhone 7 兩次實機，連線中約 15 秒都沒消失，它是這個視窗的常態）
         b = give_up_button(items)
         busy = any("連線中" in norm(i["text"]) for i in items)
-        if busy or not b:
+        if not b or (busy and mem.get("extra_wait", 0) < EXTRA_BUSY_WAIT):
             w = mem["extra_wait"] = mem.get("extra_wait", 0) + 1
             if w > EXTRA_WAIT_MAX:
                 return stop("EXTRA CHANCE（追加關卡）：找不到「放棄」或按了還在，停止"
@@ -527,7 +548,7 @@ def step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Action:
         n = mem["extra_n"] = mem.get("extra_n", 0) + 1
         if n > EXTRA_TAP_MAX:
             return stop("EXTRA CHANCE（追加關卡）：找不到「放棄」或按了還在，停止")
-        return tap(b, "EXTRA CHANCE：放棄（只刷指定關卡）")
+        return tap(b, "EXTRA CHANCE：放棄（只刷指定關卡）" + ("；連線中持續，仍按放棄" if busy else ""))
     if screen == "stage_detail":
         n = mem["detail_n"] = mem.get("detail_n", 0) + 1
         b = find(items, "OK", y0=0.80, y1=0.92)
