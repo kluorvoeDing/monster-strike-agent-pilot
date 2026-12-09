@@ -292,6 +292,119 @@ def test_event_state_counts_today_and_run():
         shutil.rmtree(d)
 
 
+def _js_func(html, name):
+    """從 console.html 切出一個頂層 function（到下一個「\\n}」為止；單行函式就到行尾）。"""
+    a = html.index(f"function {name}(")
+    line_end = html.index("\n", a)
+    if html[a:line_end].rstrip().endswith("}"):
+        return html[a:line_end]
+    return html[a:html.index("\n}", a) + 2]
+
+
+def test_event_runs_cap_matches_backend():
+    """場數上限：活動冒險／連線的步進器上限＝後端 EVENT_MAX（/api/battle/state 的 event.max），舊腳本關卡維持 99。"""
+    import re as _re
+    html = open(os.path.join(ROOT, "console.html"), encoding="utf-8").read()
+    m = _re.search(r"const EVENT_MAX_FALLBACK = (\d+), FARM_RUNS_MAX = (\d+);", html)
+    assert m, "找不到 EVENT_MAX_FALLBACK"
+    assert int(m.group(1)) == W.EVENT_MAX, (m.group(1), W.EVENT_MAX)
+    assert int(m.group(2)) == 99          # 舊腳本關卡：battle_plan、/api/start_farm 都是 min(99, ...)
+    assert "min(99, runs)" in open(os.path.join(ROOT, "web_console.py"), encoding="utf-8").read()
+    assert "Math.min(99," not in _js_func(html, "stepRuns"), "stepRuns 不能再寫死 99"
+    d = tempfile.mkdtemp()
+    try:
+        with patch.object(W, "EVENT_LOG", os.path.join(d, "event.log")), patch.object(W, "EVENT_LEDGER", os.path.join(d, "none.json")), \
+             patch.object(W, "EVENT_PAUSEFILE", os.path.join(d, "event.pause")), patch.object(W, "EVENT_STOPFILE", os.path.join(d, "event.stop")), \
+             patch.object(W, "EVENT_STATUS", os.path.join(d, "status.json")), \
+             patch.object(W, "event_running", lambda: False), patch.object(W, "usb_ids", lambda: []):
+            assert W.event_state()["max"] == W.EVENT_MAX
+    finally:
+        shutil.rmtree(d)
+    node = shutil.which("node")
+    if not node:
+        print("SKIP node 不存在，略過 runsCap 執行測試")
+        return
+    js = ("let batStage = '', batState = null;\nfunction isEventSel() { return batStage.startsWith('event:'); }\n"
+          + html[m.start():html.index("\n", m.start())] + "\n" + _js_func(html, "runsCap") + "\n"
+          + "const out = [];\n"
+          + "out.push(runsCap());\n"                                                     # 舊腳本關卡
+          + "batStage = 'event:roa'; out.push(runsCap());\n"                              # 狀態還沒到：用 fallback
+          + "batState = {event: {max: 30}}; out.push(runsCap());\n"                       # 後端給的值優先
+          + "batState = {event: {max: 'x'}}; out.push(runsCap());\n"                      # 壞值：回 fallback
+          + "console.log(JSON.stringify(out));")
+    r = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout) == [99, W.EVENT_MAX, 30, W.EVENT_MAX], r.stdout
+
+
+def test_tactics_unlock_while_paused():
+    """打法（瞄準、聚能、SS、出擊開關、體力罐）：沒在跑或暫停中可以改，執行中、停止中鎖住；暫停中提示下一場生效。"""
+    html = open(os.path.join(ROOT, "console.html"), encoding="utf-8").read()
+    body = _js_func(html, "paintTactics")
+    assert "busy = tacticsLocked(ev)" in body and "evRunning()" not in body.split("busy = ")[1].split(",")[0]
+    assert "下一場生效" in body and 'id="evPauseNote"' in html
+    for ctl in ("#aimSeg button", "#aimSlots button", "#routeFocus button", "r.disabled = busy", "$('evSS').disabled = busy",
+                "b.disabled = busy || (coopOn() && scope === '這一關')"):
+        assert ctl in body, ctl                        # 所有打法控制項都跟同一把鎖
+    assert "'體力罐', '全部'" in body                   # 體力罐開關也在 evTogs 裡、跟同一把鎖
+    node = shutil.which("node")
+    if not node:
+        print("SKIP node 不存在，略過 tacticsLocked 執行測試")
+        return
+    js = (_js_func(html, "tacticsLocked") + "\n" + _js_func(html, "tacticsPausedEdit") + "\n"
+          "const cases = [null, {running: false}, {running: true}, {running: true, paused: true},"
+          " {running: true, paused: true, stopping: true}, {running: true, stopping: true}];\n"
+          "console.log(JSON.stringify(cases.map(e => [tacticsLocked(e), tacticsPausedEdit(e)])));")
+    r = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout) == [[False, False], [False, False], [True, False], [False, True], [True, False], [True, False]], r.stdout
+
+
+def test_stage_aim_and_config_accept_while_paused():
+    """後端 /api/stage_aim、/api/config 沒有「執行中就拒絕」的檢查（暫停中改的設定下一場由腳本重讀）。用暫存資料夾，不碰正式檔。"""
+    import http.client
+    import threading
+    from http.server import ThreadingHTTPServer
+    d = tempfile.mkdtemp()
+    try:
+        sdir = os.path.join(d, "stages")
+        os.makedirs(sdir)
+        W._write_json(os.path.join(sdir, "tst.json"), {"id": "tst", "engine": "unified", "quest_name": "測試",
+                                                         "nav": {"source": "event", "list_kw": ["測試"], "title_kw": "測試"},
+                                                         "aim": "ally", "shot_ms": 440, "ss": False})
+        cfg = os.path.join(d, "config.json")
+        W._write_json(cfg, {"allow_stamina_cans": True})
+        open(os.path.join(d, "event.pause"), "w").close()
+        handler = W.ConsoleHandler
+        with patch.object(W, "STAGES_DIR", sdir), patch.object(W, "CONFIG_PATH", cfg), \
+             patch.object(W, "EVENT_PAUSEFILE", os.path.join(d, "event.pause")), patch.object(W, "event_running", lambda: True), \
+             patch.object(W, "unified_settings", lambda sid: {"id": sid}):
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), handler)     # 隨機埠，不碰 8765
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            try:
+                def post(path, body):
+                    c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=10)
+                    raw = json.dumps(body).encode("utf-8")
+                    c.request("POST", path, raw, {"Content-Type": "application/json", "Content-Length": str(len(raw))})
+                    out = json.loads(c.getresponse().read().decode("utf-8"))
+                    c.close()
+                    return out
+                r = post("/api/stage_aim", {"id": "event:tst", "aim": "smart", "shot_ms": 500, "ss": True})
+                assert r.get("ok"), r
+                r = post("/api/config", {"allow_stamina_cans": False})
+                assert r.get("ok"), r
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                th.join(5)
+        st = W._read_json(os.path.join(sdir, "tst.json"))
+        assert st["aim"] == "smart" and st["shot_ms"] == 500 and st["ss"] is True, st
+        assert W._read_json(cfg)["allow_stamina_cans"] is False
+    finally:
+        shutil.rmtree(d)
+
+
 def test_battle_stage_registry():
     """戰鬥頁第五版：每關有情境、引擎、可用裝置；活動冒險四台都能用、其他只能主手機。"""
     st = {x["id"]: x for x in W.list_stages()}

@@ -999,6 +999,7 @@
             <div class="ev-row"><span class="lbl">自動 SS</span>
               <span class="switch"><input type="checkbox" id="evSS" aria-label="自動 SS"><i></i></span><small class="muted" id="evSSNote">BOSS 戰、SS 好了才放</small></div>
           </div>
+          <p class="note" id="evPauseNote" hidden></p>
           <p class="note" id="evAccNote"></p>
         </div>
         <div class="card" id="evGoCard">
@@ -1409,7 +1410,17 @@ setUi(store.get('ms_ui', 'dark'));
  * 頂部：狀態、開始/停止
  * ===================================================================== */
 const STATUS_TEXT = {AWAIT_CHOICE: '等你選路線', WATCHDOG: '空轉停止', NAV: '進場中', COMBAT: '戰鬥中', SETTLE: '結算中', DONE: '本場結束', PAUSED: '暫停'};
-function stepRuns(d) { runs = Math.max(1, Math.min(99, runs + d)); $('runsOut').textContent = runs; store.set('ms_runs', runs); }
+// 場數上限要和後端一致：活動冒險／連線／書庫掃蕩（event: 開頭）走 web_console.event_args／coop_args，上限是 EVENT_MAX，
+// 由 /api/battle/state 的 event.max 帶過來；還沒拿到狀態時用 EVENT_MAX_FALLBACK（＝web_console.EVENT_MAX，有測試比對）。
+// 舊腳本關卡照舊 99（web_console.battle_plan）。
+const EVENT_MAX_FALLBACK = 50, FARM_RUNS_MAX = 99;
+function runsCap() {
+  if (!isEventSel()) return FARM_RUNS_MAX;
+  const m = ((batState || {}).event || {}).max;
+  return Number.isInteger(m) && m > 0 ? m : EVENT_MAX_FALLBACK;
+}
+function clampRuns() { const m = runsCap(); if (runs > m) { runs = m; $('runsOut').textContent = runs; } }
+function stepRuns(d) { runs = Math.max(1, Math.min(runsCap(), runs + d)); $('runsOut').textContent = runs; store.set('ms_runs', runs); }
 async function toggleRun() {
   if (!batStage && !battleBusy()) return;
   if (battleBusy()) {
@@ -1567,7 +1578,7 @@ function paintEmpty() {
   $('emptyAdd').hidden = scen !== 'farm';
 }
 function paintBattle() {
-  paintEmpty();
+  paintEmpty(); clampRuns();     // 存著的場數（或舊腳本關卡選的 51～99）換到活動關卡時壓回上限，不然開始會被後端退回
   const ev = isEventSel();
   document.body.classList.toggle('ev-sel', ev && tab === 'run');
   if (ev) paintEvHeader(); else paintHeader();
@@ -1623,6 +1634,9 @@ function paintEvPane() {
 }
 /* 統一引擎關卡的打法設定（寫回 stages/<id>.json；正在打的那場不變，下一場生效） */
 function uni() { return (selMeta() || {}).unified || {}; }
+// 打法鎖：執行中才鎖；沒在跑、或暫停中（還沒按停止）可以改，腳本每一場開始重讀關卡檔和 config.json，下一場生效
+function tacticsLocked(e) { return !!(e && e.running && !(e.paused && !e.stopping)); }
+function tacticsPausedEdit(e) { return !!(e && e.running && e.paused && !e.stopping); }
 async function setAim(patchObj) {
   const m = selMeta(); if (!m) return;
   const d = await post('/api/stage_aim', {id: m.id, ...patchObj});
@@ -1631,7 +1645,7 @@ async function setAim(patchObj) {
 }
 function paintTactics() {
   if (!isEventSel()) return;
-  const u = uni(), busy = evRunning(), mode = u.aim || 'ally';
+  const ev = (batState || {}).event, u = uni(), busy = tacticsLocked(ev), mode = u.aim || 'ally';
   document.querySelectorAll('#aimSeg button').forEach(b => { b.classList.toggle('on', b.dataset.a === mode); b.disabled = busy; });
   const pick = mode === 'slot' || mode === 'lucifer';
   $('aimSlotRow').hidden = !pick;
@@ -1664,7 +1678,9 @@ function paintTactics() {
     b.innerHTML = `${esc(label)}${scope === '這一關' ? '<small class="scope stage">這一關</small>' : ''}`; b.setAttribute('aria-pressed', on); b.onclick = fn;
     return b;
   }));
-  $('evTogNote').textContent = coopOn() ? '連線時腳本不調道具（照房主遊戲裡現在的選擇）；體力罐照上面的開關' : batDev === 'main16pm' ? '' : '道具只有主手機會調（其他台照遊戲裡現在的選擇）';
+  const pauseHint = tacticsPausedEdit(ev) ? '暫停中可以調整，下一場生效（正在打的這場不變）。' : '';
+  $('evPauseNote').textContent = pauseHint; $('evPauseNote').hidden = !pauseHint;
+  $('evTogNote').textContent = pauseHint + (coopOn() ? '連線時腳本不調道具（照房主遊戲裡現在的選擇）；體力罐照上面的開關' : batDev === 'main16pm' ? '' : '道具只有主手機會調（其他台照遊戲裡現在的選擇）');
   $('evSSNote').textContent = coopOn() ? '連線時不會放 SS' : batDev === 'main16pm' ? 'BOSS 戰、SS 好了才放' : ['iphone8', 'iphone7', 'ipad'].includes(batDev) ? 'BOSS 戰、SS 好了才放；這台的 SS 位置是量測值，點擊位置還沒實機點過' : '這台還沒量過 SS 的位置，開了也不會放';
 }
 document.querySelectorAll('#aimSeg button').forEach(b => b.onclick = () => setAim({aim: b.dataset.a}));
