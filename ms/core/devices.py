@@ -360,6 +360,15 @@ def wait_drivable(c: Any, tries: int) -> Dict[str, Any]:
     return st
 
 
+def iphone_use_owner(name: str) -> str:
+    """iphone-use 擁有者。只有 iPad 且 MS_KEEP_IPAD=1（值正好 "1"）且外部有設 IPHONE_USE_OWNER（非空）時沿用外部的，
+    讓腳本共用主對話已握住的 iPad（2026-12-09 使用者不在家，iPad 不准釋放）；其他情況一律 ms-bond。"""
+    ext = os.environ.get("IPHONE_USE_OWNER", "")
+    if name == "ipad" and os.environ.get("MS_KEEP_IPAD") == "1" and ext:
+        return ext
+    return "ms-bond"
+
+
 class IphoneUseDevice(Device):
     """iphone-use 控制（主手機 default、iPad ipad）。"""
     drag_hold_ms = 120   # 拖曳前按住多久。刷羈絆、訓練冒險用 120；統一引擎的關卡要聚能，farm_event 改成 30（和舊腳本 gauge_hold_ms 一樣）
@@ -368,9 +377,11 @@ class IphoneUseDevice(Device):
         super().__init__(name, log)
         sys.path.insert(0, HERE)
         from ms_pilot.core.client import iPhoneClient, resolve_mcp_binary
+        owner = iphone_use_owner(name)
+        self.log(f"[{name}] iphone-use 擁有者：{owner}")
         old = os.environ.copy()
         os.environ["IPHONE_USE_INSTANCE"] = instance
-        os.environ["IPHONE_USE_OWNER"] = "ms-bond"
+        os.environ["IPHONE_USE_OWNER"] = owner
         path = resolve_mcp_binary() if instance == "default" else os.path.expanduser(
             f"~/.iphone-use/instances/{instance}/runtime/iPhoneUse.app/Contents/MacOS/iphone-use-mcp")
         try:
@@ -469,6 +480,11 @@ class IphoneUseDevice(Device):
             self._input(lambda: self.c.drag(s1[0], s1[1], s2[0], s2[1], hold_ms=self.drag_hold_ms, duration_ms=ms))
 
     def close(self) -> None:
+        if self.name == "ipad" and os.environ.get("MS_KEEP_IPAD") == "1":
+            # 使用者不在家時 iPad 釋放後重連可能要人輸密碼（2026-12-09 使用者要求）：只結束子行程，不送釋放
+            self.log(f"[{self.name}] iPad 依使用者要求不釋放（MS_KEEP_IPAD=1）")
+            self.c.close(release=False)
+            return
         try:
             self.c.release_owner()
         finally:

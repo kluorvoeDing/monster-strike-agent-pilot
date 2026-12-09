@@ -195,9 +195,11 @@ class iPhoneClient:
             print(f"[Client] Warning releasing owner: {e}")
             return None
 
-    def close(self) -> None:
+    def close(self, release: bool = True) -> None:
+        """release=False：只結束子行程、不送 phone_release_owner（MS_KEEP_IPAD=1 時 iPad 不釋放）。"""
         try:
-            self.release_owner()
+            if release:
+                self.release_owner()
         finally:
             if self.proc and self.proc.poll() is None:
                 self.proc.terminate()

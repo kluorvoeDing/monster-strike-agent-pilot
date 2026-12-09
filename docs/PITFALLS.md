@@ -59,6 +59,7 @@
 - iPad 帶 `--account` → 退出（`can_switch` 是 False，不換帳號）；書庫也沒有 `team_swipe`，不換隊。
 - 體力不夠（2026-12-08 起所有裝置含 iPad、連線房主與加入者一樣）→ 指揮艙「體力罐」關著就停（活動／書庫／連線，`event.step`）；開著只在讀到「體力罐持有數」≥1、按鈕是完整「體力罐」（在持有數那行下方、畫面中間）才點，每場最多點 3 次、點完 2.5 秒內不重點（`common.stamina_step`）。
 - iPad 開跑 → 前景不是怪物彈珠就不送點擊、不拉弓（`farm_event.GUARD_DEVICES`）。
+- 使用者不在家時 iPad 釋放後重連可能要人在 iPad 上輸密碼（2026-12-09）→ 設 `MS_KEEP_IPAD=1`（值正好 "1"）跑，iPad 收尾不送 `phone_release_owner`、只結束子行程（`IphoneUseDevice.close`→`iPhoneClient.close(release=False)`）；主手機與沒設時照舊釋放。
 - 書庫關卡檔 `nav.filter_traps`／`allow_traps`／`check_traps` 有寫的鍵 → 蓋過指揮艙（`config.json`）設定，沒寫的鍵照舊；`check_traps: false` 不點詳情、不讀陷阱（`event.load_stage`）。
 - 陷阱詳情的「?」只有主手機量過（`library.DETAIL_HELP`）→ iPad 要讀陷阱、遇到有陷阱的關卡就停；`lib_warp` 設 `check_traps: false` 不讀。
 - 還不支援：列表往下捲、「極」以外難度、指定關周回、EX 挑戰（一律放棄）。
