@@ -31,6 +31,20 @@ LOGS = []
 FE.log = LOGS.append
 import farm_coop as P  # noqa: E402
 P.log = LOGS.append
+# TapGuard（2026-12-09 接進 farm_coop）：整個檔案的重播都經過這個 spy，最後確認沒有任何一場被 guard 停下（專門的 guard 測試另外算）
+GUARD = {"calls": 0, "hits": []}
+_tg_check = P.TG.TapGuard.check
+
+
+def _spy_check(self, screen, x, y, why):
+    GUARD["calls"] += 1
+    r = _tg_check(self, screen, x, y, why)
+    if r:
+        GUARD["hits"].append((screen, why, r))
+    return r
+
+
+P.TG.TapGuard.check = _spy_check
 time.sleep = lambda s: None                          # 重播不用真的等
 
 FAILS = []
@@ -1462,6 +1476,154 @@ for what, r in (("LINE", APP("LINE")), ("名稱只有部分相同", APP("怪物�
 c = iu(["phone_released", APP("怪物彈珠")], drivable=False)
 check("讀不到而且被釋放：重連一次後照常", c.rec == 1 and c.sent == ["tap", "drag"], (c.rec, c.sent))
 check("沒開檢查的腳本（刷羈絆等）：行為不變", iu([APP("LINE")], guard=False).sent == ["tap", "drag"])
+
+# ---------- TapGuard 沒有誤殺：上面所有整場重播（加入者、房主、smart、演練、暫停、HALT、兩台、三台、前景檢查…）都經過 guard ----------
+check("TapGuard：上面所有整場重播都有經過 guard，而且沒有任何一場因 guard 停下",
+      GUARD["calls"] > 0 and GUARD["hits"] == [], (GUARD["calls"], GUARD["hits"]))
+
+# ---------- 聖誕活動三關（2026-12-09 iPhone 8 實機盤點，tools/fixtures/event_xmas_1209；只錄到單人的隊伍頁，沒有出擊） ----------
+XM = {n: load(f"event_xmas_1209/{n}.vision.json") for n in (
+    "10_list_xmas", "11_queen_open", "16_list_king", "17_king_open", "21_list_beast", "22_beast_open", "23_beast_cancel",
+    "30_king_playtype", "32_king_team", "33_queen_playtype", "35_queen_team", "nav_9")}
+KING, QUEEN, BEAST = E.STAGES["xmas_king"], E.STAGES["xmas_queen"], E.STAGES["xmas_beast"]
+
+
+def xgo(n, tgt, role="host", m=None, looks=2):
+    m = m or mem(role, tgt)
+    for _ in range(looks):
+        a = C.step(C.classify(XM[n]), XM[n], m)
+    return a
+
+
+for n, tgt, y in (("16_list_king", KING, 0.424), ("10_list_xmas", QUEEN, 0.665), ("21_list_beast", BEAST, 0.660)):
+    a = xgo(n, tgt)
+    check(f"聖誕 {n}（真實）房主：展開「{tgt['name']}」的橫幅", a["kind"] == "tap" and "展開" in a["why"] and abs(a["y"] - y) < 0.005, a)
+for tgt in (KING, QUEEN, BEAST):
+    check(f"聖誕 nav_9（真實，清單頂端看不到）房主找 {tgt['id']}：往下捲", xgo("nav_9", tgt)["kind"] == "swipe")
+for n, tgt, d in (("17_king_open", KING, "究極"), ("11_queen_open", QUEEN, "激究極")):
+    a = xgo(n, tgt)
+    check(f"聖誕 {n}（真實）房主：點「{d}」那一列（不點詳情）", a["kind"] == "tap" and f"（{d}）" in a["why"] and abs(a["y"] - 0.491) < 0.005 and a["x"] < 0.6, a)
+    other = QUEEN if tgt is KING else KING
+    m = mem("host", other)
+    acts = [xgo(n, other, m=m, looks=1) for _ in range(4)]
+    # 另一關的難度列（究極／激究極）對目標不算難度列，所以不是「展開錯關卡→返回」，而是當成畫面上沒有目標、往下捲找
+    check(f"聖誕 {n}（真實）目標是另一關：不點任何列（只等、捲動或返回）",
+          all(x["kind"] in ("wait", "swipe") or (x["kind"] == "tap" and "返回" in x["why"]) for x in acts), acts)
+for n, tgt in (("30_king_playtype", KING), ("33_queen_playtype", QUEEN)):
+    a = xgo(n, tgt, looks=1)
+    check(f"聖誕 {n}（真實）房主：點多人（不點單人、參加多人遊玩）", a["kind"] == "tap" and "多人" in a["why"] and a["x"] > 0.5 and a["y"] < 0.66, a)
+    check(f"聖誕 {n}（真實）加入者：不點任何遊玩類型", xgo(n, tgt, "join", looks=1)["kind"] != "tap" or "主選單" in xgo(n, tgt, "join", looks=1)["why"])
+for n, tgt in (("32_king_team", KING), ("35_queen_team", QUEEN)):
+    a = xgo(n, tgt, looks=6)
+    check(f"聖誕 {n}（真實，單人隊伍頁、沒有暗語 222）房主：不出擊、最後停", a["kind"] == "stop", a)
+
+
+def xmas_multi_team(title, diff):
+    """手動重建：真實的多人隊伍頁 coop_kyoku/19_kemono_team（有暗語 222）把標題、難度換成聖誕關卡（聖誕關卡的多人隊伍頁還沒錄）。"""
+    out = copy.deepcopy(KY["19_kemono_team"])
+    for i in out:
+        if "獸族大小姐" in i["text"]:
+            i["text"] = f"-{title}-"
+        elif S.norm(i["text"]) == "極":
+            i["text"] = diff
+    return out
+
+
+XT = {"king": xmas_multi_team("傳遞溫暖的聖夜之王", "究極"), "queen": xmas_multi_team("機甲的聖誕女王", "激究極")}
+for k, tgt, other in (("king", KING, QUEEN), ("queen", QUEEN, KING)):
+    a = go(XT[k], mem("host", tgt))
+    check(f"聖誕 {k} 多人隊伍頁（手動重建）房主：標題＋難度＋暗語都對才出擊開房", a["kind"] == "tap" and "出擊開房" in a["why"], a)
+    m = mem("host", other)
+    acts = [go(XT[k], m) for _ in range(6)]
+    check(f"聖誕 {k} 多人隊伍頁（手動重建）目標是另一關：不出擊、停", all(x["kind"] != "tap" for x in acts) and acts[-1]["kind"] == "stop", acts[-1])
+check("聖誕：激究極不當究極、究極不當激究極（隊伍頁）", not E.is_target_page(XT["queen"], dict(QUEEN, difficulty="究極"))
+      and not E.is_target_page(XT["king"], dict(KING, difficulty="激究極")))
+
+# 限制冒險彈窗（真實 22_beast_open → 23_beast_cancel）：房主、加入者都只點「取消」，下一張就停；絕不點「設定」
+for role in ("host", "join"):
+    m = mem(role, BEAST)
+    a1 = C.step(C.classify(XM["22_beast_open"]), XM["22_beast_open"], m)
+    a2 = C.step(C.classify(XM["23_beast_cancel"]), XM["23_beast_cancel"], m)
+    check(f"限制冒險（真實）{role}：判成 limited_quest、只點右邊「取消」、回清單後停",
+          C.classify(XM["22_beast_open"]) == "limited_quest" and a1["kind"] == "tap" and abs(a1["x"] - 0.719) < 0.01
+          and abs(a1["y"] - 0.672) < 0.01 and "設定" not in a1["why"].replace("不按「設定」", "") and a2["kind"] == "stop"
+          and "★5" in a2["why"], (a1, a2))
+P.new_room()
+d = Fake("iphone8", [XM["21_list_beast"], XM["21_list_beast"], XM["22_beast_open"], XM["23_beast_cancel"]])
+try:
+    P.play_round(d, dict(target=BEAST, role="host", host_name="K2", joiners=3, no_open_tap=True), "device:x")
+    r = "沒有停"
+except P.F.RoundFailed as e:
+    r = str(e)
+check("限制冒險整段重播（真實，房主）：展開橫幅 → 只按取消 → 停，沒有任何一下點到「設定」",
+      "★5" in r and len(d.taps) == 2 and "展開" in d.taps[0] and "取消" in d.taps[1] and "limited_quest" in str(d.kept)
+      and not any("設定" in t.replace("不按「設定」", "") for t in d.taps), (r, d.taps))
+
+# ---------- farm_coop 的 TapGuard（2026-12-09，紅線 5）----------
+# 底圖是真實畫面；點擊動作用假的 C.step 回（合成，測試 guard 本身）。每張加一個會變的字，讓原本的 same_tap（OCR 完全沒變才算）不先觸發，
+# 才看得出是 guard 擋的。Fake 的畫面用完會一直重播最後一張：最後放怪物箱滿（真實）讓這一場一定會結束。
+_real_step = P.C.step
+H0 = home
+
+
+def vary(items, k):
+    return items + [{"text": f"變動{k}", "x": 0.5, "y": 0.5}]
+
+
+def guard_run(frames, step_fn, role="join", host_name="K2"):
+    GUARD["hits"].clear()
+    P.new_room()
+    P.C.step = step_fn
+    d = Fake("iphone8", frames + [full_box])
+    try:
+        P.play_round(d, dict(target=ROA, role=role, host_name=host_name, joiners=3, no_open_tap=True), "device:x")
+        r = "沒有停"
+    except P.F.RoundFailed as e:
+        r = str(e)
+    finally:
+        P.C.step = _real_step
+    return r, d
+
+
+def tap_on(screen_name, pts):
+    """screen 是 screen_name 時依序回 pts 的點擊（循環），其他畫面照真的 step。"""
+    n = {"k": 0}
+
+    def fn(screen, items, m):
+        if screen != screen_name:
+            return _real_step(screen, items, m)
+        x, y, why = pts[n["k"] % len(pts)]
+        n["k"] += 1
+        return {"kind": "tap", "x": x, "y": y, "why": why}
+    return fn
+
+
+r, d = guard_run([vary(H0, k) for k in range(40)], tap_on("home", [(0.5, 0.6, "測試：同一點")]))
+check("coop guard：同一點第 5 次要點就停（存 tap_loop、只送出 4 下、停的原因是 guard）",
+      "連點第 5 次" in r and len(d.taps) == 4 and "tap_loop" in d.kept and len(GUARD["hits"]) == 1, (r, d.taps, d.kept))
+r, d = guard_run([vary(H0, k) for k in range(40)], tap_on("home", [(0.3, 0.6, "測試：A"), (0.7, 0.6, "測試：B")]))
+check("coop guard：兩點交替第 5 輪（第 10 下）停、只送出 9 下", "交替點了 5 輪" in r and len(d.taps) == 9 and "tap_loop" in d.kept, (r, d.taps))
+r, d = guard_run([vary(H0, k) for k in range(12)] + [load("event/04_adv_menu.json")] + [vary(H0, k) for k in range(12)],
+                 tap_on("home", [(0.5, 0.6, "測試：同一點")]))
+check("coop guard：screen 換過（中間夾一張冒險分類）歷史就清空，兩段各 4 下都不停",
+      "怪物箱已滿" in r and d.taps.count("測試：同一點") == 8 and "tap_loop" not in d.kept, (r, d.taps))
+ce = load("bond/20261104-224806/iphone8/071.vision.json")      # 真實：發生連線錯誤〔OK〕
+r, d = guard_run([vary(ce, k) for k in range(40)], tap_on("conn_error", [(0.5, 0.658, "連線錯誤：OK")]))
+check("coop guard：conn_error 豁免（同一點點了 12 下也不擋，交給連線錯誤自己的上限）",
+      "怪物箱已滿" in r and d.taps.count("連線錯誤：OK") >= 12 and "tap_loop" not in d.kept, (r, len(d.taps)))
+# 真實：iPhone 8 募集名單，底部有「重新搜尋」，名單上只有 K2 開的時之間房間。房主設成名單上沒有的「Z7」＝對這一台來說還沒有房間
+# （coop/iphone8_room_list_empty 沒有讀到「重新搜尋」鈕，只會等，測不到）
+empty_rl = load("bond/20261104-224806/iphone8/073.vision.json")
+r, d = guard_run([vary(empty_rl, k) for k in range(36)], _real_step, host_name="Z7")
+rs = [t for t in d.taps if t.startswith("募集名單：還沒有房間")]
+check("coop guard：加入者在募集名單等了 36 張（真實畫面、真的 step），每 5 張按一次「重新搜尋」也不會被 guard 停",
+      "怪物箱已滿" in r and len(rs) >= 6 and "tap_loop" not in d.kept and not GUARD["hits"], (r, len(rs), d.taps))
+_ex, P.GUARD_EXEMPT_WHY = P.GUARD_EXEMPT_WHY, ()
+r, d = guard_run([vary(empty_rl, k) for k in range(36)], _real_step, host_name="Z7")
+P.GUARD_EXEMPT_WHY = _ex
+check("coop guard 對照：拿掉「重新搜尋」豁免，同樣的畫面第 5 次就會被擋（證明上一個測試真的有測到豁免）",
+      "連點第 5 次" in r and "tap_loop" in d.kept, (r, d.taps))
+GUARD["hits"].clear()
 
 print(f"\n{'全部通過' if not FAILS else '失敗 ' + str(len(FAILS)) + ' 項：' + '、'.join(FAILS)}")
 sys.exit(1 if FAILS else 0)

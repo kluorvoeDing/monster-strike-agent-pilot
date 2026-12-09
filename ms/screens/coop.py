@@ -28,8 +28,8 @@ REMATCH = re.compile(r"再|一起|繼續|挑戰|遊玩|出擊|募集")   # 過�
 
 def classify(items: List[Item]) -> str:
     s = E.classify(items)
-    if s in ("danger", "extra_chance", "badge_full"):
-        return s
+    if s in ("danger", "extra_chance", "badge_full", "limited_quest"):
+        return s                  # limited_quest：限制冒險〔設定〕〔取消〕，不能落到下面的 room_list／lobby 判斷
     if find(items, "選擇募集方法", y0=0.10, y1=0.28):
         return "recruit_method"
     if "連線中斷" in "".join(norm(i["text"]) for i in items) and find(items, "重新搜尋", y0=0.45, y1=0.80):
@@ -150,6 +150,11 @@ def step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Action:
     early = E.early_result(screen, mem, not mem.get("battled"))
     if early:
         return early
+    # 限制冒險（★5 以下限定）：只點「取消」再停。要比 host_step／join_step 先：加入者的 join_step 會把
+    # 按完取消後的清單當成「不在主選單」去點主選單，停止就不會發生
+    lim = E.limited_step(screen, items, mem)
+    if lim:
+        return lim
     if screen == "result":
         # 刷羈絆 2068 筆紀錄：結算點擊中位數 3 次、最多 8 次
         n = mem["result_n"] = mem.get("result_n", 0) + 1

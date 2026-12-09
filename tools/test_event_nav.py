@@ -741,5 +741,179 @@ for _k in range(5):
     _m["stamina_t"] = 0             # 模擬每張隔 2.5 秒以上
 check("活動同一場連續看到體力框：點 3 次後第 4 次停", _ks == ["tap", "tap", "tap", "stop", "stop"], _ks)
 
+# ---------- 聖誕活動三關（2026-12-09 iPhone 8 A28 實機盤點，tools/fixtures/event_xmas_1209；只錄到隊伍頁，沒有出擊） ----------
+XD = os.path.join(FX, "event_xmas_1209")
+
+
+def xm(n):
+    return json.load(open(os.path.join(XD, n + ".vision.json"), encoding="utf-8"))
+
+
+KING, QUEEN, BEAST = (E.load_stage(s_) for s_ in ("xmas_king", "xmas_queen", "xmas_beast"))
+check("聖誕關卡檔：難度 究極／激究極／究極、隊伍4（聖夜獸沒指定）、smart、標題字",
+      (KING["difficulty"], QUEEN["difficulty"], BEAST["difficulty"]) == ("究極", "激究極", "究極")
+      and (KING["team"], QUEEN["team"], BEAST["team"]) == ("隊伍4", "隊伍4", "")
+      and all(t["aim"] == "smart" and t["source"] == "event" and not t["ss"] for t in (KING, QUEEN, BEAST))
+      and (KING["title_kw"], QUEEN["title_kw"], BEAST["title_kw"]) == ("聖夜之王", "聖誕女王", "聖夜獸"))
+import datetime as _dt  # noqa: E402
+_tw = _dt.timezone(_dt.timedelta(hours=8))
+check("聖誕關卡檔：12/9 指揮艙列得出來、12/18 10:59 之後不列",
+      all(not W.stage_ended(W.stage_file(s_), _dt.datetime(2026, 12, 9, 12, 0, tzinfo=_tw))
+          and W.stage_ended(W.stage_file(s_), _dt.datetime(2026, 12, 18, 10, 59, tzinfo=_tw)) for s_ in ("xmas_king", "xmas_queen", "xmas_beast")))
+from ms.battle import smart as _SM  # noqa: E402
+check("聖誕關卡檔：guide 規則不會被推成特定的出手優先序（auto）",
+      all(_SM.stage_priority(json.load(open(os.path.join(ROOT, "stages", s_ + ".json"), encoding="utf-8")))[0] == "auto"
+          for s_ in ("xmas_king", "xmas_queen", "xmas_beast")))
+
+# 三關互不誤中：每張聖誕畫面上，每一關只認得自己的字（「聖夜之王」「聖夜獸」都含「聖夜」）
+_own = {"xmas_king": ("聖夜之王", "克里斯"), "xmas_queen": ("聖誕女王", "艾蕾波爾"), "xmas_beast": ("聖夜獸", "托納犀諾")}
+_bad = []
+for _f in sorted(os.listdir(XD)):
+    if not _f.endswith(".vision.json"):
+        continue
+    for _t in (KING, QUEEN, BEAST):
+        for _i in E.target_hits(xm(_f[:-12]), _t):
+            if not any(k in _i["text"] for k in _own[_t["id"]]):
+                _bad.append((_f, _t["id"], _i["text"]))
+check("聖誕三關的清單字互不誤中（所有聖誕畫面）", not _bad, _bad)
+for _t, _txt in ((KING, "克里斯稱特"), (KING, "克里斯梅持"), (QUEEN, "艾蕾波爾．瑟蕾絲特"), (QUEEN, "• 艾蕾波爾．瑟蕾絲特"), (BEAST, "托納犀諾")):
+    check(f"聖誕：OCR 實際讀到的「{_txt}」認得是 {_t['id']}", E.name_hit(_txt, _t))
+check("聖誕：別關的字都不算（含只寫「聖夜」）", not any(E.name_hit(x, KING) for x in ("迅叮噹！疾馳雪原的聖夜獸", "托納犀諾", "聖夜", "機甲的聖誕女王"))
+      and not any(E.name_hit(x, BEAST) for x in ("傳遞溫暖的聖夜之王", "克里斯海持", "聖夜"))
+      and not any(E.name_hit(x, QUEEN) for x in ("傳遞溫暖的聖夜之王", "聖夜獸", "聖誕")))
+
+# 難度列：「激究極」不是「究極」，「究極」也不是「激究極」（真實展開畫面）
+check("聖誕：女王展開（激究極）-> 聖夜之王（究極）找不到難度列；聖夜之王展開（究極）-> 女王找不到",
+      not E.difficulty_rows(xm("11_queen_open"), KING) and not E.difficulty_rows(xm("17_king_open"), QUEEN)
+      and [i["text"] for i in E.difficulty_rows(xm("11_queen_open"), QUEEN)] == ["激究極"]
+      and [i["text"] for i in E.difficulty_rows(xm("17_king_open"), KING)] == ["究極"])
+check("聖誕：隊伍頁難度也分得開（真實 32／35）", E.is_target_page(xm("32_king_team"), KING) and E.is_target_page(xm("35_queen_team"), QUEEN)
+      and not E.is_target_page(xm("32_king_team"), dict(KING, difficulty="激究極"))
+      and not E.is_target_page(xm("35_queen_team"), dict(QUEEN, difficulty="究極")))
+
+# 正常：冒險分類 → 清單（看不到就捲）→ 展開 → 難度列 → 單人 → 幫手 → 隊伍頁出擊
+# 隊伍頁真實畫面是「隊伍3」：出擊這一步用 team＝隊伍3 驗證（關卡檔的隊伍4 在下面的換隊測試）
+for tgt, lst, ly, opn, pt, hp, tm in ((KING, "16_list_king", 0.424, "17_king_open", "30_king_playtype", "31_king_helper", "32_king_team"),
+                                      (QUEEN, "10_list_xmas", 0.665, "11_queen_open", "33_queen_playtype", "34_queen_helper", "35_queen_team")):
+    m = M(dict(tgt, team="隊伍3"))
+    sc, a = act(xm("nav_8"), m)
+    check(f"{tgt['id']}：冒險分類（真實）-> 活動冒險圖示", sc == "quest_grid" and near(a, 0.22, 0.528), f"{sc} {a}")
+    sc, a = act(xm("nav_9"), m)
+    check(f"{tgt['id']}：清單頂端看不到（真實）-> 往下捲", sc == "event_list" and a["kind"] == "swipe", f"{sc} {a}")
+    sc, a = act(xm(lst), m)
+    check(f"{tgt['id']}：{lst}（真實）-> 點目標橫幅", sc == "event_list" and near(a, 0.40, ly, 0.005) and "展開" in a["why"], f"{sc} {a}")
+    sc, a = act(xm(opn), m)
+    check(f"{tgt['id']}：{opn}（真實）-> 點「{tgt['difficulty']}」列（不點詳情）", near(a, 0.40, 0.491, 0.005) and f"（{tgt['difficulty']}）" in a["why"], f"{sc} {a}")
+    sc, a = act(xm(pt), m)
+    check(f"{tgt['id']}：{pt}（真實）-> 單人", sc == "play_type" and near(a, 0.271, 0.591, 0.01) and "單人" in a["why"], f"{sc} {a}")
+    sc, a = act(xm(hp), m)
+    check(f"{tgt['id']}：{hp}（真實）-> 大家的過關怪物第一位", sc == "helper" and near(a, 0.45, 0.805, 0.01), f"{sc} {a}")
+    sc, a = act(xm(tm), m)
+    check(f"{tgt['id']}：{tm}（真實，隊伍3）-> 出擊", sc == "team" and near(a, 0.50, 0.812, 0.01) and a["why"].startswith("選擇隊伍：出擊"), f"{sc} {a}")
+for n, y in (("21_list_beast", 0.660), ("list_p4", 0.394), ("list_p3", 0.780)):
+    sc, a = act(xm(n), M(BEAST))
+    check(f"xmas_beast：{n}（真實）-> 點聖夜獸橫幅", sc == "event_list" and near(a, 0.40, y, 0.005), f"{sc} {a}")
+sc, a = act(xm("nav_9"), M(BEAST))
+check("xmas_beast：清單頂端看不到（真實）-> 往下捲", a["kind"] == "swipe", f"{sc} {a}")
+
+# 關卡檔指定隊伍4、畫面是隊伍3：iPhone 7／8 照書庫那套橫向滑（不是出擊）；換到後連續兩張都對才出擊；其他裝置停
+from bond_devices import PROFILES as _PF  # noqa: E402
+_sw = _PF["iphone8"]["library"]["team_swipe"]
+check("farm_event：只有 iPhone 7／8＋A28 會把 team_swipe 交給活動隊伍頁", FE.TEAM_SWIPE_DEVICES == ("iphone7", "iphone8")
+      and FE.TEAM_SWIPE_ACCOUNTS == ("1 羈絆主力/A28 (010160767)",)
+      and all(_PF[d]["library"].get("team_swipe") for d in FE.TEAM_SWIPE_DEVICES))
+for tgt, tm in ((KING, "32_king_team"), (QUEEN, "35_queen_team")):
+    m = M(tgt)
+    m["acc"]["team_swipe"] = _sw
+    acts = [E.step("team", xm(tm), m) for _ in range(2)]
+    check(f"{tgt['id']}：{tm}（真實，隊伍3）、設定隊伍4、iPhone 8 -> 先多看一張、再橫向滑（不出擊）",
+          [x["kind"] for x in acts] == ["wait", "swipe"] and "隊伍4" in acts[1]["why"] and not m.get("sortie")
+          and abs(acts[1]["from"][1] - (0.396 + _sw["dy"])) < 0.005, acts)
+    t4 = [dict(i, text="隊伍4") if i["text"] == "隊伍3" else i for i in xm(tm)]      # 手動重建：同一張隊伍頁把「隊伍3」換成「隊伍4」＝滑過去之後
+    a1, a2 = E.step("team", t4, m), E.step("team", t4, m)
+    check(f"{tgt['id']}：滑到隊伍4（手動重建）-> 再看一張確認、第二張才出擊", a1["kind"] == "wait" and a2["kind"] == "tap" and "出擊" in a2["why"], (a1, a2))
+    m = M(tgt)
+    acts = [E.step("team", xm(tm), m) for _ in range(3)]
+    check(f"{tgt['id']}：{tm}（真實）、設定隊伍4、沒有 team_swipe 的裝置 -> 停、不滑不出擊",
+          acts[-1]["kind"] == "stop" and all(x["kind"] not in ("tap", "swipe") for x in acts), acts)
+# farm_event 的接線：iPhone 8 跑 play_plan，隊伍頁真的會滑（FakeDev 名稱 iphone8）
+_t4 = [dict(i, text="隊伍4") if i["text"] == "隊伍3" else i for i in xm("32_king_team")]
+A28 = "1 羈絆主力/A28 (010160767)"
+dev = FakeDev([xm("32_king_team"), xm("32_king_team"), _t4, _t4, demo("121757"), demo("121902"), demo("121912"), ev("33_home")])
+res = FE.play_plan(dev, [("xmas_king", 1)], A28, "")
+check("farm_event（iPhone 8、A28）聖夜之王：隊伍3 -> 橫向滑一次 -> 隊伍4 確認兩張 -> 出擊、打完",
+      res == (1, 1) and len(dev.drags) == 1 and "橫向滑動" in dev.drags[0][2] and any("出擊" in t[2] for t in dev.taps), f"{res} {dev.drags} {dev.taps}")
+# 反向：別的帳號、沒給 --account（device:...）、iPad／主手機（就算是 A28 的 key）-> 不滑、停、不出擊
+for _name, _key in (("iphone8", "1 羈絆主力/A01 (418615927)"), ("iphone7", "3 小帳/B01"), ("iphone8", "device:iphone8"),
+                    ("ipad", A28), ("main16pm", A28), ("ipad", "device:ipad"), ("main16pm", "device:main16pm")):
+    dev = FakeDev([xm("32_king_team")] * 8)
+    dev.name = _name
+    dev.pixel = lambda x, y: None              # 主手機會取道具色：讀不到色就不動道具
+    try:
+        FE.play_plan(dev, [("xmas_king", 1)], _key, "")
+        _r = "沒有停"
+    except FE.RoundFailed as e:
+        _r = str(e)
+    check(f"farm_event（{_name}、{_key}）聖夜之王隊伍3、設定隊伍4 -> 不滑、停、不出擊",
+          "隊伍4" in _r and not dev.drags and not any("出擊" in t[2] for t in dev.taps), f"{_r} {dev.drags} {dev.taps}")
+
+# 走錯關卡：女王的隊伍／幫手頁不幫聖夜之王出擊，反之亦然（先等、再停，全程不點）
+for tgt, pages in ((KING, ("34_queen_helper", "35_queen_team")), (QUEEN, ("31_king_helper", "32_king_team"))):
+    for n in pages:
+        m = M(dict(tgt, team=""))
+        acts = [E.step(E.classify(xm(n)), xm(n), m) for _ in range(5)]
+        check(f"{tgt['id']}：{n}（真實，是另一關）-> 先等、最後停，不點", acts[-1]["kind"] == "stop"
+              and all(x["kind"] in ("wait", "stop") for x in acts), acts[-1])
+
+# 危險不點：接關／寶珠畫面
+_it = json.load(open(os.path.join(ROOT, "tools", "fixtures", "training", "live1119", "iphone7_continue_orbs.vision.json"), encoding="utf-8"))
+for tgt in (KING, QUEEN, BEAST):
+    sc, a = act(_it, M(tgt))
+    check(f"{tgt['id']}：選單中看到接關／寶珠 -> 停止、不點", sc == "danger" and a["kind"] == "stop" and a.get("fatal"), f"{sc} {a}")
+    sc, a = act(_it, M(tgt, battled=True))
+    check(f"{tgt['id']}：戰鬥中跳出接關窗 -> 打輸、不點", a["kind"] == "lost", f"{sc} {a}")
+
+# 限制冒險彈窗（真實 22_beast_open：〔設定 (0.277, 0.672)〕〔取消 (0.719, 0.672)〕；按取消後 23_beast_cancel）
+SET_X = 0.277
+
+
+def not_setting(a):
+    return a["kind"] != "tap" or (a["x"] > 0.5 and "設定" not in a["why"].replace("不按「設定」", ""))
+
+
+check("限制冒險（真實）-> limited_quest；清單上的「限制-女5以下限定」橫幅不算",
+      E.classify(xm("22_beast_open")) == "limited_quest"
+      and all(E.classify(xm(n)) == "event_list" for n in ("21_list_beast", "list_p3", "23_beast_cancel", "16_list_king")))
+for tgt in (BEAST, KING):
+    m = M(tgt)
+    sc, a1 = act(xm("22_beast_open"), m)
+    sc2, a2 = act(xm("23_beast_cancel"), m)
+    check(f"限制冒險（真實，目標 {tgt['id']}）-> 只點「取消」、回清單後停（原因寫★5 以下好友幫手）",
+          near(a1, 0.719, 0.672, 0.005) and not_setting(a1) and a1.get("keep") == "limited_quest"
+          and a2["kind"] == "stop" and "★5" in a2["why"] and "好友幫手" in a2["why"], (a1, a2))
+m = M(BEAST)
+acts = [E.step("limited_quest", xm("22_beast_open"), m) for _ in range(4)]
+check("限制冒險：按了取消視窗還在 -> 最多再按一次、之後停，全程不點設定",
+      [x["kind"] for x in acts[:3]] == ["tap", "tap", "stop"] and all(not_setting(x) for x in acts), acts)
+_noc = [i for i in xm("22_beast_open") if i["text"] != "取消"]       # 手動重建：拿掉「取消」（只剩「設定」）
+m = M(BEAST)
+acts = [E.step(E.classify(_noc), _noc, m) for _ in range(E.LIMITED_WAIT_MAX + 2)]
+check("限制冒險（拿掉取消，手動重建）-> 仍是限制冒險、等幾張後停，絕不點設定、不推位置",
+      E.classify(_noc) == "limited_quest" and acts[-1]["kind"] == "stop" and not any(x["kind"] == "tap" for x in acts), acts)
+_sw2 = [dict(i, x=1 - i["x"]) if i["text"] in ("設定", "取消") else i for i in xm("22_beast_open")]   # 手動重建：左右對調
+check("限制冒險（左右對調，手動重建）-> 不點左邊的「取消」", not any(x["kind"] == "tap" for x in
+      [E.step("limited_quest", _sw2, M(BEAST)) for _ in range(3)]))
+check("限制冒險：不會被當成一般彈窗（popup／info_popup 會點 OK 類按鈕）", E.classify(xm("22_beast_open")) not in ("popup", "info_popup"))
+# 整段重播（play_stage）：清單 -> 展開聖夜獸 -> 限制冒險只按取消 -> 停
+dev = FakeDev([xm("21_list_beast"), xm("21_list_beast"), xm("22_beast_open"), xm("23_beast_cancel")])
+try:
+    F.play_stage(dev, {"target": BEAST}, "", screens=E, timeout_s=900, stopped_fn=lambda: False, log_fn=lambda m_: None)
+    r = "沒有停"
+except BL.RoundFailed as e:
+    r = str(e)
+check("限制冒險整段重播（真實）：展開聖夜獸 -> 只按取消 -> 停，沒有任何一下在左半邊（設定）",
+      "★5" in r and len(dev.taps) == 2 and "展開" in dev.taps[0][2] and near({"kind": "tap", "x": dev.taps[1][0], "y": dev.taps[1][1]}, 0.719, 0.672, 0.005)
+      and not any(abs(t[0] - SET_X) < 0.1 and abs(t[1] - 0.672) < 0.03 for t in dev.taps), (r, dev.taps))
+
 print("\nALL TESTS PASSED" if not FAILS else f"\n{len(FAILS)} FAILED")
 sys.exit(1 if FAILS else 0)

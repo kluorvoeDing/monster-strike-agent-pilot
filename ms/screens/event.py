@@ -12,6 +12,7 @@
 戰鬥、結算沿用訓練冒險（training_screens／farm_training.play_stage）。
 
 不點：清單 y > 0.86（期間限定禮包、商店分頁）、橫幅右邊的「詳情」、隊伍頁的道具與骰子／硬幣鈕。
+限制冒險（★5 以下限定）彈窗：只點「取消」、絕不點「設定」，然後停止這一場（limited_step）。
 EXTRA CHANCE（追加關卡）：一律按「放棄」（只刷指定的關卡）；疊著連線中先等 3 張、之後讀得到「放棄」照點；找不到「放棄」等幾張就停（give_up_button）。
 """
 import re
@@ -186,6 +187,50 @@ def give_up_button(items: List[Item]) -> Optional[Item]:
     return None
 
 
+# ---------- 限制冒險彈窗（★5 以下限定的關卡）----------
+# 真實畫面：tools/fixtures/event_xmas_1209/22_beast_open（2026-12-09 iPhone 8 點「迅叮噹！疾馳雪原的聖夜獸」橫幅）：
+#   「限制冒險」(0.496, 0.470)／「遊玩前請先設定女5以下好友幫手角色！」／「可以從隊伍編組或好友幫手角色頁面設定！」
+#   〔設定 (0.277, 0.672)〕〔取消 (0.719, 0.672)〕；按取消後回到清單（23_beast_cancel）。
+# 「設定」會改遊戲裡的好友幫手（紅線 6：改遊戲設定先問），絕不點；只點 OCR 讀到的「取消」，然後停止這一場。
+# 「★」會被讀成「女／太／大／*」，所以只認「以下限定」「好友幫手」，不認星號。
+LIMITED_CANCEL_MAX = 2     # 「取消」按了視窗還在：最多送幾次，之後只停不點
+LIMITED_WAIT_MAX = 3       # 還沒讀到「取消」：最多等幾張就停（不推位置、不盲點）
+LIMITED_WHY = "限制冒險（★5 以下限定）：需要使用者先在遊戲裡設定★5 以下好友幫手角色與隊伍，腳本不按「設定」"
+
+
+def is_limited_quest(items: List[Item]) -> bool:
+    """「限制冒險〔設定〕〔取消〕」視窗：標題「限制冒險」在畫面中間，而且內文有「好友幫手」或「以下限定」。
+    清單橫幅上的「限制-女5以下限定」沒有「限制冒險」，不算。"""
+    title = any("限制冒險" in norm(i["text"]) and 0.30 <= i["y"] <= 0.65 and 0.25 <= i["x"] <= 0.75 for i in items)
+    txt = "".join(norm(i["text"]) for i in items)
+    return title and ("好友幫手" in txt or "以下限定" in txt)
+
+
+def limited_cancel(items: List[Item]) -> Optional[Item]:
+    """限制冒險視窗右邊的「取消」：文字（去掉標點）剛好是「取消」、在右半邊、和視窗按鈕同一帶。讀不到回 None（不用「設定」推位置）。"""
+    return next((i for i in items if _bare(i["text"]) == "取消" and i["x"] > 0.5 and 0.55 <= i["y"] <= 0.85), None)
+
+
+def limited_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Optional[Action]:
+    """限制冒險視窗：只點「取消」，之後不管看到什麼（回清單、載入）都停止這一場。不相干的畫面回 None。
+    危險畫面回 None，交給原本的危險處理（fatal）。單人（step）與連線（coop.step，加入者也一樣）都先呼叫這裡。"""
+    if screen == "danger":
+        return None
+    if screen != "limited_quest":
+        return stop(f"{LIMITED_WHY}；已按「取消」，停止") if mem.get("limited_cancel") else None
+    b = limited_cancel(items)
+    if not b:
+        w = mem["limited_wait"] = mem.get("limited_wait", 0) + 1
+        if w > LIMITED_WAIT_MAX:
+            return stop(f"{LIMITED_WHY}；讀不到「取消」，不點、停止")
+        return wait("限制冒險視窗：還沒讀到「取消」，再看一張（絕不點「設定」）")
+    n = mem["limited_taps"] = mem.get("limited_taps", 0) + 1
+    if n > LIMITED_CANCEL_MAX:
+        return stop(f"{LIMITED_WHY}；按了「取消」視窗還在，停止")
+    mem["limited_cancel"] = True
+    return dict(tap(b, "限制冒險（★5 以下限定）：按「取消」（不按「設定」，不改好友幫手）"), keep="limited_quest")
+
+
 def classify(items: List[Item]) -> str:
     base = T.classify(items)
     # 這些視窗疊在 EXTRA CHANCE 上時照自己的規則處理，不能被當成 EXTRA CHANCE 去點右邊的鈕：
@@ -193,6 +238,8 @@ def classify(items: List[Item]) -> str:
     # location_prompt 是 iOS 系統窗（一定在最上層），右半邊 y≈0.64 是「允許一次」
     if base in ("danger", "conn_error", "box_full", "empty_team", "ios_home", "location_prompt"):
         return base
+    if is_limited_quest(items):
+        return "limited_quest"      # 比 popup／info_popup／清單都先判斷：這個視窗的左鈕是「設定」，絕不能被當一般彈窗點
     txt = "".join(norm(i["text"]) for i in items)
     # 追加關卡的視窗蓋在結算上：底下的「獲得經驗值」等字會讓它被當成結算去點 OK／點畫面，所以要比結算先判斷
     if "EXTRACHANCE" in txt.upper() or ("追加關卡" in txt and (has(items, "放棄") or give_up_button(items))):
@@ -521,6 +568,9 @@ def step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Action:
         if mem.get("battled") and not mem.get("cleared"):
             return {"kind": "lost", "why": "打輸了（接關畫面）：不點，關掉遊戲"}
         return stop("危險畫面（接關／購買／寶珠）：不點、停止", fatal=True)
+    lim = limited_step(screen, items, mem)
+    if lim:
+        return lim
     if mem.get("defeated") and not mem.get("cleared") and screen in (
             "home", "menu_other", "quest_grid", "event_list", "play_type", "helper", "team"):
         return {"kind": "lost", "why": "打輸了，已撤退回選單（沒吃奇蹟罐、沒接關）"}
@@ -589,7 +639,8 @@ def step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Action:
                   and 0.35 <= i["x"] <= 0.65 and 0.55 <= i["y"] <= 0.90), None)
         if not b:
             return wait("選擇隊伍：等「出擊」")
-        bad = team_check(items, mem, tgt) or items_step(items, mem, tgt, b["y"])
+        # 換隊滑動只在量過位置的裝置（iPhone 7／8，farm_event 放進 acc["team_swipe"]）；其他裝置隊伍不符就停
+        bad = team_check(items, mem, tgt, mem["acc"].get("team_swipe")) or items_step(items, mem, tgt, b["y"])
         if bad:
             return bad
         mem["sortie"] = True

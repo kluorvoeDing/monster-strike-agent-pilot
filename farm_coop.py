@@ -41,6 +41,7 @@ from ms.battle import loop as F  # noqa: E402   共用戰鬥 helper（RoundFaile
 import shot_log  # noqa: E402
 import tactics as TC  # noqa: E402
 from ms.battle import smart as SM  # noqa: E402
+from ms.battle import tap_guard as TG  # noqa: E402
 import battle_eyes as BE  # noqa: E402
 from battle_eyes import battle_no  # noqa: E402
 from account_runner import jload  # noqa: E402
@@ -58,6 +59,10 @@ HOST_LOBBY_S = 180          # 房主開好房間後最多等其他台 3 分鐘�
 STRANGER_S = 45             # 房裡人數到了（或太多）、卻不是剛好我們這幾台，超過這麼久＝有別人進來
 FRESH_S = 20                # 「我在房間裡」的回報多久內算數
 HALT_GRACE_S = 25           # 別台出問題時，已經在房間或剛按開始的裝置再看這麼久：萬一開打了就打完
+# 連點沒進展即停（AGENTS 紅線 5，ms/battle/tap_guard.TapGuard，和單人 loop 同一套）：每台每場一個。
+# 加入者在募集名單「還沒有房間」時每 5 張按一次「重新搜尋」，screen 一直是 room_list、位置也一樣，是正常的等房間，
+# 不交給 guard（不記入、也不打斷歷史）；它仍受原本的 same_tap 豁免與 PRE_TIMEOUT_S 等房間上限管。
+GUARD_EXEMPT_WHY = ("募集名單：還沒有房間",)
 NO_TURN_S = 90.0            # 開打後這麼久都沒輪到自己或找不到目標：留一張圖、寫日誌（不亂拉；多人房有倒數，別人會繼續打）
 BURST_S = 5.0               # 兩人房：出手後連拍這麼久（只截圖找球號、不做文字辨識；只有截圖便宜的小帳手機）
 DUO_RESHOOT_S = 18.0        # 兩人房：同一顆球隔這麼久才重拉（一顆球含友情技約 15 秒，8 秒時多半還在飛）
@@ -282,6 +287,7 @@ def _play_round(dev: Any, acc: Dict[str, Any], key: str, mem: Dict[str, Any], re
     last_shot = 0.0
     shot_slot: Optional[int] = None       # 上一發是哪一顆；確定輪到別顆就清掉
     eyes = BE.Eyes(dev.name, dev.rect if hasattr(dev, "rect") else D.GAME_RECTS[dev.name])
+    guard = TG.TapGuard()                 # 同一點第 5 次、兩點交替第 5 輪（screen 沒換）就停，那一下不送出
     kept: set = set()
     prev = time.time()
     seen = SEEN.setdefault(dev.name, {})
@@ -327,6 +333,7 @@ def _play_round(dev: Any, acc: Dict[str, Any], key: str, mem: Dict[str, Any], re
         looks += 1
         now = time.time()
         screen = C.classify(items)
+        guard.observe(screen)                # screen 名稱換了＝有進展（含等待畫面）：連點歷史清空
         note_screen(dev.name, screen)
         if screen in ("room_list", "team", "lobby", "recruit_method", "battle", "clear", "result", "room_closed", "info_popup", "badge_full") and screen not in kept:
             kept.add(screen)
@@ -488,6 +495,12 @@ def _play_round(dev: Any, acc: Dict[str, Any], key: str, mem: Dict[str, Any], re
             if same_tap >= 5 and not act["why"].startswith(("開場動畫", "結算", "募集名單：還沒有房間")):
                 dev.keep("coop_same_tap")
                 raise F.RoundFailed(f"同一個位置點了 5 次畫面都沒變（{act['why']}）")
+            if not act["why"].startswith(GUARD_EXEMPT_WHY):
+                # 放在 new_room()、started 之前：guard 停下時那一下沒送出，也不留下「開過房／按過開始」的狀態
+                loop_why = guard.check(screen, act["x"], act["y"], act["why"])
+                if loop_why:
+                    dev.keep("tap_loop")
+                    raise F.RoundFailed(loop_why)
             if host and "出擊開房" in act["why"]:
                 new_room()                       # 先清再點：加入者可能馬上就進房
             if host and act["why"] in (C.START_WHY, "最終確認：是"):
