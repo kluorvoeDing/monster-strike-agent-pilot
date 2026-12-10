@@ -84,7 +84,7 @@
     - 條件全部成立才用：`elim_candidates` 剩剛好一個框、信心 ≥`ALLY_MIN` 0.70（0.30＝`ALLY_FLOOR` 以上的別的框都算競爭者，多一個就不用）；框中心在 field 內（外放 `ELIM_FIELD_PAD_U` 10u）、離已知三顆球心 ≥`ELIM_NEAR_U` 80u；上一張（同回合同一顆）也剩一個框、兩框中心每軸差 ≤`ELIM_STILL_U`（9u，同 `still()` 的 `STILL`）。
     - 位置記在截圖時間 −`ELIM_T_EPS` 1 ms：之後任何標籤、放大文字找到 k 一律蓋過它；只補空位，永遠不拿來重拉（`still()` 要 pos 時間＝seen_t）、不餵 `ball_tracker`。下一張沒有再確認（剩 0、2 個、框動了、偵測失敗）就收回，每張重新確認。
     - 連線：兩人房另一台這一回合真的看到的位置蓋過自己的消除法位置（`farm_coop`）。日誌（「暫用 ONNX消除法…」）寫進 event.log（連線、單人）／bond.log（刷羈絆）；這一發的 `why`／文字加「（位置：ONNX消除法）」（`loop.ELIM_NOTE`，`shots.jsonl` 的 `src` 也寫）。`shots.jsonl` 的 `seen` 不放消除法位置（`loop.real_seen`；`balls`／`src` 照寫），這些發不進 `score_route`、`compare_film` 這類乾淨樣本工具。
-    - 驗證（離線，**沒有實機驗證**）：12/10 停下的 13 次「找不到自己的球」中 12 次有截圖（`tools/fixtures/top_ball_1210/`），救回 6 次事件（7 張，離人工球心 ≤18u），其餘 5 次安全放棄（疊球、已知 <3 顆、離已知球 <80u），1 次無截圖。留一法（12/9 20:00 後 453 張中 381 張四顆都找得到，1524 例單張）：正確 1397、放棄 123、偏 20～29u 4 例（同一顆球）、認錯 0。兩張連續的離線樣本 0 對（兩張規則只有 03:43 iPad 一對驗證）。`tools/eval_ally_elim.py`、`tools/test_ally_elim.py`。
+    - 驗證（離線，**沒有實機驗證**）：12/10 停下的 13 次「找不到自己的球」中 12 次有截圖（`tools/fixtures/top_ball_1210/`），救回 6 次事件（7 張，離人工球心 ≤18u），其餘 5 次安全放棄（疊球、已知 <3 顆、離已知球 <80u），1 次無截圖。留一法（12/9 20:00 後 453 張中 381 張四顆都找得到，1524 例單張）：正確 1397、放棄 123、偏 20～29u 4 例（同一顆球）、認錯 0。兩張連續的離線樣本 0 對（兩張規則只有 03:43 iPad 一對驗證）。2026-12-10 iPhone 8 `xmas_queen` 實機 1 場球號都讀得到，消除法沒有觸發，仍無實機觸發樣本。`tools/eval_ally_elim.py`、`tools/test_ally_elim.py`。
 - **選目標**（`tactics.choose`）：設定的目標 → 最近隊友 → 最近小怪或 BOSS，換目標要寫原因。`aim` 可選 `ally`／`slot`／`lucifer`／`route`／`combo`；`route`／`smart` 只在有 `field` 的裝置（iPhone 7／8、main16pm、ipad）。
 - **撞兩隊友**（`route_planner.combo`，出手前就規劃）：
   - 第一層 short：前 700u、球心 ≤55u、前後 1° 都碰到同一組 ≥2 顆；反射或不知道球型只算到第一隻看得到的敵人。
@@ -115,7 +115,7 @@
 - **前處理**：先 `view.load` 成寬 750 的遊戲圖，再 letterbox 到 640（長邊等比縮、灰 114 補邊），和訓練完全一樣，不能直接丟原始截圖；補邊每次推論都重設。
 - **開關**：`MS_USE_ONNX`（預設 1；`0` 全關，每次呼叫都重讀）；`MS_BOARD_MODEL=v1／v2／v3`（預設最高可用版；指定的那版檔案不齊就照預設順序退回）。`view.targets()` 只在「該關沒有 BOSS 樣板檔」時才加入 ONNX BOSS，有樣板的關卡行為不變。
   - 採用：信心 ≥0.50 直接用；0.30～0.50 要有上方紫色大血條；框裡有小血條的不算。碰撞半寬 ＝ `ONNX_BOSS_K`（0.55）×（框半寬＋框半高）／2。
-- **耗時**：v3 與 v2 同架構同輸入，推論耗時相同（12/10 高負載下兩者皆 33 ms 中位數；閒置基線 16～18 ms 見 v2：純 onnxruntime 單幀中位數，`detect()` 含前處理與 NMS 約 21 ms，M4、CPU 4 執行緒）。
+- **耗時**：v3 與 v2 同架構同輸入，推論耗時相同（12/10 閒置時純 onnxruntime 單幀中位數兩者皆 17.2 ms；高負載下皆 33 ms；`detect()` 含前處理與 NMS 約 21 ms，M4、CPU 4 執行緒）。
 - **v3 基線**（資料集 959 張，train 739／val 220；iphone8 450、main16pm 182、ipad 150、iphone7 156；新圖 230 張來自 12/9–12/10 聖夜之王／聖誕女王四台與刷羈絆；Gemini 自動標註 prompt v6，10 張 main16pm 因 Gemini 月花費上限未標；12/10 的 13 次「找不到自己的球」所在的 12 個房間整組放 val，`ml_work/dataset_v3/holdout_groups.json`）：
   - 同一工具同一標準答案（`tools/vision/eval_onnx_v3.py`）v2→v3 AP50：boss 0.969→0.966、enemy 0.968→0.984、weakpoint 0.922→0.947、warp 0.888→0.899、block 0.914→0.941、gravity 0.796→0.852、shield 0.881→0.924、heart 0.895→0.899；新可用 mine 0→0.995（255 框／5 場次／4 台）、damage_wall 0→0.976（118 框／10 場次／4 台）、ally ―→0.984（839 框，P 0.978、R 0.960）。ultralytics val mAP50 全類 0.938。
   - 各裝置 mAP50（11 共同類）：ipad 0.863、iphone7 0.978、iphone8 0.960、main16pm 0.675（main16pm val 只有 28 張）。
@@ -126,7 +126,7 @@
   - 標註是 Gemini 自動標註，沒有人工逐框校正；指標是對自動標註的一致度，不等於真實準度。
   - 新聖誕圖除 holdout 房間外都在 train，xmas 評測偏樂觀；`mine` 的 val 只有 5 個場次（多為聖誕女王）。
   - BOSS 框是整張立繪，碰撞半寬用係數 0.55 估，誤差約 29 u。
-  - 盾牌只有 iPhone 8 一張實圖（`tools/fixtures/smart_1207/200037_002_before.jpg`）驗證；`move_panel` 沒有可信實測；傷害壁、地雷只有離線評估（§6），沒有實機驗證。
+  - 盾牌只有 iPhone 8 一張實圖（`tools/fixtures/smart_1207/200037_002_before.jpg`）驗證；`move_panel` 沒有可信實測；傷害壁、地雷：2026-12-10 iPhone 8 `xmas_queen` 實機 1 場（過關，5 發）出手前畫面兩段光屬傷害壁、7～8 個地雷都框對；扣分效果只有離線評估（§6）。
   - **v3 門檻檢查**（一輪，v3 val、引擎門檻）：boss／enemy／weakpoint／warp／gravity／shield 在同門檻下 v3 ≥ v2；mine @0.45 P 0.992／R 0.988、damage_wall @0.45 P 0.924／R 0.932。**退步**：heart @0.45 R 0.947→0.711（P 0.692→0.900；iPad 10/10→5/10，降門檻也補不回，最多 0.842）、block @0.50 R 0.885→0.769（只 26 框，樣本少）。門檻沒改；殘血吃愛心（§6）在 v3 下較少觸發，要補愛心資料重訓。
   - 書庫陷阱關「極」難度友情技常 1 發清場，敵人來不及放陷阱，所以另開收圖模式（`ms/battle/collect.py`，拖回合）。iPad `warp` 仍無可信實測。
 - **重訓（v3）**：`python3 tools/vision/build_dataset.py --version v3`（會重選圖，平常只跑 convert）→ `python3 tools/vision/auto_label_gemini.py label --version v3`（花 API 費用）→ `python3 tools/vision/auto_label_gemini.py convert --version v3` → `.venv-ml/bin/python tools/vision/train_yolo.py --version v3` → `python3 tools/vision/eval_onnx_v3.py --onnx A B --by-device`；QA 工具 `tools/vision/ally_qa_v3.py`、`tools/vision/audit_v3.py`。`.venv-ml/`、`ml_work/`、`.env` 都不進版控。
