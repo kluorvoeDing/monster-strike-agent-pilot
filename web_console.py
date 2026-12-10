@@ -625,14 +625,17 @@ def battle_accounts() -> List[Dict[str, Any]]:
 
 
 def battle_state() -> Dict[str, Any]:
-    ev = event_state()
+    lines = _tail(EVENT_LOG, 3000)
+    ev = event_state(lines)
     boards = {}
     for d in BATTLE_DEVICES:      # 每台最後一張出手前的畫面（待機時左邊顯示它，不顯示舊腳本的決策圖）
         fn = os.path.join(EVENT_BOARD_DIR, f"{d}_board.png")
         if os.path.isfile(fn):
             boards[d] = int(os.path.getmtime(fn))
-    return {"coop": {"hosts": list(COOP_HOSTS), "smalls": list(EVENT_SMALLS)}, "event": ev, "boards": boards, "farm": farm_running(), "in_use": device_users(), "accounts": battle_accounts(),
-            "usb": {n: BOND_DEVICE_UDIDS[n] in usb_ids() for n in BATTLE_DEVICES},
+    users, ids = device_users(), usb_ids()
+    return {"coop": {"hosts": list(COOP_HOSTS), "smalls": list(EVENT_SMALLS)}, "event": ev, "boards": boards, "farm": farm_running(), "in_use": users, "accounts": battle_accounts(),
+            "usb": {n: BOND_DEVICE_UDIDS[n] in ids for n in BATTLE_DEVICES},
+            "link": device_links(ids, users, lines[-400:]), "usb_error": usb_error(),     # link：usb／wifi／""（都沒有在線證據）
             "last_event": run_summary(EVENT_LOG, ev["running"])}
 
 
@@ -733,10 +736,7 @@ def bond_state() -> Dict[str, Any]:
                         "screen": d.get("screen") if fresh else None,
                         "action": d.get("action") if fresh else None,
                         "account": d.get("account") if name in BOND_SMALLS else None})
-    log = []
-    if os.path.isfile(BOND_LOG):
-        with open(BOND_LOG, encoding="utf-8") as f:
-            log = [l.rstrip("\n") for l in f.readlines()[-60:]]
+    log = _tail(BOND_LOG, 60)             # bond.log 快 10 MB：從檔尾讀
     return {"running": running, "paused": bool(cfg.get("paused")), "mode": mode, "group": "、".join(groups),
             "today": today, "accounts": rows, "limit": int(cfg.get("round_limit") or 0),
             "groups": [{"name": g, "n": n, "on": g in groups} for g, n in bond_groups().items()], "extra": len(extra),
@@ -804,15 +804,13 @@ def event_running() -> bool:
     return bool(out.stdout.strip())
 
 
-def event_state() -> Dict[str, Any]:
-    """活動冒險卡片：每關今天過幾場、累計幾場、最後一行日誌、哪些裝置接著。"""
+def event_state(lines: Optional[List[str]] = None) -> Dict[str, Any]:
+    """活動冒險卡片：每關今天過幾場、累計幾場、最後一行日誌、哪些裝置接著。lines＝呼叫端已經讀好的 event.log 尾巴（省一次讀檔）。"""
     import datetime as _dt
     today = (_dt.datetime.now(_dt.timezone(_dt.timedelta(hours=8))) - _dt.timedelta(hours=4)).strftime("%Y-%m-%d")
     led = _read_json(EVENT_LEDGER) if os.path.isfile(EVENT_LEDGER) else {}
-    lines = []
-    if os.path.isfile(EVENT_LOG):
-        with open(EVENT_LOG, encoding="utf-8") as f:
-            lines = [l.rstrip("\n") for l in f.readlines()[-3000:]]
+    if lines is None:
+        lines = _tail(EVENT_LOG, 3000)    # 從檔尾讀（event.log 好幾 MB，不整個讀進來）
 
     def game_day(l: str) -> str:
         m = re.match(r"\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\]", l)
@@ -993,8 +991,7 @@ def training_state() -> Dict[str, Any]:
     failed = sum(1 for k in paths if led.get(k, {}).get("status") in ("failed", "fatal", "no_stamina") and led[k].get("date") == today)
     clears, last = 0, ""
     if os.path.isfile(TRAINING_LOG):
-        with open(TRAINING_LOG, encoding="utf-8") as f:
-            lines = [l.rstrip("\n") for l in f.readlines()[-3000:]]
+        lines = _tail(TRAINING_LOG, 3000)     # training.log 好幾 MB：從檔尾讀
         clears = sum(1 for l in lines if l.startswith(f"[{today}") and "打完回到主選單" in l)
         tail = [l for l in lines[-40:] if "-> " not in l]
         last = tail[-1] if tail else ""
@@ -1028,12 +1025,21 @@ def gacha_active(now: Any = None) -> bool:
 
 def usb_ids() -> List[str]:
     if time.time() - _usb_cache["t"] > 10:
+        err = ""
         try:
             out = subprocess.run(["idevice_id", "-l"], capture_output=True, text=True, timeout=4).stdout.split()
-        except Exception:
-            out = []
-        _usb_cache.update(t=time.time(), ids=out)
+        except FileNotFoundError:
+            out, err = [], "找不到 idevice_id，沒辦法偵測 USB"
+        except Exception as e:
+            out, err = [], f"偵測 USB 失敗（{type(e).__name__}）"
+        _usb_cache.update(t=time.time(), ids=out, err=err)
     return _usb_cache["ids"]
+
+
+def usb_error() -> str:
+    """上一次 usb_ids() 偵測失敗的原因（空字串＝正常）。失敗時前端不能把每台都標「沒接」。"""
+    usb_ids()
+    return _usb_cache.get("err") or ""
 
 
 def gacha_state() -> Dict[str, Any]:
@@ -1062,8 +1068,7 @@ def gacha_state() -> Dict[str, Any]:
                      "time": r.get("time"), "reason": r.get("reason")})
     last = ""
     if os.path.isfile(GACHA_LOG):
-        with open(GACHA_LOG, encoding="utf-8") as f:
-            lines = [l.rstrip("\n") for l in f.readlines()[-30:] if "-> tap" not in l and "-> drag" not in l]
+        lines = [l for l in _tail(GACHA_LOG, 30) if "-> tap" not in l and "-> drag" not in l]
         last = lines[-1] if lines else ""
     ids = usb_ids()
     return {"active": True, "running": gacha_running(), "day": day, "total": total, **cnt,
@@ -1121,10 +1126,139 @@ def hero_running() -> bool:
 
 
 def _tail(path: str, n: int = 4000) -> List[str]:
-    if not os.path.isfile(path):
+    """檔案最後 n 行（和 readlines()[-n:] 一樣，但從檔尾往前讀；event.log/bond.log 有好幾 MB，每秒全讀太浪費）。"""
+    if n <= 0 or not os.path.isfile(path):
         return []
-    with open(path, encoding="utf-8", errors="replace") as f:
-        return [l.rstrip("\n") for l in f.readlines()[-n:]]
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            end = f.tell()
+            pos, buf, block = end, b"", 65536
+            while pos > 0:
+                step = min(block, pos)
+                pos -= step
+                f.seek(pos)
+                buf = f.read(step) + buf
+                # 要 n 行完整的行：最後一行可能沒有換行，所以多找一個換行當前一行的結尾
+                if buf.count(b"\n", 0, len(buf) - 1 if buf.endswith(b"\n") else len(buf)) >= n:
+                    break
+                block = min(block * 2, 4 << 20)
+    except OSError:
+        return []
+    if not buf:
+        return []
+    lines = buf.split(b"\n")
+    if buf.endswith(b"\n"):
+        lines.pop()                 # 檔尾的換行不算一行（readlines 也不會多一個空行）
+    if pos > 0:
+        lines = lines[1:]           # 第一段可能是半行（也可能切在 UTF-8 字中間）：不要
+    return [l.decode("utf-8", errors="replace").rstrip("\r") for l in lines[-n:]]
+
+
+# ---------- 底部日誌列（2026-12-11）：跟著正在跑的任務讀即時日誌，不再讀 10/31 停用舊腳本寫的 telemetry.json ----------
+LOG_LABEL = {"event": "活動", "bond": "羈絆", "training": "訓練", "farm": "刷關"}
+LOG_TS = re.compile(r"^\[(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d)\]|^(\d{4}-\d\d-\d\d) \[(\d\d:\d\d:\d\d)\]")
+LOGBAR_LINES = 40
+_run_cache: Dict[str, Tuple[float, bool]] = {}
+
+
+def log_paths() -> Dict[str, str]:
+    """日誌列的來源（每次重算：測試會換掉路徑）。event/training 在程式資料夾，bond/farm 在資料資料夾。"""
+    return {"event": EVENT_LOG, "bond": BOND_LOG, "training": TRAINING_LOG, "farm": FARM_LOG_PATH}
+
+
+def log_line_time(line: str) -> Optional[float]:
+    """行首時間 → epoch 秒（本機時區）。event/bond/training：「[2026-12-11 02:43:57]」；farm.log：「2026-10-31 [18:10:29]」。"""
+    m = LOG_TS.match(line or "")
+    if not m:
+        return None
+    day, hms = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
+    try:
+        return time.mktime(time.strptime(f"{day} {hms}", "%Y-%m-%d %H:%M:%S"))
+    except (ValueError, OverflowError):
+        return None
+
+
+def _running_cached(name: str, fn: Any, ttl: float = 3.0) -> bool:
+    """pgrep 的結果留 3 秒：日誌列每秒問一次，不必每秒開好幾個 pgrep。"""
+    hit = _run_cache.get(name)
+    if hit and time.time() - hit[0] < ttl:
+        return hit[1]
+    try:
+        on = bool(fn())
+    except Exception:
+        on = False
+    _run_cache[name] = (time.time(), on)
+    return on
+
+
+def pick_log(src: str, event_on: bool, bond_on: bool) -> str:
+    """選哪個日誌：指定了就用指定的；自動＝活動/連線在跑→event、羈絆在跑→bond、都沒跑→四個裡最近寫過的那個。"""
+    paths = log_paths()
+    if src in paths:
+        return src
+    if event_on:
+        return "event"
+    if bond_on:
+        return "bond"
+    have = [(os.path.getmtime(p), k) for k, p in paths.items() if os.path.isfile(p)]
+    return max(have)[1] if have else "event"
+
+
+def logbar_state(src: str = "auto") -> Dict[str, Any]:
+    """{src, label, auto, lines, t, live}：t＝最後一行行首的時間（解析不到用檔案修改時間），live＝那個任務正在跑。"""
+    runners = {"event": event_running, "bond": bond_running, "training": training_running, "farm": farm_running}
+    event_on = _running_cached("event", event_running)
+    bond_on = _running_cached("bond", bond_running)
+    key = pick_log(src, event_on, bond_on)
+    path = log_paths()[key]
+    lines = _tail(path, LOGBAR_LINES)
+    t = next((x for x in (log_line_time(l) for l in reversed(lines)) if x), None)
+    if t is None and os.path.isfile(path):
+        t = os.path.getmtime(path)
+    live = {"event": event_on, "bond": bond_on}.get(key)
+    if live is None:
+        live = _running_cached(key, runners[key])
+    return {"src": key, "label": LOG_LABEL[key], "auto": src not in LOG_LABEL, "lines": lines, "t": t, "live": live}
+
+
+# ---------- 裝置在線（2026-12-11）：主手機、iPad 走 iphone-use（Wi-Fi），idevice_id 看不到不代表沒接 ----------
+ONLINE_SECS = 120
+
+
+def device_links(ids: List[str], users: Dict[str, str], log_lines: List[str], now: Optional[float] = None) -> Dict[str, str]:
+    """{裝置: "usb" | "wifi" | ""}。沒有 USB 時，有下列任一在線證據就算 Wi-Fi 在線：
+    裝置鎖有人拿著且 event_status.json 的 meta[裝置].t 在 120 秒內；.debug_captures/event/<裝置>_board.png 120 秒內更新過；
+    event.log 最近 120 秒內有「[裝置]」開頭的行。"""
+    now = time.time() if now is None else now
+    meta: Dict[str, Any] = {}
+    try:
+        if os.path.isfile(EVENT_STATUS) and now - os.path.getmtime(EVENT_STATUS) <= ONLINE_SECS:
+            m = _read_json(EVENT_STATUS).get("meta")
+            meta = m if isinstance(m, dict) else {}
+    except Exception:
+        meta = {}
+    seen: Dict[str, float] = {}
+    for l in reversed(log_lines):
+        t = log_line_time(l)
+        if t is None:
+            continue
+        if now - t > ONLINE_SECS:
+            break
+        m = re.match(r"^\[[^\]]+\] \[(\w+)\]", l)
+        if m:
+            seen.setdefault(m.group(1), t)
+    out = {}
+    for d in BATTLE_DEVICES:
+        if BOND_DEVICE_UDIDS.get(d) in ids:
+            out[d] = "usb"
+            continue
+        mt = (meta.get(d) or {}).get("t") if isinstance(meta.get(d), dict) else None
+        held_fresh = d in users and isinstance(mt, (int, float)) and now - mt <= ONLINE_SECS
+        fn = os.path.join(EVENT_BOARD_DIR, f"{d}_board.png")
+        board_fresh = os.path.isfile(fn) and now - os.path.getmtime(fn) <= ONLINE_SECS
+        out[d] = "wifi" if (held_fresh or board_fresh or d in seen) else ""
+    return out
 
 
 def run_summary(path: str, running: bool) -> Optional[Dict[str, Any]]:
@@ -1488,7 +1622,14 @@ def board_path() -> Optional[str]:
     return FALLBACK_IMG_PATH if os.path.isfile(FALLBACK_IMG_PATH) else None
 
 
-def get_storage_stats() -> Dict[str, Any]:
+STORAGE_TTL = 60.0
+_storage_cache: Dict[str, Any] = {"t": 0.0, "count": 0, "bytes": 0}
+
+
+def _captures_size() -> Tuple[int, int]:
+    """暫存截圖的 (檔案數, 位元組)。/api/telemetry 每秒都問，整個資料夾走一遍很貴：快取 60 秒（清理後歸零重算）。"""
+    if time.time() - _storage_cache["t"] < STORAGE_TTL:
+        return _storage_cache["count"], _storage_cache["bytes"]
     total_bytes = 0
     file_count = 0
     if os.path.isdir(CAPTURES_DIR):
@@ -1500,7 +1641,15 @@ def get_storage_stats() -> Dict[str, Any]:
                         file_count += 1
                     except OSError:
                         pass
-    bp = board_path()
+    _storage_cache.update(t=time.time(), count=file_count, bytes=total_bytes)
+    return file_count, total_bytes
+
+
+def get_storage_stats(fresh: bool = False) -> Dict[str, Any]:
+    if fresh:
+        _storage_cache["t"] = 0.0
+    file_count, total_bytes = _captures_size()
+    bp = board_path()          # 決策畫面的時間、刷關狀態每次都即時算（前端靠 board_mtime 換圖）
     return {
         "file_count": file_count,
         "total_mb": round(total_bytes / (1024 * 1024), 2),
@@ -1788,7 +1937,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                         tel = json.load(f)
                 except Exception:
                     tel = {}
-            tel["recent_logs"] = (tel.get("recent_logs") or [])[-30:]
+            tel["recent_logs"] = (tel.get("recent_logs") or [])[-30:]     # 舊腳本的紀錄（只剩舊頁面用）；日誌列看 logbar
+            tel["logbar"] = logbar_state((parse_qs(u.query).get("log") or ["auto"])[0])
             tel["storage"] = get_storage_stats()
             try:
                 tel["mode"] = _read_json(CONTROL_PATH).get("mode", "auto")
@@ -1986,7 +2136,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                             os.remove(os.path.join(root, fname))
                         except OSError:
                             pass
-            self._json(get_storage_stats())
+            self._json(get_storage_stats(fresh=True))
         elif p == "/api/start_farm":
             runs = max(1, min(99, int(json.loads(raw).get("runs", 3))))
             if farm_running():

@@ -106,7 +106,7 @@ def go_home(items: List[Item], mem: Dict[str, Any], who: str) -> Action:
     if n > 12:
         return stop(f"{who}：一直回不到主選單")
     hm = find(items, "主選單", y0=0.90)
-    return tap((hm["x"], hm["y"] - 0.035), f"{who}，先回主選單") if hm else wait(f"{who}：等底部「主選單」")
+    return tap((hm["x"], hm["y"] - 0.035), f"{who}，先回主選單") if hm else wait("等底部「主選單」")
 
 
 def page_ok(screen: str, items: List[Item], mem: Dict[str, Any], tgt: Dict[str, Any]) -> Optional[Action]:
@@ -118,7 +118,7 @@ def page_ok(screen: str, items: List[Item], mem: Dict[str, Any], tgt: Dict[str, 
         return None
     n = mem["wrong_page"] = mem.get("wrong_page", 0) + 1
     if n < 5:
-        return wait("選擇隊伍：等標題列（確認關卡名稱與難度）")
+        return wait("確認關卡名稱中")
     t = E.stage_title(items)
     return stop(f"選擇隊伍的關卡不是「{tgt['name']}」（畫面是 {t['text'] if t else '讀不到'}），不出擊")
 
@@ -147,7 +147,7 @@ def items_step(items: List[Item], mem: Dict[str, Any], tgt: Dict[str, Any], sort
 def sortie(items: List[Item], why: str, mem: Dict[str, Any]) -> Action:
     b = sortie_button(items)
     if not b:
-        return wait("選擇隊伍：等「出擊」")
+        return wait("等「出擊」鈕")
     mem["sortie"] = True
     return tap(b, why)
 
@@ -156,7 +156,7 @@ def leave_menu(items: List[Item], mem: Dict[str, Any], what: str) -> Action:
     """加入者停在用不到的選單頁：先等（可能是過場），太久才點底部「主選單」。"""
     n = mem["menu_n"] = mem.get("menu_n", 0) + 1
     if n % 10:
-        return wait(f"{what}：先等（可能是過場）")
+        return wait("過場中，先等")
     return tap(find(items, "主選單", y0=0.90) or (0.09, 0.97), f"{what}：停太久，回主選單")
 
 
@@ -191,13 +191,13 @@ def step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Action:
     if screen == "battle":
         mem["battled"] = True
         if mem.get("cleared"):
-            return wait("已過關，等結算")
+            return wait("結算中")
         if any("思考中" in norm(i["text"]) for i in items):
-            return wait("戰鬥：別人思考中")
-        return {"kind": "shoot", "why": "戰鬥：輪到我就發射（不是自己的回合，拉了不會射出）"}
+            return wait("等待隊友（思考中）")
+        return {"kind": "shoot", "why": "戰鬥：看是不是輪到我"}
     if mem.get("cleared") and screen in ("unknown", "popup") and any(
             len(norm(i["text"])) <= 12 and REMATCH.search(norm(i["text"])) for i in items):
-        return wait("過關後沒看過的畫面，上面有像「再打一次」的字：不點，等")
+        return wait("過關後有再戰字樣，不點")
     return E.step(screen, items, mem)
 
 
@@ -214,7 +214,7 @@ def confirm_start(items: List[Item], mem: Dict[str, Any]) -> Action:
         return stop(f"最終確認：房間有 {joined} 人加入（應該是 {need} 人），可能有別人進來，不按「是」")
     n = mem["confirm_n"] = mem.get("confirm_n", 0) + 1
     if joined < need:
-        return wait(f"最終確認：只讀到 {joined}/{need} 人，再看一張") if n < 6 else stop(
+        return wait(f"確認人數（{joined}/{need}）") if n < 6 else stop(
             f"最終確認：一直只讀到 {joined}/{need} 人，不按「是」")
     yes, no = (find(items, w, y0=0.50, y1=0.75) for w in ("是", "否"))
     if not (yes and yes["x"] < 0.5):
@@ -223,7 +223,7 @@ def confirm_start(items: List[Item], mem: Dict[str, Any]) -> Action:
     if yes:
         mem["confirm_n"] = 0
         return dict(tap(yes, "最終確認：是"), keep="start_confirm")
-    return wait("最終確認：等「是」") if n < 6 else stop("最終確認：一直讀不到「是」「否」，不點")
+    return wait("等「是」鈕") if n < 6 else stop("最終確認：一直讀不到「是」「否」，不點")
 
 
 def host_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Optional[Action]:
@@ -234,7 +234,7 @@ def host_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Optional[A
         mem["from_list"] = True
     if screen == "room_list" and mem.get("from_list"):
         n = mem["host_list_n"] = mem.get("host_list_n", 0) + 1
-        return wait("房主：看到募集名單，再看一張") if n < 8 else stop("房主：退回募集名單了（房間可能沒開成），停止")
+        return wait("回到募集名單，再看一張") if n < 8 else stop("房主：退回募集名單了（房間可能沒開成），停止")
     if screen in ("team", "helper", "recruit_method", "room_list") and not mem.get("from_list"):
         # 開始時停在別的地方（2026-11-30：iPad 停在刷羈絆收掉房間後的「時之間」隊伍頁）：這一場還沒從活動清單走進來，
         # 這一頁一定不是我們要的，回主選單重新走。底部分頁要點標籤上方的圖示（標籤字點了沒反應）
@@ -248,14 +248,14 @@ def host_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Optional[A
         n = mem["multi_n"] = mem.get("multi_n", 0) + 1
         if n > 12:
             return stop("選擇遊玩類型：一直點不進「多人」")
-        return tap(b, "選擇遊玩類型：多人（募集）") if b else wait("選擇遊玩類型：等「多人」")
+        return tap(b, "選擇遊玩類型：多人（募集）") if b else wait("等「多人」鈕")
     if screen == "recruit_method":
         # 「起」會讀錯（2026-11-30 iPad 演練讀成「和大家一超」，一直點不進去）：只要求「大家」，限定左邊那顆；右邊是 SNS
         b = next((i for i in items if "大家" in norm(i["text"]) and 0.1 < i["x"] < 0.45 and 0.50 <= i["y"] <= 0.68), None)
         n = mem["recruit_n"] = mem.get("recruit_n", 0) + 1
         if n > 12:
             return stop("選擇募集方法：一直點不進「和大家一起」")
-        return tap(b, "選擇募集方法：和大家一起") if b else wait("選擇募集方法：等「和大家一起」")
+        return tap(b, "選擇募集方法：和大家一起") if b else wait("等「和大家一起」")
     if screen == "helper":
         return stop("房主進到「選擇幫手」（單人遊玩），不是多人，停止")
     if screen == "team":
@@ -265,7 +265,7 @@ def host_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Optional[A
         # 多人的隊伍頁右上有「友情暗語 222」，單人的沒有：沒看到就不出擊（不會變成自己單人打）
         if not S.pw_box(items):
             n = mem["no_pw"] = mem.get("no_pw", 0) + 1
-            return wait("選擇隊伍：等友情暗語 222") if n < 5 else stop(
+            return wait("等友情暗語") if n < 5 else stop(
                 f"選擇隊伍右上沒有友情暗語 {S.ROOM_PASSWORD}（不是多人的隊伍頁，或暗語不同），不出擊")
         mem.pop("no_pw", None)
         # 出擊道具（寶箱+2、HP−10%）：和單人周回同一套 E.items_step（看橘框、只在狀態不對時點、每個最多 2 次、讀不到顏色不點）。
@@ -292,7 +292,7 @@ def host_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Optional[A
                 return stop("最終確認：不是全員都在房間裡（或正在演練），不按「是」")
             return confirm_start(items, mem)
         if not any(norm(i["text"]).upper() in ("1P", "IP") for i in items):
-            return wait("房間：還在載入")
+            return wait("房間載入中")
         joined = mem["joined"] = joined_count(items)
         need = acc.get("joiners", JOINERS)
         # 三台時第 4 格還開著：要讀到剛好的空位（「參加者受理中」），連續兩張都一樣才開始，免得漏讀陌生人的「4P」
@@ -300,14 +300,14 @@ def host_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Optional[A
         full = joined == need and (need == JOINERS or empty == JOINERS - need)
         mem["full_n"] = mem.get("full_n", 0) + 1 if full else 0
         if full and acc.get("ready") and need < JOINERS and mem["full_n"] < 2:
-            return wait("房間：全員到齊，再看一張確認沒有別人")
+            return wait("全員到齊，再確認一張")
         if full and acc.get("ready"):
             if acc.get("dry"):
                 mem["ready_once"] = True
-                return wait("演練：全員都進房了")
+                return wait("演練：全員已進房")
             b = find(items, "開始")
-            return tap(b, START_WHY) if b else wait("房間：找不到開始鈕")
-        return wait(f"房間：已加入 {joined}/{need}" + ("，但有不是我們的人，或還沒全員回報" if joined >= need else ""))
+            return tap(b, START_WHY) if b else wait("找不到開始鈕")
+        return wait(f"等待加入（{joined}/{need}）" + ("：有陌生人或未回報" if joined >= need else ""))
     return None
 
 
@@ -323,14 +323,14 @@ def join_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Optional[A
         if mem.get("battled"):
             return stop("戰鬥後回到主選單，但沒看到過關與結算") if screen == "home" else None
         if acc.get("hold"):
-            return wait("等下一步（不加入房間）")
+            return wait("演練結束，不加入")
         return S.joiner_step(screen, items, mem)
     if screen == "room_closed" and not mem.get("battled"):
         return tap(find(items, "重新搜尋", y0=0.45, y1=0.80), "房主關了房間：重新搜尋（回募集名單）")
     if screen == "room_list":
         mem["joined_room"] = False
         if acc.get("hold"):
-            return wait("等下一步（不加入房間）")
+            return wait("演練結束，不加入")
         if "請設定3位數號碼" not in "".join(norm(i["text"]) for i in items):
             # 一直像在滑入（沒量過的版面）：joiner_step 等滿 PW_SLIDE_MAX 張（pw_slide_n）後會回到原本的判斷，
             # 但這裡的「點房間」永遠要停穩才點、沒有自己的上限：等滿就停（安全），不往下走到別的點擊
@@ -349,7 +349,7 @@ def join_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Optional[A
                     n = mem["other_quest"] = mem.get("other_quest", 0) + 1
                     if n >= 8:
                         return stop(f"募集名單：{acc['host_name']} 的房間寫的是「{'／'.join(r['lines']) or '讀不到'}」，認不出是「{tgt['name']}」，不進")
-                    return wait("募集名單：看到房主了，關卡名還對不上，再看一張")
+                    return wait("找到房主，核對關卡名")
         # 暗語鎖、暗語框、重新搜尋：沿用刷羈絆；把「時之間」的字拿掉，它就不會去點刷羈絆的房間
         rest = [i for i in items if S.ROOM_QUEST not in norm(i["text"])]
         a = S.joiner_step(screen, rest, mem)
@@ -361,7 +361,7 @@ def join_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Optional[A
             # 遊戲沒關、上次停在隊伍頁（2026-11-30 起小帳停止後不關遊戲）：不是這一場從房主的房間進來的，不出擊
             return go_home(items, mem, "加入者：隊伍頁不是從房主的房間進來的")
         if acc.get("hold"):
-            return wait("等下一步（不加入房間）")
+            return wait("演練結束，不加入")
         return page_ok(screen, items, mem, tgt) or sortie(items, "選擇隊伍：出擊（加入房間，用目前隊伍）", mem)
     if screen == "lobby":
         mem["joined_room"] = True
@@ -370,9 +370,9 @@ def join_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Optional[A
             n = mem["bad_host"] = mem.get("bad_host", 0) + 1
             if n >= 4:
                 return stop(f"房間的 1P 是「{n1}」，不是 {acc['host_name']}：進錯房間，停止")
-            return wait("房間：1P 的名字對不上，再看一張")
+            return wait("核對房主名字")
         mem.pop("bad_host", None)
-        return wait("房間：等房主開始")
+        return wait("等房主開始")
     if screen in ("quest_grid", "event_list", "play_type", "recruit_method", "helper", "menu_other", "train_list"):
         return leave_menu(items, mem, "加入者不在主選單")
     return None

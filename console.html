@@ -172,7 +172,10 @@
   .logbar svg { transition: transform .15s; }
   .logdock.open .logbar svg { transform: rotate(180deg); }
   .logbar b { font-weight: 600; flex: none; }
-  .logbar .lastlog { flex: 1; min-width: 0; }
+  .logbar .lastlog { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .logbar .logsrc { flex: none; padding: 0 6px; border: 1px solid var(--line); border-radius: 5px; line-height: 16px; font-size: 11px; }
+  .logbar .logsrc:empty { display: none; }
+  .logbar small.old { color: var(--faint); }
   .logbar small { flex: none; font-variant-numeric: tabular-nums; }
   .logpanel { display: none; height: min(34vh, 320px); border-top: 1px solid var(--line); }
   .logdock.open .logpanel { display: grid; grid-template-rows: auto minmax(0, 1fr); }
@@ -218,7 +221,8 @@
   .pane[hidden] { display: none; }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; }
   .card h3 { font-size: 12px; font-weight: 600; color: var(--muted); letter-spacing: .02em; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
-  .card h3 small { font-weight: 400; font-size: 11.5px; }
+  .card h3 small { font-weight: 400; font-size: 11.5px; min-width: 0; overflow-wrap: anywhere; text-align: right; }
+  .card h3 > span:first-child { flex: none; white-space: nowrap; }     /* 標題本身不讓右邊的小字擠成直排 */
   .note { font-size: 12px; color: var(--muted); line-height: 1.5; }
   .empty { font-size: 12.5px; color: var(--muted); padding: 4px 0; }
 
@@ -668,7 +672,13 @@
   .notes-p { display: grid; gap: 8px; }
   .notes-p p { margin: 0; line-height: 1.65; }
   .ev-side > .card[hidden] { display: none; }
-  #evSub.coop-sub { white-space: pre-line; display: block; line-height: 1.5; }
+  #evSub.coop-sub { display: grid; gap: 3px; line-height: 1.45; white-space: normal; min-width: 0; }
+  .co-dev { display: flex; flex-wrap: wrap; gap: 2px 6px; align-items: baseline; min-width: 0; }
+  .co-dev .co-p { font: 600 11px var(--mono); color: var(--accent); flex: none; }
+  .co-dev .co-name { color: var(--text); flex: none; }
+  .co-dev .co-txt { flex: 1 1 8em; min-width: 0; overflow-wrap: anywhere; }
+  .co-dev .co-age { flex: none; font-size: 11px; color: var(--faint); font-variant-numeric: tabular-nums; }
+  .co-dev.stale, .co-dev.stale .co-name, .co-dev.stale .co-p { color: var(--faint); }
   #evGoCard h3 small { font-weight: 400; }
   #evGoCard .note:empty { display: none; }
   @media (max-width: 1100px) { .ev-grid > .ev-prog { grid-template-columns: minmax(0, 1fr); } }
@@ -697,7 +707,7 @@
   .ev-row .seg button:disabled { opacity: .5; cursor: not-allowed; }
   .ev-row input[type=range] { width: 100%; accent-color: var(--accent); min-width: 0; }
   .ev-row .ev-ms { font: 600 13px var(--mono); color: var(--ink); min-width: 4.5em; text-align: right; }
-  .ev-row small { font-size: 12px; white-space: nowrap; }
+  .ev-row small { font-size: 12px; white-space: normal; min-width: 0; overflow-wrap: anywhere; line-height: 1.45; }
   .ev-row select.stage { width: 100%; max-width: none; min-width: 0; grid-column: 2 / -1; height: 30px; }
   .ev-row .switch + small { justify-self: start; }
   .guide .guide-sec:empty { display: none; }
@@ -718,6 +728,15 @@
   details.adv > summary::after { content: '展開'; margin-left: auto; font-size: 12px; font-weight: 400; color: var(--muted); }
   details.adv[open] > summary::after { content: '收合'; }
   details.adv[open] > summary { margin-bottom: 12px; }
+  /* 預設收合的卡（關卡備註、上一批檢討）：摘要一行，點開看全部 */
+  details.fold > summary { list-style: none; cursor: pointer; display: flex; align-items: baseline; gap: 8px; font-size: 12px; font-weight: 600; color: var(--muted); letter-spacing: .02em; }
+  details.fold > summary::-webkit-details-marker { display: none; }
+  details.fold > summary > span { flex: none; }
+  details.fold > summary small { flex: 1; min-width: 0; font-weight: 400; font-size: 11.5px; overflow-wrap: anywhere; }
+  details.fold > summary::after { content: '展開'; flex: none; margin-left: auto; font-size: 11.5px; font-weight: 400; color: var(--muted); }
+  details.fold[open] > summary::after { content: '收合'; }
+  details.fold:has(> :last-child:empty) > summary::after { content: ''; }
+  details.fold[open] > summary { margin-bottom: 10px; }
   #pane-team > details.adv { flex: none !important; }
   #pane-team > .card:first-child { flex: 1 0 auto; }
   #pane-settings > #stageNote, #pane-settings > #guideCard, #pane-settings > #libCard { flex: 1; }
@@ -997,7 +1016,7 @@
             <div class="ev-row"><span class="lbl">聚能時間</span>
               <input type="range" id="evShotMs" min="100" max="900" step="10" aria-label="聚能時間"><b class="ev-ms" id="evShotMsOut">440 ms</b></div>
             <div class="ev-row"><span class="lbl">自動 SS</span>
-              <span class="switch"><input type="checkbox" id="evSS" aria-label="自動 SS"><i></i></span><small class="muted" id="evSSNote">BOSS 戰、SS 好了才放</small></div>
+              <span class="switch"><input type="checkbox" id="evSS" aria-label="自動 SS"><i></i></span><small class="muted" id="evSSNote">BOSS 戰 SS 好了就放</small></div>
           </div>
           <p class="note" id="evPauseNote" hidden></p>
           <p class="note" id="evAccNote"></p>
@@ -1010,13 +1029,13 @@
         </div>
         <div class="ev-side">
           <div class="card guide" id="evGuideCard" hidden>
-            <h3><span>攻略</span><small class="muted" id="evGuideSrc"></small></h3>
+            <h3><span>攻略 <span class="i-tip" id="evGuideSrc" hidden>i</span></span></h3>
             <div class="guide-sec" id="evGuideGim"></div>
             <div class="guide-sec" id="evGuideRules"></div>
             <div class="guide-sec" id="evGuideUnits"></div>
           </div>
-          <div class="card guide" id="evReviewCard" hidden><h3><span>這批檢討</span><small class="muted" id="evReviewEnd"></small></h3><div class="guide-sec" id="evReview"></div></div>
-          <div class="card" id="evNoteCard" hidden><h3>關卡備註</h3><div class="note" id="evNote"></div></div>
+          <details class="card guide fold" id="evReviewCard" hidden><summary><span>上一批檢討</span><small class="muted" id="evReviewSum"></small></summary><div class="guide-sec" id="evReview"></div></details>
+          <details class="card fold" id="evNoteCard" hidden><summary><span>關卡備註</span><small class="muted" id="evNoteSum"></small></summary><div class="note" id="evNote"></div></details>
         </div>
       </div>
     </div>
@@ -1053,7 +1072,7 @@
         <label class="sw-row"><span>出擊前檢查陷阱</span><span class="switch"><input type="checkbox" id="libCheck"><i></i></span></label>
       </div>
       <div class="card guide" id="guideCard" hidden>
-        <h3><span>打法・攻略</span><small class="muted" id="guideSrc"></small></h3>
+        <h3><span>打法・攻略 <span class="i-tip" id="guideSrc" hidden>i</span></span></h3>
         <div class="guide-sec" id="guideGim"></div>
         <div class="guide-sec" id="guideTeam"></div>
         <div class="guide-sec" id="guideRules"></div>
@@ -1232,18 +1251,20 @@
 <footer class="logdock" id="logDock">
   <div class="logbar-wrap">
   <button class="logbar" type="button" onclick="toggleLog()" aria-controls="logPanel" aria-expanded="false" id="logToggle">
-    <svg class="i"><use href="#i-up"/></svg><b>日誌</b><span class="lastlog" id="lastLog">—</span><small id="logAge"></small>
+    <svg class="i"><use href="#i-up"/></svg><b>日誌</b><small class="logsrc" id="logSrcTag"></small><span class="lastlog" id="lastLog">—</span><small id="logAge"></small>
   </button>
   <span class="dbg" id="capWrap" hidden title="把每回合的決策畫面存成檔給指揮艙看；不影響腳本辨識">存決策畫面<label class="switch"><input type="checkbox" id="capSw"><i></i></label></span>
   <span class="dbg"><span id="fStore">—</span><button class="btn sm" onclick="purge()">清理暫存</button></span>
   </div>
   <div class="logpanel" id="logPanel">
-    <span class="seg" id="logSeg">
-      <button data-log="run" onclick="setLogSrc('run')">刷關</button>
+    <span class="seg" id="logSeg" title="自動＝活動／連線在跑看活動、羈絆在跑看羈絆，都沒跑看最近寫過的那個">
+      <button data-log="auto" onclick="setLogSrc('auto')">自動</button>
+      <button data-log="event" onclick="setLogSrc('event')">活動</button>
       <button data-log="bond" onclick="setLogSrc('bond')">羈絆</button>
+      <button data-log="training" onclick="setLogSrc('training')">訓練</button>
+      <button data-log="farm" onclick="setLogSrc('farm')">刷關</button>
     </span>
     <div class="log" id="logBox">—</div>
-    <div class="log" id="bdLog" hidden>—</div>
   </div>
 </footer>
 
@@ -1386,7 +1407,7 @@ function setTab(t) {
   tab = t; store.set('ms_tab', t); document.body.dataset.tab = t;
   document.querySelector('main').classList.toggle('solo', t === 'bond');
   document.querySelector('.side').dataset.view = t;
-  setLogSrc(t === 'bond' ? 'bond' : 'run');
+  // 日誌列不再跟著分頁切換：預設「自動」跟著正在跑的任務（活動／連線、羈絆），使用者選了別的就照選的
   document.querySelectorAll('#tabs button[data-page]').forEach(b => b.classList.toggle('on', (b.dataset.page === 'daily') === (t === 'bond')));
   document.querySelectorAll('#modeSeg button').forEach(b => b.classList.toggle('on', b.dataset.m === (semiRun() ? 'unified' : t)));
   $('scenSeg').hidden = $('modeNote').hidden = t === 'bond';
@@ -1463,7 +1484,7 @@ function paintHeader() {
   paintDevChips();
   const exit = tel.storage ? tel.storage.farm_exit : null;
   const msg = !run && (st === 'ERROR' || st === 'WATCHDOG') && fresh && tel.for_stage === cfg.stage ? (tel.error || '刷關中斷')
-    : died ? `刷關程式意外結束${exit != null ? `（代碼 ${exit}）` : ''}，停在「${STATUS_TEXT[st] || st}」。細節在 farm.log。` : '';
+    : died ? `刷關程式意外結束${exit != null ? `（代碼 ${exit}）` : ''}，停在「${STATUS_TEXT[st] || st}」。細節看下方日誌（刷關）。` : '';
   $('alertText').textContent = msg; $('alert').classList.toggle('show', !!msg); document.body.classList.toggle('has-alert', !!msg);
 }
 
@@ -1522,8 +1543,18 @@ document.querySelectorAll('#coopSeg button').forEach(b => b.onclick = () => { st
 document.querySelectorAll('#coopHost button').forEach(b => b.onclick = () => { coopHost = b.dataset.h; store.set('ms_coop_host', coopHost); paintBattle(); });
 ['coopAcc8', 'coopAcc7'].forEach(id => $(id).onchange = e => store.set('ms_coop_' + e.target.dataset.d, e.target.value));
 function devAllowed(d) { const m = selMeta(); return !m || (m.devices || ['main16pm']).includes(d); }
+/* 裝置連線標籤：USB 有→USB；沒有 USB 但後端看到在線證據（主手機、iPad 走 Wi-Fi 的 iphone-use）→「Wi-Fi」；
+   有任務正拿著這台就不標「沒接」；偵測 USB 的工具壞了（usb_error）也不標，免得四台都變「沒接」 */
+function devLink(st, d) {
+  const link = (st.link || {})[d] ?? ((st.usb || {})[d] ? 'usb' : ''), who = (st.in_use || {})[d];
+  if (link === 'usb') return {on: true, tag: '', tip: '用 USB 接著'};
+  if (link === 'wifi') return {on: true, tag: 'Wi-Fi', tip: '沒插 USB，但最近兩分鐘有在動作（Wi-Fi 連線）'};
+  if (who) return {on: false, tag: '', tip: `${who}正在用這台`};
+  if (st.usb_error) return {on: false, tag: '', tip: st.usb_error};
+  return {on: false, tag: '沒接', tip: '沒有接上 USB，最近兩分鐘也沒有動作'};
+}
 function paintDevChips() {
-  const st = batState || {}, use = st.in_use || {}, usb = st.usb || {}, busy = battleBusy();
+  const st = batState || {}, use = st.in_use || {}, busy = battleBusy();
   if (!devAllowed(batDev)) { batDev = 'main16pm'; }
   document.querySelectorAll('#batDevs .dchip').forEach(b => {
     const d = b.dataset.d, who = use[d], mine = busy && d === batDev;
@@ -1531,10 +1562,11 @@ function paintDevChips() {
     const other = who && !mine && !(coop && busy);
     const allowed = devAllowed(d);
     b.classList.toggle('on', d === batDev);
-    b.querySelector('.usb').classList.toggle('on', !!usb[d]);
-    b.querySelector('small').textContent = other ? who + '中' : (!usb[d] ? '沒接' : '');
+    const ln = devLink(st, d);
+    b.querySelector('.usb').classList.toggle('on', ln.on);
+    b.querySelector('small').textContent = other ? who + '中' : ln.tag;
     b.disabled = coop ? false : busy || other || !allowed;
-    b.title = !allowed ? '這關目前只能用主手機' : other ? `${who}正在用這台` : !usb[d] ? '目前沒有接上 USB' : '';
+    b.title = !allowed ? '這關目前只能用主手機' : other ? `${who}正在用這台` : ln.tip;
     b.setAttribute('aria-checked', d === batDev);
   });
   const acc = $('batAcc'), small = isEventSel() && !coopOn() && (batDev === 'iphone8' || batDev === 'iphone7');
@@ -1588,16 +1620,48 @@ function paintBattle() {
 }
 let libFor = null;
 /* 這批檢討：上一批收工時寫進日誌的「檢討：」（battle_review.py） */
+// 「94 發（24 次戰鬥）：—」這種空佔位的「：—」拿掉；整行只有「—」的不顯示
+function reviewRows(rows) {
+  return (rows || []).map(r => String(r).replace(/\s*[:：]\s*[—–-]+\s*$/, '').trim()).filter(r => r && !/^[—–-]+$/.test(r));
+}
 function paintReview() {
-  const L = (batState || {}).last_event, rows = L && L.review || [];
+  const L = (batState || {}).last_event, rows = reviewRows(L && L.review);
   $('evReviewCard').hidden = !rows.length || evRunning();
-  $('evReviewEnd').textContent = L ? L.end : '';
-  $('evReview').innerHTML = rows.map(r => `<div class="phase">${esc(r)}</div>`).join('');
+  const sum = rows.length ? `${L.end ? L.end + '・' : ''}${rows[0]}` : '';
+  if ($('evReviewSum').textContent !== sum) $('evReviewSum').textContent = sum;
+  const body = rows.slice(1).map(r => `<div class="phase">${esc(r)}</div>`).join('');
+  if ($('evReview').dataset.html !== body) { $('evReview').innerHTML = body; $('evReview').dataset.html = body; }
+}
+/* 關卡備註收合時的摘要：幾則、最新哪一天 */
+function noteSummary(t) {
+  const parts = String(t || '').split(/\s+(?=\d{4}-\d{2}-\d{2})/).map(x => x.trim()).filter(Boolean);
+  const days = (String(t || '').match(/\d{4}-\d{2}-\d{2}/g) || []).sort();
+  return parts.length ? `${parts.length} 則${days.length ? `・最新 ${days[days.length - 1]}` : ''}` : '';
 }
 /* 關卡備註常是好幾天接著寫的一長串：在日期前斷段，一段一則 */
 function notesHtml(t) {
   const parts = String(t || '').split(/\s+(?=\d{4}-\d{2}-\d{2})/).map(x => x.trim()).filter(Boolean);
   return parts.length ? `<div class="notes-p">${parts.map(x => `<p>${esc(x)}</p>`).join('')}</div>` : '';
+}
+/* 連線四台的即時狀態：devs＝{裝置: 文字}；新版另有 meta＝{裝置: {p: 1～4|null, t: epoch, state}}。
+   有 meta.p 就照 1P～4P 排、標 1P/2P；沒有就照 devs 原順序。每台顯示自己的 t 距今，超過 60 秒標灰「無回應 N 秒」。 */
+const COOP_STALE = 60;
+function coopDevRows(st, nowSec) {
+  const devs = (st && st.devs) || {}, meta = (st && st.meta && typeof st.meta === 'object') ? st.meta : {};
+  const names = [...Object.keys(devs), ...Object.keys(meta).filter(d => !(d in devs))];
+  const rows = names.map((d, i) => {
+    const m = meta[d] && typeof meta[d] === 'object' ? meta[d] : {};
+    const p = Number.isInteger(m.p) && m.p >= 1 && m.p <= 4 ? m.p : null;
+    const age = typeof m.t === 'number' ? Math.max(0, Math.round(nowSec - m.t)) : null;
+    return {d, name: DEV_NAME[d] || d, p, text: devs[d] == null ? '' : String(devs[d]), age, stale: age != null && age > COOP_STALE, i};
+  });
+  if (rows.some(r => r.p != null)) rows.sort((a, b) => (a.p ?? 9) - (b.p ?? 9) || a.i - b.i);
+  return rows;
+}
+function coopDevHtml(rows) {
+  return rows.map(r => `<span class="co-dev${r.stale ? ' stale' : ''}">${r.p ? `<b class="co-p">${r.p}P</b>` : ''}<span class="co-name">${esc(r.name)}</span>`
+    + `<span class="co-txt">${esc(r.text)}</span>`
+    + (r.age == null ? '' : `<small class="co-age">${r.stale ? `無回應 ${r.age} 秒` : `${r.age} 秒前`}</small>`) + '</span>').join('');
 }
 function paintEvPane() {
   if (!isEventSel()) return;
@@ -1605,11 +1669,13 @@ function paintEvPane() {
   const stg = (e.stages || []).find(x => x.id === sid) || {};
   $('evToday').textContent = stg.today ?? 0; $('evTotal').textContent = stg.total ?? 0;
   $('evRound').innerHTML = e.running ? `${e.run_done || 0}<small>/${e.run_total || 0}</small>` : '—';
-  $('evNote').innerHTML = notesHtml(m.notes); $('evNoteCard').hidden = !m.notes;
+  const notes = String(m.notes || '').trim();
+  $('evNoteCard').hidden = !notes;
+  if ($('evNote').dataset.src !== notes) { $('evNote').dataset.src = notes; $('evNote').innerHTML = notesHtml(notes); $('evNoteSum').textContent = noteSummary(notes); }
   const g = m.guide; $('evGuideCard').hidden = !g;
   if (g && $('evGuideCard').dataset.for !== m.id + JSON.stringify(g)) {
     $('evGuideCard').dataset.for = m.id + JSON.stringify(g);
-    $('evGuideSrc').textContent = g.source;
+    $('evGuideSrc').title = g.source ? `資料來源：${g.source}` : ''; $('evGuideSrc').hidden = !g.source;     // 路徑只放 hover，不佔標題列
     $('evGuideGim').innerHTML = g.gimmicks.length ? '<h4>陷阱與需要的能力</h4>' + g.gimmicks.map(([k, v]) => `<div class="gl"><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('') : '';
     $('evGuideRules').innerHTML = g.rules.length ? '<h4>打法</h4>' + g.rules.map(r => `<div class="phase">${esc(r)}</div>`).join('') : '';
     $('evGuideUnits').innerHTML = g.units.length ? '<h4>推薦角色（日文原名，自己換隊伍）</h4>' + g.units.map(r => `<div class="phase">${esc(r)}</div>`).join('') : '';
@@ -1618,19 +1684,27 @@ function paintEvPane() {
   $('evNum').textContent = e.running ? done : '—'; $('evTot').textContent = `/ ${tot} 場`;
   $('evArc').setAttribute('stroke-dasharray', `${tot ? 327 * done / tot : 0} 327`);
   const st = e.status || {};
-  $('evBig').textContent = !e.running ? '待機中' : e.paused ? '暫停中' : st.state === 'AWAIT' ? `第 ${st.shots} 發・第 ${st.slot} 顆・等你選路線` : st.state === 'COMBAT' ? `第 ${st.shots} 發・第 ${st.slot} 顆 ${st.deg}°` : '進場中';
-  $('evSub').textContent = !e.running ? (m.name || '')
-    : st.state === 'AWAIT' ? `讀到 ${st.labels ?? 0} 個球的標籤・選一條路線或微調角度後按「出手」`
-    : st.state === 'COMBAT' ? `${st.how || ''}${st.ss ? '・放了 SS' : ''}・標籤 ${st.labels ?? 0} 個` : (e.last || '').replace(/^\[[^\]]*\]\s*/, '');
+  $('evBig').textContent = !e.running ? '待機中' : e.paused ? '暫停中' : st.state === 'AWAIT' ? `第 ${st.shots} 發・第 ${st.slot} 顆・等你選路線` : st.state === 'COMBAT' ? `第 ${st.shots} 發・第 ${st.slot} 顆 ${st.deg}°` : st.state === 'IDLE' ? '待機' : '進場中';
   if (coopRun()) {
     if (!e.paused) $('evBig').textContent = st.run ? `第 ${st.run} 場・${coopN()} 台連線` : `${coopN()} 台準備中`;
-    $('evSub').textContent = Object.entries(st.devs || {}).map(([d, t]) => `${DEV_NAME[d] || d}：${t}`).join('\n');
+    const html = coopDevHtml(coopDevRows(st, Date.now() / 1000));
+    if ($('evSub').dataset.html !== html) { $('evSub').innerHTML = html; $('evSub').dataset.html = html; }
+  } else {
+    $('evSub').dataset.html = '';
+    $('evSub').textContent = !e.running ? (m.name || '')
+      : st.state === 'AWAIT' ? `讀到 ${st.labels ?? 0} 個球的標籤・選一條路線或微調角度後按「出手」`
+      : st.state === 'COMBAT' ? `${st.how || ''}${st.ss ? '・放了 SS' : ''}・標籤 ${st.labels ?? 0} 個` : (e.last || '').replace(/^\[[^\]]*\]\s*/, '');
   }
   $('evSub').classList.toggle('coop-sub', coopRun());
   paintSemi(st);
   const L = (batState || {}).last_event;
   $('evEnd').innerHTML = !e.running && L ? `上次 <b>${esc(L.end)}</b> 結束：${esc(L.reason)}` + (L.ok ? `　完成 ${L.ok}` : '') + (L.fail ? `　<span class="bad">失敗 ${L.fail}</span>` : '') + (L.lost ? `　打輸 ${L.lost}` : '') : '';
-  $('evAccNote').textContent = coopOn() ? `體力由房主付，小帳當房主就不用主帳、副帳的體力。${coopN() === 2 ? '兩台各出上次隊伍的前 2 隻，不用主手機和 iPad。' : (coopN() === 3 ? '房主出 2 隻，其他人各出上次隊伍的第 1 隻。iPad ' : '每個人只出上次隊伍的第 1 隻。主手機、iPad ') + '的遊戲要先開著；'}兩台小帳整輪打完會存回，遊戲留著不關，下次直接沿用。要好好收工：先暫停，這一場打完停下來再按停止。` : (batDev === 'iphone8' || batDev === 'iphone7') ? '小帳機：換進上方選的帳號打，打完存回並同步到另一台。' : `${DEV_NAME[batDev] || ''}：打目前登入的帳號，遊戲要先開著。`;
+  // 玩家看的一句話；細節放 hover（體力誰付、各台出幾隻、怎麼收工）
+  const accTip = coopOn() ? `體力由房主付，小帳當房主就不用主帳、副帳的體力。${coopN() === 2 ? '兩台各出上次隊伍的前 2 隻，不用主手機和 iPad。' : (coopN() === 3 ? '房主出 2 隻，其他人各出上次隊伍的第 1 隻。' : '每個人只出上次隊伍的第 1 隻。')}兩台小帳整輪打完會存回，遊戲留著不關，下次直接沿用。要好好收工：先暫停，這一場打完停下來再按停止。`
+    : (batDev === 'iphone8' || batDev === 'iphone7') ? '換進上方選的帳號打，打完存回並同步到另一台。' : '打目前登入的帳號。';
+  $('evAccNote').textContent = coopOn() ? (coopN() === 2 ? '體力由房主付；收工先暫停再停止。' : `${coopN() === 3 ? 'iPad' : '主手機、iPad'} 的遊戲要先開著；收工先暫停再停止。`)
+    : (batDev === 'iphone8' || batDev === 'iphone7') ? '換成上面選的帳號打，打完存回。' : `${DEV_NAME[batDev] || ''}：遊戲要先開著。`;
+  $('evAccNote').title = accTip;
 }
 /* 統一引擎關卡的打法設定（寫回 stages/<id>.json；正在打的那場不變，下一場生效） */
 function uni() { return (selMeta() || {}).unified || {}; }
@@ -1662,8 +1736,11 @@ function paintTactics() {
     b.onclick = () => setAim({route: {focus: rt.focus, kinds: rt.kinds.map((x, j) => j === i ? NEXT[x] : x)}});
     return b;
   }));
-  $('routeNote').textContent = '球型是第 1～4 顆各自的類型，點一下切換，換隊伍要重設。iPhone 7／8 單人和連線都能用；主手機和 iPad 還沒量過牆，會改撞最近隊友並寫進日誌。貫通型的反彈路線已實測；反射型和停球位置還沒驗證。'
-    + (((selMeta() || {}).guide || {}).boss ? '' : '這一關還沒有 BOSS 位置，只會算小怪。');
+  const noBoss = !(((selMeta() || {}).guide || {}).boss);
+  $('routeNote').textContent = '點球號切換貫通／反射，換隊伍要重設。' + (noBoss ? '這關只算小怪。' : '');
+  // 技術細節（哪幾台量過牆、哪種已實測）留在 hover
+  $('routeNote').title = 'iPhone 7／8 單人和連線都能用；主手機和 iPad 還沒量過牆，會改撞最近隊友並寫進日誌。貫通型的反彈路線已實測；反射型和停球位置還沒驗證。'
+    + (noBoss ? '這一關還沒有 BOSS 位置，只會算小怪。' : '');
   const r = $('evShotMs');
   if (document.activeElement !== r) { r.value = u.shot_ms || 440; $('evShotMsOut').textContent = `${u.shot_ms || 440} ms`; }
   r.disabled = busy;
@@ -1680,8 +1757,12 @@ function paintTactics() {
   }));
   const pauseHint = tacticsPausedEdit(ev) ? '暫停中可以調整，下一場生效（正在打的這場不變）。' : '';
   $('evPauseNote').textContent = pauseHint; $('evPauseNote').hidden = !pauseHint;
-  $('evTogNote').textContent = pauseHint + (coopOn() ? '寶箱+2、HP−10% 僅房主生效：主手機、iPhone 7／8 當房主會調（iPhone 每個道具每場最多點 1 次）；iPad 當房主照遊戲裡現在的選擇；體力罐照上面的開關' : batDev === 'main16pm' ? '' : '道具只有主手機會調（其他台照遊戲裡現在的選擇）');
-  $('evSSNote').textContent = coopOn() ? 'BOSS 戰、SS 好了才放（連線也放）；iPhone 7／8、iPad 的 SS 位置是量測值，點擊位置還沒實機點過' : batDev === 'main16pm' ? 'BOSS 戰、SS 好了才放' : ['iphone8', 'iphone7', 'ipad'].includes(batDev) ? 'BOSS 戰、SS 好了才放；這台的 SS 位置是量測值，點擊位置還沒實機點過' : '這台還沒量過 SS 的位置，開了也不會放';
+  $('evTogNote').textContent = pauseHint + (coopOn() ? '道具只有房主生效。' : batDev === 'main16pm' ? '' : '道具只有主手機會調。');
+  $('evTogNote').title = coopOn() ? '寶箱+2、HP−10% 僅房主生效：主手機、iPhone 7／8 當房主會調（iPhone 每個道具每場最多點 1 次）；iPad 當房主照遊戲裡現在的選擇；體力罐照上面的開關'
+    : batDev === 'main16pm' ? '' : '其他台照遊戲裡現在的選擇';
+  const ssKnown = coopOn() || ['main16pm', 'iphone8', 'iphone7', 'ipad'].includes(batDev);
+  $('evSSNote').textContent = ssKnown ? 'BOSS 戰 SS 好了就放' : '這台不會放 SS';
+  $('evSSNote').title = coopOn() ? '連線也放；iPhone 7／8、iPad 的 SS 位置是量測值，點擊位置還沒實機點過' : batDev === 'main16pm' ? '' : ssKnown ? '這台的 SS 位置是量測值，點擊位置還沒實機點過' : '這台還沒量過 SS 的位置，開了也不會放';
 }
 document.querySelectorAll('#aimSeg button').forEach(b => b.onclick = () => setAim({aim: b.dataset.a}));
 document.querySelectorAll('#routeFocus button').forEach(b => b.onclick = () => setAim({route: {focus: b.dataset.f, kinds: (uni().route || {}).kinds || ['', '', '', '']}}));
@@ -1699,7 +1780,7 @@ function paintGuide() {
   const m = selMeta(), g = m && m.guide, show = scen === 'hard' && !isEventSel() && !!g;
   $('guideCard').hidden = !show;
   if (!show) return;
-  $('guideSrc').textContent = m.script ? `stages/${m.id}.json` : '';
+  $('guideSrc').title = m.script ? `資料來源：stages/${m.id}.json` : ''; $('guideSrc').hidden = !m.script;
   $('guideGim').innerHTML = g.gimmicks.length ? '<h4>陷阱與對策</h4>' + g.gimmicks.map(([k, v]) => `<div class="gl"><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('') : '';
   $('guideTeam').innerHTML = g.team.length ? '<h4>隊伍分工</h4>' + g.team.map(t => `<div class="gl"><span>${/^\s*\d+\s*號位\s*$/.test(t.name || '') || !t.name ? esc(t.slot) + ' 號位' : esc(t.slot) + '. ' + esc(t.name)}</span><b>${esc(t.role)}</b></div>`).join('') : '';
   $('guideRules').innerHTML = g.rules.length ? '<h4>規則</h4>' + g.rules.map(r => `<div class="phase">${esc(r)}</div>`).join('') : '';
@@ -2401,34 +2482,56 @@ function drawAssist(ctx) {
 /* =====================================================================
  * 讀取輪詢、半自動選路線
  * ===================================================================== */
+/* 底部日誌列：後端 /api/telemetry?log=… 的 logbar（活動／羈絆／訓練／刷關的日誌尾巴，從檔尾讀） */
+const LOG_DEV = {iphone8: 'iPhone 8', iphone7: 'iPhone 7', main16pm: '主手機', ipad: 'iPad'};
+// 一行日誌換成玩家看得懂的樣子：日期只留時分秒、裝置代號換名字、點擊／拉弓的座標拿掉、拉弓後面的演算法細節收掉
+function logLine(l) {
+  return String(l || '')
+    .replace(/^\[\d{4}-\d\d-\d\d (\d\d:\d\d:\d\d)\]\s*/, '$1 ').replace(/^\d{4}-\d\d-\d\d \[(\d\d:\d\d:\d\d)\]\s*/, '$1 ')
+    .replace(/\[(iphone8|iphone7|main16pm|ipad)\]/, (m, d) => `[${LOG_DEV[d]}]`)
+    .replace(/-> tap \([^)]*\)\s*/, '點：')
+    .replace(/-> drag \([^)]*\)\s*->\s*\([^)]*\)\s*(\d+ms\s*)?([^［：]*：?[^［：]*).*$/, (m, ms, head) => head.trim());
+}
+// 日誌時間：那個任務正在跑而且 5 分鐘內有寫才算「現在」，不然標「上次 …」
+function logAgeText(lb) {
+  if (!lb || !lb.t) return '';
+  const a = ago(lb.t), fresh = Date.now() / 1000 - lb.t < 300;
+  return lb.live && fresh ? a : `上次 ${a}`;
+}
 function paintLogs() {
-  const logs = (tel.recent_logs || []).slice(-30);
-  const cls = l => /Crash|ERROR|Abort|Traceback/.test(l) ? 'e' : /Retry|Resync|cap|Warn/.test(l) ? 'w' : /CLEAR|DONE|BATCH/.test(l) ? 'ok' : '';
+  const lb = tel.logbar || {}, logs = (lb.lines || []).slice(-40);
+  const cls = l => /Crash|ERROR|Abort|Traceback|失敗|錯誤|危險|出錯/.test(l) ? 'e' : /Retry|Warn|停止|重試|認不出|卡住/.test(l) ? 'w' : /CLEAR|DONE|過關|完成/.test(l) ? 'ok' : '';
   const box = $('logBox'), atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 20 || !box.dataset.init;
-  $('logBox').innerHTML = logs.length ? logs.map(l => `<span class="${cls(l)}">${esc(l)}</span>`).join('\n') : '—';
+  const html = logs.length ? logs.map(l => `<span class="${cls(l)}" title="${esc(l)}">${esc(logLine(l))}</span>`).join('\n') : '—';
+  if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
   if (atBottom) box.scrollTop = box.scrollHeight;
   box.dataset.init = '1';
-  runLastLog = logs.length ? logs[logs.length - 1] : '—';
+  runLastLog = logs.length ? logLine(logs[logs.length - 1]) : '—';
   paintLogBar();
 }
 
 /* ---------- 底部日誌列：預設收起，只顯示最後一行 ---------- */
-let logSrc = 'run', runLastLog = '—', bondLastLog = '—';
+const LOG_SRCS = ['auto', 'event', 'bond', 'training', 'farm'];
+let logSrc = LOG_SRCS.includes(store.get('ms_log_src', 'auto')) ? store.get('ms_log_src', 'auto') : 'auto', runLastLog = '—';
 function toggleLog(open) {
   const dock = $('logDock'), on = open ?? !dock.classList.contains('open');
   dock.classList.toggle('open', on); document.body.classList.toggle('log-open', on); $('logToggle').setAttribute('aria-expanded', on);
   store.set('ms_log_open', on ? '1' : '0');
-  if (on) { const b = logSrc === 'bond' ? $('bdLog') : $('logBox'); b.scrollTop = b.scrollHeight; }
+  if (on) { const b = $('logBox'); b.scrollTop = b.scrollHeight; }
 }
 function setLogSrc(src) {
-  logSrc = src;
+  if (!LOG_SRCS.includes(src)) src = 'auto';
+  const changed = src !== logSrc;
+  logSrc = src; store.set('ms_log_src', src);
   document.querySelectorAll('#logSeg button').forEach(b => { b.classList.toggle('on', b.dataset.log === src); b.setAttribute('aria-pressed', b.dataset.log === src); });
-  $('logBox').hidden = src !== 'run'; $('bdLog').hidden = src !== 'bond';
-  paintLogBar();
+  if (changed) { $('logBox').dataset.init = ''; poll(); }
 }
 function paintLogBar() {
-  $('lastLog').textContent = logSrc === 'bond' ? bondLastLog : runLastLog;
-  $('logAge').textContent = logSrc === 'bond' ? '' : ago(tel.timestamp);
+  const lb = tel.logbar || {};
+  $('lastLog').textContent = runLastLog; $('lastLog').title = runLastLog;
+  $('logSrcTag').textContent = lb.label ? (lb.auto ? `自動・${lb.label}` : lb.label) : '';
+  $('logAge').textContent = logAgeText(lb);
+  $('logAge').classList.toggle('old', !(lb.live && lb.t && Date.now() / 1000 - lb.t < 300));
 }
 function attention() {
   try { const ac = new (window.AudioContext || window.webkitAudioContext)(), o = ac.createOscillator(), g = ac.createGain(); o.frequency.value = 880; g.gain.value = 0.06; o.connect(g); g.connect(ac.destination); o.start(); o.stop(ac.currentTime + 0.15); } catch (e) {}
@@ -2479,7 +2582,7 @@ function renderAll() {
 }
 async function poll() {
   try {
-    tel = await (await fetch('/api/telemetry')).json();
+    tel = await (await fetch('/api/telemetry?log=' + encodeURIComponent(logSrc))).json();
     if (tel.cfg_stage && tel.cfg_stage !== cfg.stage) {   // 在別處（終端機）換了關卡
       cfg = await (await fetch('/api/config')).json(); curMeta = stages.find(s => s.id === cfg.stage) || null; renderAll();
     }
@@ -2694,6 +2797,7 @@ img.onload = draw;
   scen = store.get('ms_scen', '') || (oldMode === 'run' ? 'farm' : 'semi');
   await batPoll();
   setPage(store.get('ms_page', 'battle'));
+  setLogSrc(logSrc);
   if (store.get('ms_log_open', '0') === '1') toggleLog(true);
   await checkLive(); liveLoop();
   setInterval(checkLive, 5000);
@@ -2757,18 +2861,12 @@ function bdRender(s) {
   document.getElementById('bdCountMini').innerHTML = `今天 ${s.done} / ${total}` + (s.failed ? `　<span style="color:var(--red)">失敗 ${s.failed}</span>` : '');
   bdPaintBoard(s, nowSet);
   smRender(s);
-  const box = document.getElementById('bdLog');
-  const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 8;
-  box.textContent = s.log.length ? s.log.join('\n') : '—';
-  if (atBottom) box.scrollTop = box.scrollHeight;
   trRender(s);
   paintInUse(s.in_use);
   attnRender(s.attention || []);
   const L = s.last || {};
   paintEnd('bdEnd', L.bond, s.running);
   paintEnd('trEnd', L.training, (s.training || {}).running);
-  bondLastLog = s.log.length ? s.log[s.log.length - 1] : '—';
-  paintLogBar();
 }
 let bdFilter = store.get('ms_bd_filter', 'all'), bdBoard = store.get('ms_bd_board', 'bond');
 function bdSetBoard(b) { bdBoard = b; store.set('ms_bd_board', b); if (bdLast) bdRender(bdLast); }
@@ -3285,8 +3383,7 @@ trNote();
 bdPoll();
 setInterval(() => { if (document.getElementById('pane-bond').hidden) bdPoll(); }, 30000);   // 不在每日頁時也更新通知
 setInterval(() => {
-  const logOpen = logSrc === 'bond' && document.getElementById('logDock').classList.contains('open');
-  if (!document.getElementById('pane-bond').hidden || logOpen || (bdLast && (bdLast.running || (bdLast.training || {}).running))) bdPoll();
+  if (!document.getElementById('pane-bond').hidden || (bdLast && (bdLast.running || (bdLast.training || {}).running))) bdPoll();
 }, 1500);
 </script>
 </body>

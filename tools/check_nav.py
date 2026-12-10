@@ -132,13 +132,13 @@ TEST_MAP = {
                         'test_training_nav.py'],
     'bond_screens.py': ['test_battle_view.py', 'test_bond_nav.py', 'test_coop_nav.py', 'test_ios_home_nav.py',
                         'test_rewards_nav.py'],
-    'coop_screens.py': ['test_coop_nav.py'],
+    'coop_screens.py': ['test_coop_nav.py', 'test_coop_think.py'],
     'event_screens.py': ['test_battle_rules.py', 'test_bond_nav.py', 'test_coop_nav.py', 'test_event_nav.py',
                          'test_library_unified_nav.py', 'test_route.py'],
     'farm_373.py': ['test_373_nav.py', 'test_bond_nav.py', 'test_fujin_nav.py', 'test_library_nav.py',
                     'test_reizetsu_nav.py', 'test_training_nav.py', 'test_zen_nav.py'],
     'farm_bond.py': ['test_battle_flow.py', 'test_bond_nav.py', 'test_ss_all.py'],
-    'farm_coop.py': ['test_battle_flow.py', 'test_coop_nav.py', 'test_event_nav.py', 'test_route.py', 'test_ss_all.py'],
+    'farm_coop.py': ['test_battle_flow.py', 'test_coop_nav.py', 'test_coop_think.py', 'test_event_nav.py', 'test_route.py', 'test_ss_all.py'],
     'farm_event.py': ['test_coop_nav.py', 'test_event_nav.py'],
     'farm_fujin.py': ['test_fujin_nav.py'],
     'farm_library.py': ['test_console_server.py', 'test_library_nav.py'],
@@ -212,7 +212,7 @@ TEST_MAP = {
     # 2026-12-08 敵人攻擊倒數（countdown.py；測試本身改了走「測試本身」分支）
     'ms/battle/countdown.py': ['test_countdown.py'],
     'ms/battle/tracker.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_route.py'],
-    'ms/battle/turn.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_training_nav.py', 'test_ally_elim.py'],
+    'ms/battle/turn.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_training_nav.py', 'test_ally_elim.py', 'test_coop_think.py'],
     'ms/battle/view.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_bond_nav.py', 'test_route.py',
                           'test_vision_detector.py', 'test_smart_live_1207.py', 'test_device_y.py', 'test_trap_collect.py',
                           'test_boss_hp.py', 'test_friend_trial.py', 'test_ally_elim.py'],
@@ -235,8 +235,8 @@ TEST_MAP = {
     'ms/core/runner.py': ['test_account_runner.py', 'test_devlock.py', 'test_keep_open.py'],
     'ms/core/team_snap.py': ['test_team_snap_nav.py'],
     'ms/screens/common.py': ['test_battle_view.py', 'test_bond_nav.py', 'test_coop_nav.py', 'test_ios_home_nav.py', 'test_rewards_nav.py',
-                             'test_bond_pw_slide.py'],
-    'ms/screens/coop.py': ['test_coop_nav.py'],
+                             'test_bond_pw_slide.py', 'test_coop_think.py'],
+    'ms/screens/coop.py': ['test_coop_nav.py', 'test_coop_think.py'],   # 2026-12-11 狀態短句、戰鬥 why
     'ms/screens/event.py': ['test_battle_rules.py', 'test_bond_nav.py', 'test_coop_nav.py', 'test_event_nav.py', 'test_library_unified_nav.py', 'test_route.py',
                             'test_weakpoint_first.py'],      # 2026-12-10 load_stage 帶 smart_rules（多弱點同時打）
     'ms/screens/library.py': ['test_library_unified_nav.py'],
@@ -245,8 +245,8 @@ TEST_MAP = {
     'assets/terrain/heart_panel_w750.npz': ['test_heart_panel.py'],
     'tools/build_heart_panel_template.py': ['test_heart_panel.py'],
     'tools/eval_ally_elim.py': ['test_ally_elim.py'],
-    'console.html': ['test_console_server.py'],
-    'web_console.py': ['test_assist_console.py', 'test_console_server.py', 'test_create_stage.py',
+    'console.html': ['test_console_logbar.py', 'test_console_server.py'],
+    'web_console.py': ['test_assist_console.py', 'test_console_logbar.py', 'test_console_server.py', 'test_create_stage.py',
                        'test_event_nav.py', 'test_library_unified_nav.py', 'test_route.py', 'test_smart_tactics.py'],
 }
 
