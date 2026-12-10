@@ -378,6 +378,191 @@ check("farm_coop：截圖在通知別台（note_fire）、rec.fired 之後，辨
       (i_note, i_rf, i_snap, i_burst, i_fin))
 check("farm_event：mem_acc 打開 gauge", '"gauge": True}' in src("farm_event.py"))
 
+# ======================================================================= 7. 聚能條像素（tools/fixtures/gauge，2026-12-11 實戰）
+import time as _time  # noqa: E402
+
+GFX = os.path.join(FX, "gauge")
+BAR_WANT = {                                   # fixture → bar_state 要判成什麼（逐張看過圖；數字見 tools/fixtures/gauge/README.md）
+    "main16pm_1796937555": "full",             # 成功；當時 OCR 讀成 FEANTTASTICO、記成失敗
+    "main16pm_1796937466": "full",
+    "ipad_20261210-023010_001_after": "full",  # 滿格但寶石還是紅的（寶石不當成敗）
+    "iphone7_1796937149": "empty",
+    "iphone7_1796937539": "empty",
+    "main16pm_20261211-020717_001_after": "partial",
+    "iphone8_1796937506": "none",              # 角色沒有聚能能力：最上方是 BOSS 血條
+    "iphone8_1796937190": "none",              # 小怪波：最上方什麼都沒有
+    "ipad_1796937523": "none",
+    "ipad_1796937206": "none",
+    "main16pm_20261211-022928_003_before": "none",   # BOSS 黃綠血條（金色條件曾被黃血條沾到，靠橘邊分開）
+}
+for k, want in BAR_WANT.items():
+    b = GA.bar_state(os.path.join(GFX, k + ".jpg"), D.PROFILES[k.split("_")[0]]["rect"])
+    check(f"聚能條 {k}：{want}", b["state"] == want, b)
+for rel, want in (("bond/20261104-224806/iphone8/095.png", "full"), ("bond/20261104-224806/main16pm/097.png", "full"),
+                  ("bond/20261104-224806/ipad/140.png", "full"), ("training/demo/ipad/121533.png", "full"),
+                  ("bond/20261104-224806/iphone8/160.png", "empty"), ("bond/20261104-224806/ipad/130.png", "partial"),
+                  ("bond/20261104-224806/iphone8/094.png", "none"), ("bond/20261104-224806/iphone8/096.png", "none"),
+                  ("bond/20261104-224806/iphone8/098.png", "unclear")):     # 098：整片紅色特效蓋住
+    b = GA.bar_state(os.path.join(FX, rel), D.PROFILES[rel.split("/")[-2]]["rect"])
+    check(f"聚能條（舊 fixture）{rel}：{want}" + ("（FANTASTIC＋滿格＋紅寶石）" if "095" in rel else ""), b["state"] == want, b)
+check("聚能條：圖不存在、認不得大小 → unclear，不丟例外",
+      GA.bar_state("/nonexistent.png", (0, 0, 1, 1))["state"] == "unclear"
+      and GA.bar_state(np.zeros((500, 750, 3)), (0, 0, 1, 1))["state"] == "unclear")
+for t in ("FEANTTASTICO", "FEANTTASTICOL", "FEANTASTIC！！"):
+    check(f"文字容錯：{t}（2026-12-11 主手機實際讀到）→ 算 FANTASTIC", GA.is_fantastic(t))
+for t in ("FANTASY", "FINAL FANTASY", "FANTAS"):
+    check(f"文字容錯：{t} → 不算 FANTASTIC（FANTASY 合作關卡）", not GA.is_fantastic(t))
+
+
+class FDev:
+    """fixture 裝置：真的 rect／to_game（iPad 要裁切）；gauge_snap 把 fixture JPG 寫到 png（檔案是這一次寫的、時間是真的）。"""
+
+    def __init__(self, fx, cap=True, ocr=None):
+        self.fx, self.name = fx, fx.split("_")[0]
+        self.rect = D.PROFILES[self.name]["rect"]
+        self.cap, self.ocr, self.snaps, self.last_png, self.can_switch = cap, ocr, 0, "now.png", True
+
+    def gauge_snap(self, png):
+        self.snaps += 1
+        os.makedirs(os.path.dirname(png), exist_ok=True)
+        shutil.copy(os.path.join(GFX, self.fx + ".jpg"), png)
+        OCR[png] = self.ocr if self.ocr is not None else json.load(open(os.path.join(GFX, self.fx + ".vision.json"), encoding="utf-8"))
+        t = self.t_end
+        jb = self.name in ("iphone7", "iphone8")
+        return {"png": png, "t0": t + 0.12, "t1": t + 0.30, "cap": (t + 0.25) if (jb and self.cap) else None}
+
+    to_game = D.Device.to_game
+
+    def aspect(self):
+        return D.PROFILES[self.name]["aspect"]
+
+
+def fx_check(fx, slot=1, ok_slots=(), rec=None, **kw):
+    d = FDev(fx, **{k: kw.pop(k) for k in ("cap", "ocr") if k in kw})
+    r_ = rec or new_rec(d)
+    r_.gauge_ok_slots.update(ok_slots)
+    fire(r_, slot)
+    d.t_end = _time.time()
+    res = GA.check(d, r_, slot, d.t_end, LOGS.append, **kw)
+    return res, r_, d
+
+
+reset()
+HP_ONLY = [{"text": "HP", "x": .05, "y": .83}, {"text": "BATTLE", "x": .05, "y": .91}]
+res, r_, d = fx_check("main16pm_1796937555")
+check("主手機 05:19:15（OCR 讀成 FEANTTASTICO）：聚能條滿 → ok，紀錄有像素數字", res["gauge"] == "ok" and res["gauge_bar"]["state"] == "full"
+      and res["gauge_bar"]["gem"] == "pink" and res["gauge_ocr"] is True, res)
+r_.pend = None
+res, r_, d = fx_check("main16pm_1796937466", ocr=HP_ONLY)
+check("主手機成功、OCR 完全沒讀到 FANTASTIC：像素為準 → ok", res["gauge"] == "ok" and res["gauge_ocr"] is False and "OCR 沒讀到" in res["gauge_why"], res)
+r_.pend = None
+res, r_, d = fx_check("ipad_20261210-023010_001_after")
+check("iPad 滿格＋紅寶石 → ok（寶石不當成敗）", res["gauge"] == "ok", res)
+r_.pend = None
+
+LOGS.clear()
+res, r_, d = fx_check("iphone7_1796937149")
+check("iPhone 7 空條：這一顆這一場沒成功過也算 miss（看得到條＝有聚能能力）、不標 gauge_absent",
+      res["gauge"] == "miss" and not res.get("gauge_absent") and any("聚能：失敗（聚能條是空的" in x for x in LOGS), (res, LOGS[-2:]))
+r_.flush()
+check("像素的 miss 拿去校正", tune().get("iphone7", {}).get("stats", {}).get("485") == [0, 1], tune())
+reset()
+res, r_, d = fx_check("iphone7_1796937539")
+check("iPhone 7 空條、OCR 讀不到 HP／BATTLE（這張真的讀不到）：看得到完整聚能條就算戰鬥畫面 → miss",
+      res["gauge"] == "miss" and res["gauge_bar"]["gold"] >= GA.RAIL_ON and res["gauge_bar"]["orange"] >= GA.RAIL_ON, res)
+r_.pend = None
+res, r_, d = fx_check("iphone7_1796937149", ocr=[{"text": "Loading", "x": .5, "y": .5}])
+check("空條、OCR 什麼都沒讀到 → 一樣 miss（聚能條外框完整）", res["gauge"] == "miss", res)
+r_.pend = None
+res, r_, d = fx_check("iphone7_1796937149", again=True)
+check("空條但同一回合重拉 → unknown", res["gauge"] == "unknown" and "重拉" in res["gauge_why"], res)
+r_.pend = None
+res, r_, d = fx_check("iphone7_1796937149", ss=True)
+check("空條但點了 SS → unknown", res["gauge"] == "unknown" and "SS" in res["gauge_why"], res)
+r_.pend = None
+res, r_, d = fx_check("iphone7_1796937149", cap=False)
+check("空條、沒有手機時間時用 0.12～0.30（iPhone 7 的 0.07～0.6 內）→ miss", res["gauge"] == "miss" and res["gauge_dt"] == [0.12, 0.3], res)
+r_.pend = None
+res, r_, d = fx_check("iphone7_1796937149", ocr=json.load(open(os.path.join(GFX, "iphone7_1796937149.vision.json"), encoding="utf-8"))
+                      + [{"text": "FANTASTIC", "x": .5, "y": .6}])
+check("空條但 OCR 讀到 FANTASTIC：像素為準 → miss，原因寫兩邊", res["gauge"] == "miss" and "以聚能條為準" in res["gauge_why"], res)
+r_.pend = None
+res, r_, d = fx_check("main16pm_20261211-020717_001_after")
+check("主手機停在 62% → miss", res["gauge"] == "miss" and "62%" in res["gauge_why"], res)
+r_.pend = None
+
+reset()
+for fx in ("iphone8_1796937506", "iphone8_1796937190", "ipad_1796937523", "ipad_1796937206", "main16pm_20261211-022928_003_before"):
+    LOGS.clear()
+    res, r_, d = fx_check(fx)
+    check(f"{fx}：沒有聚能條 → na（不需要聚能），日誌寫「不需要聚能」",
+          res["gauge"] == "na" and r_.pend["gauge"] == "na" and any("聚能：不需要聚能" in x for x in LOGS), (res, LOGS[-1:]))
+    r_.flush()
+    check(f"{fx}：na 不拿去校正、這一場的統計記成 na（不是 miss／unknown）",
+          not tune() and r_.gauge_counts == {"na": 1} and rows()[-1]["gauge"] == "na", (tune(), r_.gauge_counts))
+    LOGS.clear()
+    r_.close("測試")
+    check(f"{fx}：一場結束的摘要寫「不需要聚能 1」", any("這一場聚能：成功 0、失敗 0、看不到 0、不需要聚能 1" in x for x in LOGS), LOGS)
+res, r_, d = fx_check("iphone8_1796937506", ok_slots={1})
+check("沒有聚能條，但這一顆這一場成功過 → unknown（可能被擋住）", res["gauge"] == "unknown" and "出現過聚能條" in res["gauge_why"], res)
+r_.pend = None
+res, r_, d = fx_check("ipad_1796937523", ocr=[{"text": "HP", "x": .35, "y": .74}])   # iPad 的 OCR 是截圖座標（rect 內 x 0.3025～0.6975）
+check("沒有聚能條、OCR 只讀到 HP（沒有 BATTLE）也算戰鬥畫面 → na", res["gauge"] == "na", res)
+r_.pend = None
+res, r_, d = fx_check("ipad_1796937523", ocr=[{"text": "Loading", "x": .5, "y": .5}])
+check("沒有聚能條、畫面讀不到 HP／BATTLE → unknown（不算 na）", res["gauge"] == "unknown" and "HP" in res["gauge_why"], res)
+r_.pend = None
+res, r_, d = fx_check("iphone8_1796937506", ss=True)
+check("沒有聚能條但點了 SS → unknown", res["gauge"] == "unknown", res)
+r_.pend = None
+res, r_, d = fx_check("iphone8_1796937506", again=True, ocr=[{"text": "Loading", "x": .5, "y": .5}])
+check("沒有聚能條、重拉、畫面讀不到 HP／BATTLE → unknown（重拉只略過重拉那一條，其他守門照舊）", res["gauge"] == "unknown" and "HP" in res["gauge_why"], res)
+r_.pend = None
+res, r_, d = fx_check("iphone8_1796937506", again=True)
+check("沒有聚能條、重拉、其他都正常 → na（有沒有聚能能力和重拉無關）", res["gauge"] == "na", res)
+r_.pend = None
+res, r_, d = fx_check("iphone7_1796937149", slot=2)
+r_.flush()
+res, r_, d = fx_check("iphone8_1796937506", slot=2, rec=r_)
+check("同一場這一顆出現過聚能條（上一發空條）→ 之後沒看到條是 unknown，不是 na", res["gauge"] == "unknown" and "出現過聚能條" in res["gauge_why"], res)
+r_.pend = None
+check("沒有 gauge_bar_slots 也設不了屬性的紀錄器（object()）：finish 照常", GA.finish(
+    {"dev": FDev("iphone8_1796937506"), "why": "x", "again": False, "ss": False, "t_end": 0}, object(), 1, LOGS.append)["gauge"] == "unknown")
+res, r_, d = fx_check("iphone8_1796937506", ocr=HP_ONLY + [{"text": "FANTASTIC！", "x": .5, "y": .6}])
+check("沒有聚能條但 OCR 讀到 FANTASTIC → ok（正面證據優先）", res["gauge"] == "ok", res)
+r_.pend = None
+res, r_, d = fx_check("main16pm_1796937555", ocr=[])
+check("聚能條滿就算 ok，不受畫面健康與否影響", res["gauge"] == "ok", res)
+r_.pend = None
+
+# 每一發另存 JPEG：放在 SHOT_DIR/<裝置>/gauge/、真的是 JPEG、只留最新 KEEP_JPG 張；壞掉不丟例外
+from PIL import Image as _Im  # noqa: E402
+gdir = os.path.join(D.SHOT_DIR, "main16pm", "gauge")
+shutil.rmtree(gdir, ignore_errors=True)
+res, r_, d = fx_check("main16pm_1796937555", slot=3)
+jp = res.get("gauge_jpg", "")
+check("每一發另存 JPEG（q85）：檔名有格號和結果、在 SHOT_DIR/main16pm/gauge/",
+      jp.startswith(gdir) and jp.endswith("_3_ok.jpg") and _Im.open(jp).format == "JPEG", res)
+r_.pend = None
+_keep = GA.KEEP_JPG
+GA.KEEP_JPG = 3
+for i in range(5):
+    open(os.path.join(gdir, f"20000101-00000{i}-000_1_ok.jpg"), "wb").close()
+res, r_, d = fx_check("main16pm_1796937466")
+left = sorted(os.listdir(gdir))
+check("每台只留最新 KEEP_JPG 張（舊的刪掉）", len(left) == 3 and os.path.basename(res["gauge_jpg"]) in left
+      and not any(f.startswith("20000101-000000") for f in left), left)
+GA.KEEP_JPG = _keep
+r_.pend = None
+check("另存失敗（原圖不存在）不丟例外、回空字串", GA._keep_jpg("main16pm", {"png": "/nonexistent.png", "t1": 0}, 1, "ok") == "")
+d = GDev(fx="bond/20261104-224806/iphone8/095.vision.json", cap=0.25)
+r_ = new_rec(d)
+fire(r_)
+res = GA.check(d, r_, 1, T_END, LOGS.append)
+check("假截圖（檔案不是這一次寫的）：不看像素、不另存，照舊用 OCR → ok", res["gauge"] == "ok" and "gauge_jpg" not in res
+      and res["gauge_bar"]["state"] == "unclear", res)
+r_.pend = None
+
 shutil.rmtree(shot_log.DIR, ignore_errors=True)
 print("\n全部通過" if not FAILS else f"\n{len(FAILS)} 個失敗：{FAILS}")
 sys.exit(1 if FAILS else 0)

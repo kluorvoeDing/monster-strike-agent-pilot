@@ -350,4 +350,5 @@ class Recorder:
         if self.gauge_counts:
             c = self.gauge_counts
             self.log(f"[{self.dev.name}] 這一場聚能：成功 {c.get('ok', 0)}、失敗 {c.get('miss', 0)}、看不到 {c.get('unknown', 0)}"
-                     + (f"（其中 {c['absent']} 發畫面和時間都對、沒看到 FANTASTIC，只因該格本場還沒成功過才不算失敗）" if c.get("absent") else ""))
+                     + (f"（其中 {c['absent']} 發畫面和時間都對、沒看到 FANTASTIC，只因該格本場還沒成功過才不算失敗）" if c.get("absent") else "")
+                     + f"、不需要聚能 {c.get('na', 0)}")      # na：沒有聚能條＝這一顆沒有聚能能力（ms/battle/gauge.py）
