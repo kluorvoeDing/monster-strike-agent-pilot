@@ -125,10 +125,15 @@ GAME_RECTS = {k: v["rect"] for k, v in PROFILES.items()}
 #         iPhone 7／8：用手機上記的拍攝時間（~/bin/grab 一張）；放手在指令回來前約 0.03～0.1 s，FANTASTIC 放手後約 0.1～0.7 s 出現
 #         → 0.07～0.6。主手機／iPad：截圖指令整段（開始～回來）都要在範圍內；放手在指令回來前 0～0.3 s → 0.1～0.4（實機未校正）
 #   auto  自動校正要不要真的套用（預設 False：只寫日誌建議，見 ms/battle/gauge.py）
+#   closed_loop  越獄機才有：聚能那一發改用手機上的 ~/bin/gshot（msctl/src/gshot.c）——按住時一直擷取畫面看聚能條、
+#         滿格就放；沒有聚能條就照 ms 放；有條但沒看到滿格最多按到 GSHOT_MAX_MS。False＝照舊 touch swipe（開環）。
+#         gshot 不在手機上、還沒按下就失敗（nodown／badargs）才退回 touch swipe，日誌另外寫；已經按下的絕不重拉
 GAUGE_MS = 485
 GAUGE_LIMITS = (460, 510)            # 自動校正、裝置設定的上下限
-GAUGE = {"iphone8": dict(ms=GAUGE_MS, wait=0.1, win=(0.07, 0.6), auto=False),
-         "iphone7": dict(ms=GAUGE_MS, wait=0.1, win=(0.07, 0.6), auto=False),
+GSHOT_MOVE_MS = 120                  # gshot：按下後移到終點花多久（要遠早於最快滿格 0.37 s）
+GSHOT_MAX_MS = 1300                  # gshot：有聚能條但一直沒看到滿格，最多按到這時候（gshot 本身另有 2000 ms 硬上限）
+GAUGE = {"iphone8": dict(ms=GAUGE_MS, wait=0.1, win=(0.07, 0.6), auto=False, closed_loop=True),
+         "iphone7": dict(ms=GAUGE_MS, wait=0.1, win=(0.07, 0.6), auto=False, closed_loop=True),
          "main16pm": dict(ms=GAUGE_MS, wait=0.0, win=(0.1, 0.4), auto=False),
          "ipad": dict(ms=GAUGE_MS, wait=0.0, win=(0.1, 0.4), auto=False)}
 for _k, _g in GAUGE.items():
@@ -246,8 +251,9 @@ class Device:
         self.log(f"[{self.name}] -> tap ({gx:.3f}, {gy:.3f}) {why}")
         self._tap(sx, sy)
 
-    def drag(self, g1: Tuple[float, float], g2: Tuple[float, float], ms: int, why: str) -> bool:
-        """回傳 False＝確定沒送出（主手機／iPad 前景不是遊戲、iphone-use 回 not_sent 或呼叫失敗）；其他都當作送出了。"""
+    def drag(self, g1: Tuple[float, float], g2: Tuple[float, float], ms: int, why: str, gauge: bool = False) -> bool:
+        """回傳 False＝確定沒送出（主手機／iPad 前景不是遊戲、iphone-use 回 not_sent 或呼叫失敗）；其他都當作送出了。
+        gauge＝這一發是聚能拉弓：只有越獄機（JailbreakDevice.drag）會用到；這裡（主手機、iPad）照舊。"""
         s1, s2 = self.to_screen(*g1), self.to_screen(*g2)
         self.log(f"[{self.name}] -> drag ({g1[0]:.3f},{g1[1]:.3f})->({g2[0]:.3f},{g2[1]:.3f}) {ms}ms {why}")
         return self._drag(s1, s2, ms) is not False
@@ -374,6 +380,73 @@ class JailbreakDevice(Device):
 
     def _drag(self, s1, s2, ms: int) -> None:
         self.m.sh(f"~/bin/touch swipe {s1[0] * 375:.1f} {s1[1] * 667:.1f} {s2[0] * 375:.1f} {s2[1] * 667:.1f} {ms}")
+
+    last_gshot: Optional[Dict[str, Any]] = None   # 最近一發聚能閉環的結果（gshot 的 JSON＋via）；給之後寫紀錄用
+
+    def drag(self, g1: Tuple[float, float], g2: Tuple[float, float], ms: int, why: str, gauge: bool = False) -> bool:
+        """gauge＝聚能那一發，而且 GAUGE[這台]["closed_loop"] 開著：改用 ~/bin/gshot（看聚能條、滿格就放）。
+        其他拖曳完全照舊（touch swipe）。日誌照樣先寫一行 -> drag，拉完再寫一行聚能閉環的結果。"""
+        if not (gauge and GAUGE.get(self.name, {}).get("closed_loop")):
+            return super().drag(g1, g2, ms, why)
+        s1, s2 = self.to_screen(*g1), self.to_screen(*g2)
+        self.log(f"[{self.name}] -> drag ({g1[0]:.3f},{g1[1]:.3f})->({g2[0]:.3f},{g2[1]:.3f}) {ms}ms {why}")
+        return self._gshot(s1, s2, ms)
+
+    def _gauge_target(self) -> int:
+        """沒有聚能條時放手的總按壓：和開環一樣的目標（gauge.target_ms：GAUGE 的 ms，auto 開著用校正值）。"""
+        try:
+            from ms.battle import gauge as GA
+            return int(GA.target_ms(self))
+        except Exception:
+            return int(GAUGE.get(self.name, {}).get("ms") or GAUGE_MS)
+
+    GSHOT_PRE_DOWN = {"missing": "手機上沒有 ~/bin/gshot", "nodown": "gshot 還沒按下就失敗", "badargs": "gshot 參數不對、沒有按下"}
+    GSHOT_MODES = {"full": "看到滿格就放", "near": "錯過一輪滿格，下一輪快滿就放", "predict": "錯過一輪滿格，照週期（歸零＋450ms）放",
+                   "nobar": "沒有聚能條，照時間放", "timeout": "一直沒看到滿格也沒看到歸零，到上限才放",
+                   "fallback": "擷取失敗，照時間放", "watchdog": "看門強制放手", "signal": "收到訊號，放手後結束"}
+
+    def _gshot(self, s1, s2, ms: int) -> bool:
+        """手機上跑 gshot shot（同一條 SSH）。只有「確定還沒按下」（沒有 gshot、nodown、badargs）才改用 touch swipe 拉一次；
+        指令有跑到（遠端 shell 印了 __gshot_rc）但 JSON 讀不懂 → 當作已經拉了，絕不重拉。
+        SSH 本身失敗（ssh 結束碼 255，例如連不上）：遠端指令最後一定是 echo（結束碼 0），所以 check=True 只會在 SSH 失敗時丟
+        RuntimeError → 和舊的 touch swipe 一樣往外丟（這裡不重拉）。結果存在 self.last_gshot。"""
+        g = GAUGE.get(self.name, {})
+        mx = int(g.get("max_ms") or GSHOT_MAX_MS)
+        mv = int(g.get("move_ms") or GSHOT_MOVE_MS)
+        fb = min(self._gauge_target(), mx)
+        args = f"{s1[0] * 375:.1f} {s1[1] * 667:.1f} {s2[0] * 375:.1f} {s2[1] * 667:.1f} {mv} {mx} {fb}"
+        self.last_gshot = None
+        out = self.m.sh(f"if [ -x ~/bin/gshot ]; then ~/bin/gshot shot {args}; echo \"__gshot_rc=$?\"; "
+                        f"else echo '{{\"mode\":\"missing\"}}'; fi") or ""
+        rc = re.search(r"__gshot_rc=(-?\d+)", out)
+        rc = int(rc.group(1)) if rc else None
+        r = None
+        for line in reversed(out.strip().splitlines()):
+            line = line.strip()
+            if line.startswith("{"):
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    r = None
+                break
+        if not isinstance(r, dict) or "mode" not in r:
+            self.last_gshot = {"mode": "unknown", "via": "gshot", "rc": rc, "raw": out[-200:]}
+            self.log(f"[{self.name}] 聚能閉環：gshot 有跑（結束碼 {rc}）但回傳讀不懂，當作已經拉了（不重拉）：{out.strip()[-120:]!r}")
+            return True
+        mode = r.get("mode")
+        if mode in self.GSHOT_PRE_DOWN:
+            self.last_gshot = dict(r, via="touch_swipe")
+            why = self.GSHOT_PRE_DOWN[mode] + (f"（{r['err']}）" if r.get("err") else "")
+            self.log(f"[{self.name}] 聚能閉環沒用上：{why}；還沒按下，改用舊的 touch swipe {ms}ms 拉這一次")
+            self._drag(s1, s2, ms)
+            return True
+        self.last_gshot = dict(r, via="gshot")
+        num = lambda k, f="{:.0f}": f.format(r[k]) if isinstance(r.get(k), (int, float)) else "—"
+        text = self.GSHOT_MODES.get(mode, f"結果 {mode}")
+        self.log(f"[{self.name}] 聚能閉環：{text}（{mode}），按壓 {num('press_ms')}ms，看到滿格 {num('detect_ms')}ms，"
+                 f"聚能條 {num('bar_ms')}ms 出現，{r.get('frames', 0)} 張（每張 {num('frame_ms', '{:.1f}')}ms）"
+                 + (f"，錯誤：{r['err']}" if r.get("err") else ""))
+        return True
 
     def gauge_pull(self, target_ms: int) -> Tuple[int, int]:
         """touch swipe 只能做到 16 ms 一格（見 JB_STEP_MS）：選最接近目標的步數，傳 16×步數（485 → 30 步、傳 480、實際約 490）。"""

@@ -2,7 +2,8 @@
 
 涵蓋：
 - 單人 loop：loop.py 裡呼叫 ss 的那段（從原始碼抽出來執行）和 2026-12-11 抽出前的原文（逐字抄在下面 OLD_BLOCK）
-  對所有組合（半自動／全自動、開關、BOSS、收圖、友情試打、裝置量過與否、四格 OK 燈）點擊次數、位置、dev.ss() 呼叫次數完全一樣。
+  對所有組合（半自動／全自動、開關、BOSS、收圖、友情試打、裝置量過與否、四格 OK 燈）點擊次數、位置、dev.ss() 呼叫次數完全一樣
+  （2026-12-11 晚 OK 判斷改成 ss.ok_like 後，對照組讀到的字先換成新規則，見 run_block）。
 - 連線 farm_coop._play_round：真實畫面 OCR（coop/iphone8_battle_ss_ready、coop/ipad_battle_ss_ready）走真的 coop_screens 判斷到出手；
   BOSS 戰＋OK 亮才點、點在該格 x、點在拉弓之前、shots 紀錄 ss 欄位；非 BOSS、OK 沒亮、collect、友情試打、沒量過、關卡 ss:false 都不點。
 - 刷羈絆 farm_bond.shoot、訓練冒險 farm_training：沒有關卡檔，預設開（bond_config 寫 ss:false 才關）。
@@ -78,7 +79,10 @@ def items_of(rel, dev):
     return [dict(i, x=(i["x"] - x0) / (x1 - x0), y=(i["y"] - y0) / (y1 - y0)) for i in it if x0 <= i["x"] <= x1]
 
 
-IT8 = items_of("coop/iphone8_battle_ss_ready.vision.json", "iphone8")     # 真實：第 1、3、4 格 OK 亮（第 2 格讀成「OK®」）
+IT8 = items_of("coop/iphone8_battle_ss_ready.vision.json", "iphone8")     # 真實：四格 OK 都亮（第 2 格是 OK＋紅圈 5，讀成「OK®」）
+# 真實（2026-12-11 05:14 連線，.debug_captures/bond/iphone8/1211-051410_coop_no_target.png 原圖 OCR）：第 1、2 格 OK＋紅圈 12、8，
+# OCR 讀成「OK3」(x0.0693,y0.7939)、「OKE」(x0.252,y0.8028)；第 3、4 格沒亮（只有紅圈 4、1）。舊的「正好等於 OK」整場沒放 SS
+IT8B = items_of("coop/iphone8_battle_ss_badge.vision.json", "iphone8")
 ITP = items_of("coop/ipad_battle_ss_ready.vision.json", "ipad")           # 真實：四格 OK 都亮
 BOSS = {"text": "BOSS", "x": 0.5, "y": 0.12, "w": 0.1, "h": 0.03}          # 合成（真實這兩張沒有 BOSS 字）
 
@@ -175,6 +179,12 @@ def run_block(code, dev, items, pick, slot, semi_dec, mem_acc, old, again=False,
               again=again, ss_slot=ss_slot)
     if old:
         ns.update(ss_boss=old_ss_boss, S=SC, time=CLK)
+        # 2026-12-11 晚 OK 判斷改成 ss.lit（ok_like：OK＋紅圈數字的讀法也算；y 帶 ok_y 上下各放寬 OK_PAD_Y）：對照組的原文照舊
+        # 「正好等於 OK、落在 ok_y」，所以餵給它的字先把 ok_like 的改寫成「OK」（只改字，位置不變），dev.ss() 回放寬後的 ok_y
+        # （呼叫次數照算）。其餘逐字照舊，比的是抽出前後的接線（want／repeat／點擊／sleep）
+        ns["items"] = [dict(i, text="OK") if SSM.ok_like(i["text"]) else i for i in items]
+        _ss = dev.ss
+        dev.ss = lambda: (lambda s_: dict(s_, ok_y=SSM.ok_band(s_)) if s_ else s_)(_ss())
     n0 = len(CLK.sleeps)
     exec(code, ns)
     if out is not None:
@@ -220,7 +230,9 @@ check(f"loop 等價：{n_case} 組（{fired} 組有放 SS；含首次出手與�
 r = run_block(NEW_BLOCK, Dev("iphone8"), IT8 + [BOSS], PICKS["ally"], 1, None, {"ss": True}, False)
 check("loop 全自動：BOSS 戰、第 1 格 OK 亮 → 點第 1 格、sleep 0.3", r[0] is True and r[2] == [ss_tap("iphone8", 1)] and r[3] == [0.3], r)
 r = run_block(NEW_BLOCK, Dev("iphone8"), IT8 + [BOSS], PICKS["ally"], 2, None, {"ss": True}, False)
-check("loop 全自動：第 2 格 OK 讀成「OK®」（不算亮）→ 不點", r[0] is False and r[2] == [] and r[1] == 1, r)
+check("loop 全自動：第 2 格 OK＋紅圈讀成「OK®」（算亮）→ 點第 2 格", r[0] is True and r[2] == [ss_tap("iphone8", 2)] and r[1] == 1, r)
+r = run_block(NEW_BLOCK, Dev("iphone8"), IT8B, PICKS["ally"], 2, {"deg": 90, "ss": True}, {}, False)
+check("loop 半自動勾 SS（lit_tap）：真實「OKE」也算亮 → 點第 2 格", r[0] is True and r[2] == [ss_tap("iphone8", 2)], r)
 r = run_block(NEW_BLOCK, Dev("iphone8"), IT8, PICKS["ally"], 1, {"deg": 90, "ss": True}, {}, False)
 check("loop 半自動勾 SS：不看 BOSS、不看關卡開關，OK 亮就點", r[0] is True and r[2] == [ss_tap("iphone8", 1)], r)
 r = run_block(NEW_BLOCK, Dev("iphone8"), IT8 + [BOSS], PICKS["ally"], 1, {"deg": 90}, {"ss": True}, False)
@@ -247,7 +259,7 @@ def auto(dev, items, pick, slot, enabled=True):
     return SSM.auto(d, items, pick, slot, enabled, LOGS.append), d
 
 
-for slot, want in ((1, True), (2, False), (3, True), (4, True)):
+for slot, want in ((1, True), (2, True), (3, True), (4, True)):
     r, d = auto("iphone8", IT8 + [BOSS], PICKS["ally"], slot)
     check(f"真實 iphone8 畫面＋BOSS：第 {slot} 格 → {'點' if want else '不點'}", r is want and d.taps() == ([ss_tap("iphone8", slot)] if want else []), d.ev)
 for slot in (1, 2, 3, 4):
@@ -259,10 +271,55 @@ r, d = auto("iphone8", IT8, PICKS["ally"], 1)
 check("非 BOSS 戰（沒 BOSS 字、不是 smart）→ 不點、不呼叫 dev.ss()", r is False and not d.ev and d.ss_calls == 0, (d.ev, d.ss_calls))
 r, d = auto("iphone8", [BOSS], PICKS["ally"], 1)
 check("BOSS 戰但 OK 沒亮 → 不點", r is False and not d.ev and d.ss_calls == 1, d.ev)
+# ---- 2026-12-11 晚：OK＋紅圈數字（真實 fixture coop/iphone8_battle_ss_badge）
+check("真實 iphone8_battle_ss_badge：coop 認成 battle", P.C.classify(IT8B + [BOSS]) == "battle", P.C.classify(IT8B))
+for slot, want in ((1, True), (2, True), (3, False), (4, False)):
+    n0 = len(LOGS)
+    r, d = auto("iphone8", IT8B + [BOSS], PICKS["ally"], slot)
+    lg = LOGS[n0:]
+    if want:
+        check(f"真實 OK3／OKE：第 {slot} 格亮 → 點 ss.x[{slot - 1}]、不寫沒亮日誌", r is True and d.taps() == [ss_tap("iphone8", slot)] and not lg, (d.ev, lg))
+    else:
+        check(f"真實 OK3／OKE：第 {slot} 格沒亮 → 不點，寫一行日誌列出 SS 列讀到的 OK3、OKE（含 x,y）",
+              r is False and not d.ev and len(lg) == 1 and "OK 沒亮" in lg[0] and "「OK3」(0.069,0.794)" in lg[0] and "「OKE」(0.252,0.803)" in lg[0]
+              and lg[0].startswith("[iphone8] SS：第"), (d.ev, lg))
+check("ok_like：OK＋紅圈的真實讀法都算（OK3 OKE OK！ OK® OK？ OK12 oKe 「OK ®」）",
+      all(SSM.ok_like(t) for t in ("OK", "OK3", "OKE", "OK！", "OK®", "OK？", "OK12", "oKe", "OK ®", "OK.", "ＯＫ")))
+check("ok_like：不像的不算（ON？ 0K OKAY12 K OK.L12 空字串 None BOOK）",
+      not any(SSM.ok_like(t) for t in ("ON？", "0K", "OKAY12", "K", "OK.L12", "", None, "BOOK", "HP")))
+_s8 = PROFILES["iphone8"]["ss"]
+for dy, want in ((-0.005, True), (-0.012, False), (+0.005, True), (+0.012, False)):
+    y_ = (_s8["ok_y"][0] if dy < 0 else _s8["ok_y"][1]) + dy
+    r, d = auto("iphone8", [{"text": "OK3", "x": _s8["x"][0], "y": y_}, BOSS], PICKS["ally"], 1)
+    check(f"y 帶放寬 {SSM.OK_PAD_Y}：OK 在 ok_y {'下' if dy < 0 else '上'}緣外 {abs(dy)}（y {y_:.3f}）→ {'點' if want else '不點'}", r is want, d.ev)
+for x_ in (_s8["x"][1] + 0.034, _s8["x"][1] + 0.036):
+    r, d = auto("iphone8", [{"text": "OKE", "x": x_, "y": 0.803}, BOSS], PICKS["ally"], 2)
+    check(f"x 離第 2 格 {x_ - _s8['x'][1]:.3f}（x_tol 0.035）→ {'點' if x_ - _s8['x'][1] < 0.035 else '不點'}", r is (x_ - _s8["x"][1] < 0.035), d.ev)
+r, d = auto("iphone8", [{"text": "OK.L", "x": 0.30, "y": 0.884}, {"text": "OK3", "x": 0.30, "y": 0.70}, BOSS], PICKS["ally"], 2)
+check("名字列的「OK.L」（iPad 把 K.L 讀成 OK.L）、戰場上的 OK3：都不在 OK 帶 → 不點", r is False and not d.ev, d.ev)
+r, d = auto("iphone8", [{"text": "ON？", "x": _s8["x"][0], "y": 0.80}, BOSS], PICKS["ally"], 1)
+check("「ON？」（沒有真實截圖，不收）→ 不點，但寫進日誌「這一格的字」", r is False and not d.ev and "「ON？」" in LOGS[-1], LOGS[-1:])
+n0 = len(LOGS)
+r, d = auto(Dev("iphone8", measured=False), IT8B + [BOSS], PICKS["ally"], 1)
+check("沒量過的裝置：不點，寫一行「沒量過 SS 位置」", r is False and len(LOGS) == n0 + 1 and "沒量過" in LOGS[-1], LOGS[n0:])
+n0 = len(LOGS)
+auto("iphone8", IT8B, PICKS["ally"], 3)
+auto("iphone8", IT8B + [BOSS], PICKS["collect"], 3)
+check("want() 不成立（非 BOSS 戰、收圖）：不寫沒亮日誌", len(LOGS) == n0, LOGS[n0:])
+_d = Dev("iphone8")
+SSM.lit_tap(_d, IT8B, 3)
+check("lit_tap（半自動）沒亮：不寫日誌、dev.ss() 呼叫 1 次", _d.ss_calls == 1 and not _d.ev)
+# 非戰鬥畫面不受影響：卡片 OK（新規則算亮）壓在對話框下面的真實畫面，各模式都不認成 battle（SS 只在 battle 的出手分支呼叫）
+for f_ in ("zen/defeat_retry_dialog.vision.json", "fujin_raijin/defeat_retry_dialog.vision.json", "library/defeat_exit_result.vision.json"):
+    it_ = items_of(f_, "main16pm")
+    got_ = {SC.classify(it_), P.C.classify(it_), E.classify(it_)}
+    check(f"真實 {f_}（卡片 OK＋紅圈算亮）：不是 battle（{'、'.join(sorted(got_))}），SS 不會被叫到",
+          "battle" not in got_ and any(SSM.lit(it_, PROFILES["main16pm"]["ss"], k) for k in (1, 2, 3, 4)), got_)
 r, d = auto("iphone8", [DIALOG, BOSS], PICKS["ally"], 3)
 check("iphone8：畫面中間 x 0.50 的對話框 OK 不算第 3 格（x_tol 0.035）", r is False and not d.ev, d.ev)
 # 主手機 x_tol 0.035（2026-12-11 量）：真實 fixture（bond/20261104-224806/main16pm，主手機 rect＝全畫面）
-for fx, want in (("175", [True, False, True, True]), ("160", [True, True, False, False]), ("178", [True, False, True, True])):
+# 160：四格都是 OK＋紅圈（4、8、6、8），第 3、4 格讀成「OK®」「OK8」，2026-12-11 晚起算亮（舊規則只認第 1、2 格）
+for fx, want in (("175", [True, False, True, True]), ("160", [True, True, True, True]), ("178", [True, False, True, True])):
     its = items_of(f"bond/20261104-224806/main16pm/{fx}.vision.json", "main16pm") + [BOSS]
     got = [auto("main16pm", its, PICKS["ally"], k)[0] for k in (1, 2, 3, 4)]
     check(f"真實主手機 main16pm/{fx}：四格 OK 燈 {want}（178 另有 x 0.50、y 0.605 的對話框 OK 不算）", got == want, got)
@@ -386,17 +443,20 @@ def coop(dev_name, items, slot=1, ss=True, aim="ally", smart_ret=None, measured=
 check("真實畫面 coop/iphone8_battle_ss_ready、ipad_battle_ss_ready：coop_screens 認成 battle",
       P.C.classify(IT8 + [BOSS]) == "battle" and P.C.classify(ITP + [BOSS]) == "battle", (P.C.classify(IT8), P.C.classify(ITP)))
 # 主手機沒有連線 SS 的真實畫面（合成，註明）：iPhone 8 真實戰鬥畫面拿掉 OK，換上主手機 ss 位置的第 1、3 格 OK
-MAIN_BATTLE = [i for i in IT8 if SC.norm(i["text"]).upper() not in ("OK", "OK®")] + MAIN_OK
-for dn, its, slot in (("iphone8", IT8, 1), ("iphone8", IT8, 3), ("iphone8", IT8, 4), ("ipad", ITP, 2), ("main16pm", MAIN_BATTLE, 3)):
+MAIN_BATTLE = [i for i in IT8 if not SSM.ok_like(i["text"])] + MAIN_OK
+for dn, its, slot in (("iphone8", IT8, 1), ("iphone8", IT8, 2), ("iphone8", IT8, 3), ("iphone8", IT8, 4), ("ipad", ITP, 2),
+                      ("main16pm", MAIN_BATTLE, 3), ("iphone8", IT8B, 1), ("iphone8", IT8B, 2)):
     d, rc = coop(dn, its + [BOSS], slot)
     kinds = [e[0] for e in d.ev]
     check(f"連線 {dn} 第 {slot} 顆：BOSS 戰＋OK 亮 → 先點 SS（x＝ss.x[{slot - 1}]）再拉弓，shots 紀錄 ss=True",
           kinds == ["tap", "drag"] and d.ev[0] == ss_tap(dn, slot) and rc.fires and rc.fires[0][-1].get("ss") is True, (d.ev, rc.fires[:1]))
-d, rc = coop("iphone8", IT8 + [BOSS], 2)
-check("連線 iphone8 第 2 顆：OK 讀成「OK®」→ 不點，照樣拉弓，ss=False", [e[0] for e in d.ev] == ["drag"] and rc.fires[0][-1].get("ss") is False, d.ev)
+n0 = len(LOGS)
+d, rc = coop("iphone8", IT8B + [BOSS], 3)
+check("連線真實 OK3／OKE 畫面第 3 顆（沒亮）→ 不點，照樣拉弓，ss=False，日誌有一行 SS 沒亮",
+      [e[0] for e in d.ev] == ["drag"] and rc.fires[0][-1].get("ss") is False and sum("OK 沒亮" in x for x in LOGS[n0:]) == 1, (d.ev, LOGS[n0:]))
 d, rc = coop("iphone8", IT8, 1)
 check("連線非 BOSS 戰（沒 BOSS 字、ally）→ 不點、不呼叫 dev.ss()", [e[0] for e in d.ev] == ["drag"] and d.ss_calls == 0 and rc.fires[0][-1].get("ss") is False, d.ev)
-d, rc = coop("iphone8", [e for e in IT8 if SC.norm(e["text"]).upper() != "OK"] + [BOSS], 1)
+d, rc = coop("iphone8", [e for e in IT8 if not SSM.ok_like(e["text"])] + [BOSS], 1)
 check("連線 BOSS 戰但 OK 沒亮 → 不點", [e[0] for e in d.ev] == ["drag"], d.ev)
 d, rc = coop("iphone8", IT8 + [BOSS], 1, ss=False)
 check("連線關卡 ss:false → 不點、不呼叫 dev.ss()", [e[0] for e in d.ev] == ["drag"] and d.ss_calls == 0, d.ev)
@@ -471,7 +531,9 @@ check("刷羈絆 iPad 第 4 顆：點 ss.x[3]", ok and d.ev[0] == ss_tap("ipad",
 ok, d, rc = bond("iphone8", IT8, 1)
 check("刷羈絆非 BOSS 戰 → 不點，照樣拉弓", ok and [e[0] for e in d.ev] == ["drag"] and d.ss_calls == 0 and rc.fires[0][-1].get("ss") is False, d.ev)
 ok, d, rc = bond("iphone8", IT8 + [BOSS], 2)
-check("刷羈絆第 2 格 OK 沒亮（OK®）→ 不點", ok and [e[0] for e in d.ev] == ["drag"], d.ev)
+check("刷羈絆第 2 格 OK＋紅圈（OK®）→ 先點 SS 再拉弓", ok and [e[0] for e in d.ev] == ["tap", "drag"] and d.ev[0] == ss_tap("iphone8", 2), d.ev)
+ok, d, rc = bond("iphone8", IT8B + [BOSS], 3)
+check("刷羈絆真實 OK3／OKE 畫面第 3 格沒亮 → 不點，照樣拉弓", ok and [e[0] for e in d.ev] == ["drag"], d.ev)
 ok, d, rc = bond("iphone8", IT8 + [BOSS], 1, measured=False)
 check("刷羈絆沒量過的裝置 → 不點", ok and [e[0] for e in d.ev] == ["drag"], d.ev)
 ok, d, rc = bond("iphone8", IT8 + [BOSS], 1, cfg={"ss": False})
@@ -489,6 +551,16 @@ finally:
 check("訓練冒險：play_account 傳給 loop 的 mem_acc 帶 ss=True", GOT.get("ss") is True, GOT)
 r = run_block(NEW_BLOCK, Dev("iphone8"), IT8 + [BOSS], PICKS["ally"], 3, None, GOT, False)
 check("訓練冒險：同一份 mem_acc 走 loop 那一段，BOSS 戰＋OK 亮就點", r[0] is True and r[2] == [ss_tap("iphone8", 3)], r)
+_ps, _ss, GOT2 = FT.play_stage, FT.AUTO_SS, {}
+FT.play_stage = lambda dev, mem_acc, name, **k: GOT2.update(mem_acc) or "no_new"
+FT.AUTO_SS = False                          # 指揮艙「自動 SS」關掉 → farm_training --no-ss
+try:
+    FT.play_account(None, "acc:ss_test", "", 1, True)
+finally:
+    FT.play_stage, FT.AUTO_SS = _ps, _ss
+check("訓練冒險 --no-ss：mem_acc 帶 ss=False", GOT2.get("ss") is False, GOT2)
+r = run_block(NEW_BLOCK, Dev("iphone8"), IT8 + [BOSS], PICKS["ally"], 3, None, GOT2, False)
+check("訓練冒險 --no-ss：BOSS 戰＋OK 亮也不點", r[0] is False and r[2] == [], r)
 
 # ======================================================================= ⑥ 關卡檔預設、指揮艙新關卡預設
 _sd = E.STAGES_DIR

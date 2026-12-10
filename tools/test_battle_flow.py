@@ -47,6 +47,7 @@ V.targets = lambda png, rect, stage: VIEW[0].get("foes", [])
 V.find_labels = lambda a: {n: (x, y, 0.95) for n, (x, y) in a.get("balls", {}).items()}
 TV.badge_states = lambda a, dev: [("up" if k == a.get("slot") else "down", 0.95) for k in range(1, 5)]
 TV.TurnReader._patch = lambda self, a, k, up: 0
+TV.fruit_states = lambda a, dev, slots=(1, 2, 3, 4): {k: ("?", 0.0) for k in slots}   # 假圖（dict）沒有果實欄：只測圓牌／卡面／橘色條的規則
 BT.Tracker.learn = lambda self, a, labels, turn=0: LEARN.append((NOW[0], VIEW[0].get("tag"))) or False
 BT.Tracker.see = lambda self, a, labels: {}
 LAB = []
@@ -89,8 +90,9 @@ class Dev:
     def tap(self, x, y, why):
         pass
 
-    def drag(self, a, b, ms, why):
+    def drag(self, a, b, ms, why, **kw):
         self.drags.append((NOW[0], why, VIEW[0].get("tag"), a, b))
+        self.__dict__.setdefault("gauge_kw", []).append(kw)     # 聚能那一發才帶 gauge=True（越獄機改走 gshot）
 
     def aspect(self):
         return self.profile["aspect"]
@@ -686,16 +688,19 @@ for fail in (False, True):
     check(f"單人 gauge 開（截圖{'失敗' if fail else '正常'}）：拉 480（裝置換算）、日誌寫聚能目標、紀錄 gauge={want}",
           len(d.drags) == 2 and len(r) == 2 and all(x["ms"] == 480 and x["gauge_ms"] == 485 and x["gauge"] == want for x in r)
           and "聚能 485ms" in d.drags[0][1] and sum(x.startswith("[iphone8] 聚能：" + ("成功" if not fail else "看不到")) for x in d.logs) == 2, (d.drags, r, d.logs[-5:]))
+    check("單人 gauge 開：每一發 drag 都帶 gauge=True（越獄機走 gshot）", d.gauge_kw == [{"gauge": True}] * 2, d.gauge_kw)
     open(os.path.join(shot_log.DIR, shot_log.FILE), "w").close()
     d = coop([b(1, both)] * 2 + [b(2, both)] * 2)
     r = rows()
     check(f"連線（截圖{'失敗' if fail else '正常'}）：拉 480、紀錄 gauge={want}，出手時序和沒有聚能時一樣（1 發）",
           len(d.drags) == 1 and len(r) == 1 and r[0]["ms"] == 480 and r[0]["gauge"] == want and d.snaps == 1, (d.drags, r))
+    check("連線：聚能那一發 drag 帶 gauge=True", d.gauge_kw == [{"gauge": True}], d.gauge_kw)
 Dev = _Dev
 open(os.path.join(shot_log.DIR, shot_log.FILE), "w").close()
 d = solo([b(1, both)] * 2 + [b(2, both)] * 2, acc={"shot_ms": 160})
 r = rows()
 check("單人 gauge 沒開（訓練冒險）：照關卡 shot_ms、不截驗證圖、紀錄沒有 gauge", len(r) == 2 and all(x["ms"] == 160 and "gauge" not in x for x in r), r)
+check("單人 gauge 沒開：drag 不帶 gauge（照舊 touch swipe）", d.gauge_kw == [{}] * 2, d.gauge_kw)
 
 print("\nALL TESTS PASSED" if not FAILS else f"\n{len(FAILS)} FAILED")
 sys.exit(1 if FAILS else 0)

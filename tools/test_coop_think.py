@@ -69,9 +69,15 @@ for n in (102, 103, 104):
 for n in (72, 73, 74, 75, 76):
     it = bond("ipad", n)
     check(f"前提 (a)：iPad（K2）自己的回合（第 1 格）{n}：自己畫面沒有思考中", not P.own_thinking(it, bar("ipad", it)), bar("ipad", it))
-check("前提 (a)：12/11 主手機自己的回合（OK 蓋住圓牌）：自己畫面沒有思考中、圓牌／卡面認不出（真實圖）",
+_FRUIT = TV.fruit_states
+_NO_FRUIT = lambda a, dev, slots=(1, 2, 3, 4): {k: ("?", 0.0) for k in slots}   # noqa: E731（重建：沒有果實欄的卡，或果實欄也被蓋住）
+TV.fruit_states = _NO_FRUIT
+check("前提 (a)：12/11 主手機自己的回合（OK 蓋住圓牌）：自己畫面沒有思考中、圓牌／卡面認不出（真實圖，果實欄關掉）",
       not P.own_thinking(M16, bar("main16pm", M16)) and TV.TurnReader("main16pm").read(M16_JPG, GAME_RECTS["main16pm"])[0] is None
       and C.classify(M16) == "battle")
+TV.fruit_states = _FRUIT
+check("同一張（真實圖）：2026-12-11 起看果實欄就認得出輪到第 3 格（不用互報）",
+      TV.TurnReader("main16pm").read(M16_JPG, GAME_RECTS["main16pm"]) == (3, "果實欄"), TV.TurnReader("main16pm").read(M16_JPG, GAME_RECTS["main16pm"]))
 for n in (81, 82):
     it = bond("ipad", n)
     check(f"只讀到半個「思」（真實 iPad {n}：隊伍列第 2 格）：coop_screens 照樣回 shoot，但 own_thinking 算有思考中（互報不會成立）",
@@ -232,6 +238,8 @@ check("新的一間（new_room）：思考中讀數、出手紀錄、順序、�
       P.new_room() or (P.TEAM["think"] == {} and P.TEAM["fires"] == {} and P.TEAM["order"] == [] and P.TEAM["slots"] == {} and P.TEAM["room"] == {}))
 
 # ======================================================================= ③ 接進 _play_round（真實 OCR＋真實看盤；12/11 主手機空等那一張）
+# 這一段測互報本身：那一張的果實欄認得出第 3 格，所以把果實欄關掉（重建：自己的眼睛圓牌、果實欄、卡面都認不出），到檔尾都關著。
+TV.fruit_states = _NO_FRUIT
 class Done(Exception):
     pass
 
@@ -347,6 +355,14 @@ check("同一張只有 1 台隊友讀到 → 不拉（圓牌認不出，原本�
       not [1 for k, w in d.ev if k == "drag"], d.ev)
 check("　狀態：全房最近讀到的是自己的第 3 格 → 「輪到出手（確認畫面中）」、state＝turn",
       st["devs"]["main16pm"] == "輪到出手（確認畫面中）" and st["meta"]["main16pm"]["state"] == "turn", st["devs"])
+TV.fruit_states = _FRUIT
+room()
+d = Dev("main16pm", [M16, M16, M16], M16_JPG)
+rc = run(d, seed=seed1)
+TV.fruit_states = _NO_FRUIT
+check("同一張、果實欄打開（真實圖＋真實看盤）：只有 1 台隊友讀到也會拉第 3 顆，紀錄 turn_how＝果實欄",
+      [w for k, w in d.ev if k == "drag"][:1] and [w for k, w in d.ev if k == "drag"][0].startswith("發射：第 3 顆")
+      and rc.fires and rc.fires[0][0] == 3 and rc.fires[0][-1]["turn_how"] == "果實欄", (d.ev, [f[-1].get("turn_how") for f in rc.fires]))
 
 
 class NoBallEyes:

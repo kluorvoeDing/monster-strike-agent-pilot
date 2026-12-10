@@ -104,6 +104,8 @@
 - **SS**（全自動 Strike Shot，所有戰鬥腳本的基本功能，預設開）：共用 `ms/battle/ss.py` 的 `auto(dev, items, pick, slot, enabled, log)`，拉弓前呼叫。開關開著、BOSS 戰、這一發不是收圖（`kind="collect"`）也不是友情試打（`friend.phase="trial"`）、裝置量過位置（`PROFILES[*]["ss"]`）、這一格（`slot`＝戰鬥隊伍列第幾張卡）的 OK 亮了才點（`dev.tap`），點完等 0.3 秒再拉；每發的 `ss` 寫進 `shots.jsonl`。
   - 開關：單人（`farm_event`→`loop`）、連線（`farm_coop`，`slot`＝`eyes.slot`）看關卡檔 `ss`（沒寫＝開，寫 false 才關；指揮艙新關卡預設開）；刷羈絆（`farm_bond.shoot`）讀 `bond_config.json` 的 `ss`（沒寫＝開）；訓練冒險（`farm_training`）固定開。
   - 半自動：只在使用者這一發勾了 SS 時放（不看開關、不看 BOSS），OK 亮才點（`ss.lit_tap`，判斷在 `loop.py`）。
+  - 「OK 亮」（`ss.lit`，全自動／半自動共用）：文字 NFKC、去掉非文字字元、轉大寫後「OK 開頭且總長 ≤4」（`ss.ok_like`：亮著的 OK 右邊常疊回合數紅圈，OCR 讀成 OK3／OKE／OK！／OK®／OK12）；y 落在 `ok_y` 上下各放寬 `OK_PAD_Y`＝0.008；x 離該格 < `x_tol`。「ON？」這類沒有真實截圖的讀法不收。
+  - 想放卻沒找到亮的格（`want()` 成立）：`auto` 經 `log` 寫一行，列出 SS 列像 OK 的字和這一格範圍內的字（各附 x,y），不會靜靜不放；沒量過的裝置也寫一行。半自動 `lit_tap` 不寫。
   - 來源：main16pm 是 farm_373 實測值；iPhone 7／8、iPad 是 2026-12-07 由 fixture 的 OCR 量的（見 `devices.py` 註解）。iPhone 7 只有 1 張實圖，沿用 iPhone 8 的值。三台的點擊位置尚未實機驗證。
   - `x_tol`：OK 框中心離該格 x 的容許距離，預設 0.10；四台都取 0.035，擋掉 x≈0.50 的對話框 OK。main16pm 是 2026-12-11 由 fixture OCR 量的：卡片 OK 19 張 45 個離該格 x 最大 0.0177（中位數 0.0109，全部偏左），x 0.50 離第 3 格 0.06（舊的 0.10 會誤認）。
   - 同一回合重拉不重複點：這顆這一回合已點過 SS，因為沒射出去而重拉時不再點（`ss.repeat`；再點可能取消已啟動的 SS，沒實機驗證）。「同一回合」的邊界和各腳本的重拉判斷相同：loop 的 `fired_slot`、連線的 `shot_slot`、刷羈絆的 `mem["shot_slot"]`，確定輪到別顆時清掉。

@@ -838,6 +838,8 @@ def _play_round(dev: Any, acc: Dict[str, Any], key: str, mem: Dict[str, Any], re
             return "dry"
         if act.get("keep"):
             dev.keep(f"coop_{act['keep']}")
+            if act["keep"] == "clear_stuck_battle":     # 過關後一直停在戰鬥畫面：不點（那裡是第 3 張卡），只留紀錄
+                log(f"[{dev.name}] {act['why']}")
         if kind == "done":
             seen["battle"] = False
             FE.mark_status(key, "ok")
@@ -981,7 +983,8 @@ def _play_round(dev: Any, acc: Dict[str, Any], key: str, mem: Dict[str, Any], re
                          {"battle": battle_no(items), "aim": tgt["aim"], "kind": pick["kind"], "target": pick["target"],
                           "fallback": pick["fallback"], "route": route, "turn_how": THINK_SRC if via else eyes.how,
                           "src": srcs, "ss": ss_done, **gx})
-                sent = dev.drag(p_, q_, pull_ms, f"發射：{text}" + (f"，聚能 {gauge_ms}ms（實際約 {press_ms}ms）" if gauge_ms else ""))
+                sent = dev.drag(p_, q_, pull_ms, f"發射：{text}" + (f"，聚能 {gauge_ms}ms（實際約 {press_ms}ms）" if gauge_ms else ""),
+                                **({"gauge": True} if gauge_ms else {}))   # 聚能那一發：越獄機 closed_loop 改走 gshot
                 t_end = time.time()
                 last_shot, shot_slot = time.time(), turn
                 note_fire(dev.name, turn, last_shot)

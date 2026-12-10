@@ -507,6 +507,7 @@ check("獨立幾何的函式自測（合成）：穿過矩形＝0、離 30u＝30
 # ================================================================ 2026-12-07 Wave 2：倒數威脅、起點重疊框、關卡優先序、全自動 SS
 from ms.battle import countdown as CD  # noqa: E402
 from ms.battle import loop as LP  # noqa: E402
+from ms.battle import ss as SSM  # noqa: E402
 from ms.screens import common as SC  # noqa: E402
 import copy  # noqa: E402
 
@@ -745,9 +746,8 @@ for dv in ("iphone7", "iphone8", "ipad", "main16pm"):
 
 
 def ss_lamps(items, ss):
-    """ms/battle/ss.py 同一條判斷式（lit_tap；2026-12-11 從 loop._play_stage 搬過去，逐字不變）：每一格的 OK 燈有沒有亮。"""
-    return [any(SC.norm(i["text"]).upper() == "OK" and ss["ok_y"][0] <= i["y"] <= ss["ok_y"][1]
-                and abs(i["x"] - ss["x"][slot - 1]) < ss.get("x_tol", 0.10) for i in items) for slot in (1, 2, 3, 4)]
+    """直接用 ms/battle/ss.py 的 lit（lit_tap／auto 共用；2026-12-11 晚 OK 判斷改成 ok_like：OK＋紅圈數字的讀法也算）：每一格的 OK 燈有沒有亮。"""
+    return [SSM.lit(items, ss, slot) for slot in (1, 2, 3, 4)]
 
 
 def ss_items(rel, dev):
@@ -758,12 +758,12 @@ def ss_items(rel, dev):
     return [dict(i, x=(i["x"] - x0) / (x1 - x0), y=(i["y"] - y0) / (y1 - y0)) for i in it if x0 <= i["x"] <= x1]
 
 
-_lp_src = open(os.path.join(ROOT, "ms", "battle", "ss.py"), encoding="utf-8").read()     # 2026-12-11 判斷式從 loop.py 搬到 ss.py
-check("ss_lamps 和 ms/battle/ss.py 是同一條判斷式（ss.py 原文還在；改了要一起改這裡）",
-      'S.norm(i["text"]).upper() == "OK" and ss["ok_y"][0] <= i["y"] <= ss["ok_y"][1]' in _lp_src
-      and 'and abs(i["x"] - ss["x"][slot - 1]) < ss.get("x_tol", 0.10) for i in items)' in _lp_src)
+_lp_src = open(os.path.join(ROOT, "ms", "battle", "ss.py"), encoding="utf-8").read()
+check("ms/battle/ss.py：lit_tap 和 auto 都走 lit（同一條判斷式）",
+      _lp_src.count("and lit(items, ss, slot):") == 2 and "def lit(" in _lp_src)
 l8 = ss_lamps(ss_items("coop/iphone8_battle_ss_ready.vision.json", "iphone8"), PROFILES["iphone8"]["ss"])
-check("真實 iphone8_battle_ss_ready：第 1、3、4 格 OK 亮（第 2 格 OCR 讀成「OK®」不算、第 5 個 x 0.84 的 OK 不屬於任何格）", l8 == [True, False, True, True], l8)
+check("真實 iphone8_battle_ss_ready：四格 OK 都亮（第 2 格是 OK＋紅圈 5，OCR 讀成「OK®」也算；第 5 個 x 0.84 的 OK 不屬於任何格）",
+      l8 == [True, True, True, True], l8)
 lp = ss_lamps(ss_items("coop/ipad_battle_ss_ready.vision.json", "ipad"), PROFILES["ipad"]["ss"])
 check("真實 ipad_battle_ss_ready（rect 換算後）：四格 OK 都亮", lp == [True, True, True, True], lp)
 check("　沒換算（直接用 iPad 原始座標）時對不上（換算確實必要）", ss_lamps(ss_items("coop/ipad_battle_ss_ready.vision.json", "iphone8"), PROFILES["ipad"]["ss"]) != lp)

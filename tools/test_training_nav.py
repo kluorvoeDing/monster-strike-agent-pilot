@@ -417,8 +417,12 @@ for n, want in (("1125-102624", 1), ("1125-103923", 4), ("1124-094055", 1)):
     check(f"{n} 橘色條認不出輪到哪張卡", got is None, str(got))
     check(f"{n} 圓牌認得出輪到第 {want} 張", TV.TurnReader("iphone8").read(png, F.GAME_RECTS["iphone8"], got) == (want, "圓牌"))
 png = os.path.join(L25, "iphone8_timeout_1125-101509.png")
-check("1125-101509 第 2 張浮起來 -> 橘色條認得出 2；但圓牌是 OK、沒看過原位的樣子，只有這一張不算",
-      F.deck_slot(png, "iphone8") == 2 and TV.TurnReader("iphone8").read(png, F.GAME_RECTS["iphone8"], 2) == (None, ""))
+check("1125-101509 第 2 張浮起來 -> 橘色條認得出 2；圓牌是 OK、沒看過原位的樣子，但果實欄認得出第 2 張（2026-12-11）",
+      F.deck_slot(png, "iphone8") == 2 and TV.TurnReader("iphone8").read(png, F.GAME_RECTS["iphone8"], 2) == (2, "果實欄"))
+_fs, TV.fruit_states = TV.fruit_states, lambda a, dev, slots=(1, 2, 3, 4): {k: ("?", 0.0) for k in slots}
+check("同一張、果實欄也認不出時（重建：關掉果實欄）：只有這一張、沒看過原位 → 橘色條不算",
+      TV.TurnReader("iphone8").read(png, F.GAME_RECTS["iphone8"], 2) == (None, ""))
+TV.fruit_states = _fs
 check("認不出輪到誰不會拉：沒有盲射的函式", not hasattr(F, "blind_fire") and not hasattr(F, "ANGLES"))
 
 # --- 帳號順序：沒打過 -> 打輸 -> 之前出錯（2026-11-25 出錯的 B03 排最前，連 3 個出錯整台停） ---

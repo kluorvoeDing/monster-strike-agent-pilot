@@ -71,6 +71,36 @@ rd = TV.TurnReader("iphone8")
 rd.read(go, D.GAME_RECTS["iphone8"], None)
 check("同一張，先看過這一場的開場（真實）：還是 None，而且記住橘色條對第 2 張不準",
       rd.read(gf, D.GAME_RECTS["iphone8"], 2) == (None, "") and rd.strip_bad == {2}, rd.strip_bad)
+# 果實欄（2026-12-11，tools/fixtures/turn/fruit_1211）：OK 蓋住圓牌時看卡片左下角的果實欄圓框
+FF = os.path.join(TF, "fruit_1211")
+for name, dev, ok_k, want in (("iphone8_ok_active_slot2", "iphone8", 2, (2, "果實欄")), ("iphone7_ok_active_slot4", "iphone7", 4, (4, "果實欄")),
+                              ("main16pm_ok_active_slot4", "main16pm", 4, (4, "果實欄")), ("ipad_ok_active_slot2", "ipad", 2, (2, "果實欄")),
+                              ("iphone8_ok_idle_slot2_turn1", "iphone8", 2, (1, "圓牌")), ("main16pm_ok_idle_slot3_turn2", "main16pm", 3, (2, "圓牌")),
+                              ("ipad_ok_idle_slot4_turn2", "ipad", 4, (2, "圓牌"))):
+    f = os.path.join(FF, name + ".jpg")
+    rd = TV.TurnReader(dev)
+    st = rd.states(V.load(f, D.GAME_RECTS[dev]))
+    got = rd.decide(st)
+    what = "輪到它" if want[1] == "果實欄" else f"輪到第 {want[0]} 張（圓牌）"
+    check(f"{name}（真實）：第 {ok_k} 張 OK、圓牌認不出，{what}；果實欄說它{'浮起' if want[1] == '果實欄' else '在原位'}",
+          got == want and TV.badge_states(V.load(f, D.GAME_RECTS[dev]), dev)[ok_k - 1][0] == "?"
+          and st[ok_k - 1][0] == ("up" if want[1] == "果實欄" else "down") and st[ok_k - 1][2] == "果實欄", (got, st))
+nf = os.path.join(FX, "live1125", "iphone8_timeout_1124-094055.png")
+check("沒有果實欄的卡（真實：第 3 張紅色小龍）→ 果實欄「?」，不猜",
+      TV.fruit_states(V.load(nf, D.GAME_RECTS["iphone8"]), "iphone8", (3,))[3][0] == "?")
+_ff, _fc = TV.FRUIT_FILE, dict(TV._ftpl)
+TV.FRUIT_FILE, _ = os.path.join(tempfile.mkdtemp(), "missing.npz"), TV._ftpl.clear()
+_f = os.path.join(FF, "iphone8_ok_idle_slot2_turn1.jpg")
+_st = TV.TurnReader("iphone8").states(V.load(_f, D.GAME_RECTS["iphone8"]))
+check("果實欄樣板檔不見：不丟例外，圓牌照樣認得出第 1 張、OK 那張變「?」",
+      TV.TurnReader("iphone8").read(_f, D.GAME_RECTS["iphone8"]) == (1, "圓牌") and _st[1][0] == "?" and _st[0][2] == "圓牌", _st)
+TV.FRUIT_FILE = _ff
+TV._ftpl.update(_fc)
+_fs = TV.fruit_states
+TV.fruit_states = lambda a, dev, slots=(1, 2, 3, 4): {k: ("up", 0.99) for k in slots}
+check("圓牌認得出的卡不看果實欄（果實欄全說浮起也推翻不了）",
+      turn("live1108/iphone8_gold_frame_slot3.png") == (3, "圓牌"))
+TV.fruit_states = _fs
 for dev, first in (("iphone8", "121755"), ("ipad", "121437")):
     rd, n, bad = TV.TurnReader(dev), 0, []
     for f in sorted(f for f in glob.glob(os.path.join(FX, "demo", dev, "*.png")) if os.path.basename(f)[:6] >= first):

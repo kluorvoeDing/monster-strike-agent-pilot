@@ -8,6 +8,7 @@
   python3 farm_training.py --devices iphone8 --accounts 1   小帳只刷 1 個帳號（實測用）
   python3 farm_training.py --recheck               連「已經沒有 NEW」的帳號也重新看一次
   python3 farm_training.py --devices iphone8 --only B43   只刷指定帳號（暱稱，逗號分隔）
+  python3 farm_training.py --no-ss                 不自動放 Strike Shot（預設開；指揮艙「自動 SS」關掉時會帶這個）
   停止：touch training.stop
 
 - 越獄小帳（iPhone 8／7）：輪流切換「1 羈絆主力」「2 羈絆養成」的帳號；打到沒有 NEW、或第一次打輸就換下一個。
@@ -54,6 +55,7 @@ LEDGER = os.path.join(HERE, "training_ledger.json")
 LOG = os.path.join(HERE, "training.log")
 STOPFILE = os.path.join(HERE, "training.stop")
 ACCOUNTS_LIMIT = 0     # 小帳每台最多刷幾個帳號（0＝不限；--accounts）
+AUTO_SS = True         # 全自動 Strike Shot（預設開；--no-ss 關）。仍要 BOSS 戰、OK 亮、裝置量過 SS 位置才放（ms/battle/ss.py）
 ONLY: List[str] = []   # 只刷這些帳號（暱稱完全相同，例：B43；--only B43,B13）。2026-12-05 使用者要先讓 B43 拿到神殿資格
 ACCOUNTS_JSON = os.path.join(MSCTL_DIR, "accounts.json")
 # EYES_DIR（接回用的 eyes 檔位置）、SHOT_MS～ROUND_TIMEOUT_S、STOP 在 ms.battle.loop（上面 re-export）
@@ -131,9 +133,9 @@ def claim(recheck: bool) -> Optional[Dict[str, Any]]:
 def play_account(dev: Device, key: str, name: str, max_n: int, once: bool) -> Tuple[str, int, Dict[str, Any]]:
     """同一個帳號一直打到沒有 NEW（或到上限）。回傳（狀態、打了幾關、帳號記憶）。打輸、出錯丟 RoundFailed。"""
     last = jload(LEDGER, {}).get(key, {})
-    # ss：全自動 Strike Shot 預設開（訓練冒險沒有關卡檔；仍要 BOSS 戰、OK 亮、裝置量過 SS 位置才放，見 ms/battle/ss.py）
+    # ss：全自動 Strike Shot（訓練冒險沒有關卡檔；預設開，--no-ss 關；仍要 BOSS 戰、OK 亮、裝置量過 SS 位置才放，見 ms/battle/ss.py）
     mem_acc: Dict[str, Any] = {"key": key, "resume_risk": last.get("status") in ("lost", "failed", "fatal") and last.get("safe") is not True,
-                               "ss": True}
+                               "ss": AUTO_SS is not False}
     clears = 0
     while not stopped():
         r = play_stage(dev, mem_acc, name)
@@ -202,8 +204,9 @@ def main() -> None:
     devs = args[args.index("--devices") + 1].split(",") if "--devices" in args else ["ipad", "iphone8"]
     max_n = int(args[args.index("--max") + 1]) if "--max" in args else 0
     once, recheck = "--once" in args, "--recheck" in args
-    global ACCOUNTS_LIMIT
+    global ACCOUNTS_LIMIT, AUTO_SS
     ACCOUNTS_LIMIT = int(args[args.index("--accounts") + 1]) if "--accounts" in args else 0
+    AUTO_SS = "--no-ss" not in args
     if "--only" in args:
         ONLY[:] = [x for x in args[args.index("--only") + 1].split(",") if x]
         acc = jload(ACCOUNTS_JSON, {})
@@ -215,7 +218,7 @@ def main() -> None:
     if os.path.exists(STOPFILE):
         os.remove(STOPFILE)
     began = time.time()
-    log(f"===== 訓練冒險開始：{'、'.join(devs)}" + (f"，每個帳號最多 {max_n} 關" if max_n else "") + (" ，只打一關" if once else "") + " =====")
+    log(f"===== 訓練冒險開始：{'、'.join(devs)}" + (f"，每個帳號最多 {max_n} 關" if max_n else "") + (" ，只打一關" if once else "") + ("" if AUTO_SS else "，不自動放 SS") + " =====")
     threads = []
     for n in devs:
         if n not in GAME_RECTS:

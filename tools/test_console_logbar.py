@@ -164,9 +164,9 @@ def test_telemetry_endpoint_returns_logbar():
     d = tempfile.mkdtemp()
     ages = {"event": 30, "bond": 60, "training": 90, "farm": 120}
     patches = _logs(d, ages) + _running(bond=True) + [
-        patch.object(W, "TELEMETRY_PATH", os.path.join(d, "telemetry.json")), patch.object(W, "CONFIG_PATH", os.path.join(d, "config.json")),
+        patch.object(W, "CONFIG_PATH", os.path.join(d, "config.json")),
         patch.object(W, "CONTROL_PATH", os.path.join(d, "control.json")), patch.object(W, "CAPTURES_DIR", os.path.join(d, "caps")),
-        patch.object(W, "maybe_refresh_avatars", lambda tel, running: None), patch.object(W, "remember_stats", lambda tel: {}),
+        patch.object(W, "remember_stats", lambda tel: {}),
         patch.object(W, "avatars_version", lambda: 0), patch.object(W, "board_path", lambda: None), patch.object(W, "farm_exit_code", lambda: None)]
     for p in patches:
         p.start()
@@ -180,6 +180,7 @@ def test_telemetry_endpoint_returns_logbar():
         tel = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/telemetry?log=event", timeout=10))
         assert tel["logbar"]["src"] == "event" and tel["logbar"]["lines"][-1].endswith("event 最後一行"), tel["logbar"]
         assert "storage" in tel and "board_mtime" in tel["storage"]
+        assert "status" not in tel and "recent_logs" not in tel, "不再帶舊 telemetry.json 的欄位"
     finally:
         srv.shutdown()
         srv.server_close()

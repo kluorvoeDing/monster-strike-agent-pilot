@@ -587,7 +587,9 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
             filmed = bool(film and dev.can_switch and (film is True or slot in film))
             if filmed:
                 rec.film(dev)                # 錄這一發的飛行（驗證反射路線用；失敗不影響戰鬥）
-            sent = dev.drag(a, b, pull_ms, f"發射：第 {slot} 顆，{deg}°，{how}，位置看{src or '不到'}，輪到誰看{eyes.how}{gtext}{retry}")
+            # 聚能那一發才帶 gauge=True（越獄機開 closed_loop 時改走 gshot：看聚能條、滿格就放）；其他拖曳照舊
+            sent = dev.drag(a, b, pull_ms, f"發射：第 {slot} 顆，{deg}°，{how}，位置看{src or '不到'}，輪到誰看{eyes.how}{gtext}{retry}",
+                            **({"gauge": True} if gx else {}))
             t_end = time.time()
             eyes.fired(slot, balls.get(slot))
             rec.fired()

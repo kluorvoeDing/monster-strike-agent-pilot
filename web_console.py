@@ -18,7 +18,6 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # 資料（設定、關卡、遙測、截圖）預設跟程式放一起；測試時可用 MS_CONSOLE_DATA 指到另一個資料夾，不碰正式設定。
 DATA_DIR = os.environ.get("MS_CONSOLE_DATA") or BASE_DIR
 CONFIG_PATH = os.path.join(DATA_DIR, "config.json")
-TELEMETRY_PATH = os.path.join(DATA_DIR, "telemetry.json")
 CAPTURES_DIR = os.path.join(DATA_DIR, ".debug_captures")
 AVATARS_DIR = os.path.join(CAPTURES_DIR, "avatars")
 LATEST_IMG_PATH = os.path.join(CAPTURES_DIR, "latest_board.png")
@@ -498,7 +497,6 @@ def clear_avatars() -> None:
                     os.remove(os.path.join(AVATARS_DIR, f))
                 except OSError:
                     pass
-    AV_STATE["key"] = None
 
 
 _switch_lock = threading.Lock()
@@ -738,6 +736,7 @@ def bond_state() -> Dict[str, Any]:
                         "account": d.get("account") if name in BOND_SMALLS else None})
     log = _tail(BOND_LOG, 60)             # bond.log 快 10 MB：從檔尾讀
     return {"running": running, "paused": bool(cfg.get("paused")), "mode": mode, "group": "、".join(groups),
+            "ss": cfg.get("ss", True) is not False,     # 全自動 SS：沒寫＝開（farm_bond 也是），只有 false 才關
             "today": today, "accounts": rows, "limit": int(cfg.get("round_limit") or 0),
             "groups": [{"name": g, "n": n, "on": g in groups} for g, n in bond_groups().items()], "extra": len(extra),
             "pool": bond_pool(accounts, groups, extra, skip),
@@ -971,6 +970,17 @@ def assist_running() -> bool:
     """代打（assist.py）：用主手機，和刷關、每日任務都不能同時跑。"""
     out = subprocess.run(["pgrep", "-f", ASSIST_PATTERN], capture_output=True, text=True)
     return bool(out.stdout.strip())
+
+
+def training_args(data: Dict[str, Any]) -> Tuple[Optional[List[str]], str]:
+    """/api/training/start 的參數 → (farm_training.py 參數, 錯誤訊息)。ss（自動 SS）沒帶＝開，只有 false 才帶 --no-ss。"""
+    devs = [n for n in (data.get("devices") or []) if n in TRAINING_DEVICES]
+    if not devs:
+        return None, "至少勾一台裝置"
+    if "ss" in data and type(data["ss"]) is not bool:
+        return None, "自動 SS 要是開或關"
+    return (["--devices", ",".join(devs)] + (["--once"] if data.get("once") else [])
+            + (["--no-ss"] if data.get("ss") is False else [])), ""
 
 
 def training_running() -> bool:
@@ -1665,7 +1675,6 @@ def get_storage_stats(fresh: bool = False) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 DECK_BOXES = {1: (0.060, 0.742, 0.200, 0.818), 2: (0.250, 0.742, 0.392, 0.818),
               3: (0.440, 0.742, 0.578, 0.818), 4: (0.628, 0.742, 0.768, 0.818)}
-AV_STATE: Dict[str, Any] = {"key": None, "lock": threading.Lock()}
 
 
 def looks_like_battle(im: Any) -> bool:
@@ -1693,48 +1702,6 @@ def crop_team_avatars(im: Any) -> bool:
         crop.save(tmp, format="PNG")
         os.replace(tmp, os.path.join(AVATARS_DIR, f"slot_{slot}.png"))
     return True
-
-
-def normalize_telemetry(tel: Dict[str, Any]) -> None:
-    """各腳本的遙測寫法不同（有的沒有 timestamp、戰鬥狀態叫 REIZETSU_COMBAT / EX_COMBAT、stage 欄位有時是 "EX"）。
-    在這裡統一，介面與頭像更新只看這幾個欄位：status、for_stage、age_s。"""
-    raw = str(tel.get("status") or "")
-    tel["status_raw"] = raw
-    if raw.endswith("_COMBAT"):
-        tel["status"] = "COMBAT"
-    try:
-        mtime = os.path.getmtime(TELEMETRY_PATH)
-    except OSError:
-        mtime = 0.0
-    tel["age_s"] = round(time.time() - mtime, 1) if mtime else None
-    if not tel.get("timestamp") and mtime:
-        tel["timestamp"] = mtime
-    known = {f[:-5] for f in os.listdir(STAGES_DIR)} if os.path.isdir(STAGES_DIR) else set()
-    tel["for_stage"] = tel.get("stage") if tel.get("stage") in known else tel.get("cfg_stage")
-
-
-def maybe_refresh_avatars(tel: Dict[str, Any], running: bool) -> None:
-    """刷關中、戰鬥開始後，每一場裁一次（第 4 隊員常是幫手，每場會換）。"""
-    if not running or tel.get("status") != "COMBAT":
-        return
-    sess = tel.get("session") if isinstance(tel.get("session"), dict) else {}
-    key = (tel.get("for_stage"), tel.get("run_idx") or sess.get("runs_done") or 0)
-    if AV_STATE["key"] == key:
-        return
-    bp = board_path()
-    if not bp or time.time() - os.path.getmtime(bp) > 90:
-        return
-    if not AV_STATE["lock"].acquire(blocking=False):
-        return
-    try:
-        from PIL import Image
-        with Image.open(bp) as im:
-            if crop_team_avatars(im):
-                AV_STATE["key"] = key
-    except Exception:
-        pass
-    finally:
-        AV_STATE["lock"].release()
 
 
 def avatars_version() -> float:
@@ -1930,14 +1897,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         elif p == "/api/stages":
             self._json(list_stages())
         elif p == "/api/telemetry":
+            # 2026-12-11：不再讀 telemetry.json（10/31 起只有停用的舊刷關腳本會寫）；舊刷關戰鬥欄位（status、candidates…）都不給
             tel: Dict[str, Any] = {}
-            if os.path.isfile(TELEMETRY_PATH):
-                try:
-                    with open(TELEMETRY_PATH, "r", encoding="utf-8") as f:
-                        tel = json.load(f)
-                except Exception:
-                    tel = {}
-            tel["recent_logs"] = (tel.get("recent_logs") or [])[-30:]     # 舊腳本的紀錄（只剩舊頁面用）；日誌列看 logbar
             tel["logbar"] = logbar_state((parse_qs(u.query).get("log") or ["auto"])[0])
             tel["storage"] = get_storage_stats()
             try:
@@ -1948,8 +1909,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 tel["cfg_stage"] = _read_json(CONFIG_PATH).get("stage")
             except Exception:
                 pass
-            normalize_telemetry(tel)
-            maybe_refresh_avatars(tel, tel["storage"]["farm_running"])
+            tel["for_stage"] = tel.get("cfg_stage")       # 頁面用 for_stage === 目前關卡 判斷「這一關的紀錄」
             tel["avatars_v"] = avatars_version()
             tel["memory"] = remember_stats(tel)
             self._json(tel)
@@ -2300,16 +2260,17 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         elif p == "/api/training/start":
             data = json.loads(raw or "{}")
             devs = [n for n in (data.get("devices") or []) if n in TRAINING_DEVICES]
+            targs, err = training_args(data)
             if training_running():
                 self._json({"ok": True})
             elif busy_msg(devs):
                 self._json({"ok": False, "msg": busy_msg(devs)})
-            elif not devs:
-                self._json({"ok": False, "msg": "至少勾一台裝置"})
+            elif err:
+                self._json({"ok": False, "msg": err})
             else:
                 if os.path.exists(TRAINING_STOPFILE):
                     os.remove(TRAINING_STOPFILE)
-                args = [sys.executable, TRAINING_SCRIPT, "--devices", ",".join(devs)] + (["--once"] if data.get("once") else [])
+                args = [sys.executable, TRAINING_SCRIPT, *targs]
                 with open(TRAINING_LOG, "a", encoding="utf-8") as errf:
                     subprocess.Popen(args, cwd=BASE_DIR, stdout=subprocess.DEVNULL, stderr=errf)
                 self._json({"ok": True})
@@ -2379,6 +2340,11 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                     self._json({"ok": False, "msg": "至少要留一個帳號"})
                     return
                 kw["bond_skip"] = skip
+            if "ss" in data:
+                if type(data["ss"]) is not bool:
+                    self._json({"ok": False, "msg": "自動 SS 要是開或關"})
+                    return
+                kw["ss"] = data["ss"]          # 全自動 SS（farm_bond 每一發都重讀 bond_config）
             if not kw:
                 self._json({"ok": False, "msg": "沒有要改的設定"})
                 return

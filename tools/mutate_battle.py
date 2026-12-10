@@ -86,7 +86,7 @@ M=[ # (檔, 原文, 改成, 說明)
 ('farm_bond.py','            if other:\n                mem["shot_slot"] = None','            if False:\n                mem["shot_slot"] = None','羈絆輪過別人不清'),
 ('farm_bond.py','if eyes.slot and eyes.n >= 2 and eyes.slot not in','if eyes.slot and eyes.slot not in','羈絆看到別人一張就算換人'),
 ('farm_bond.py','        if mem.get("shot_slot") and eyes.n < 2:','        if False:','羈絆看到自己另一顆一張就算換人'),
-('farm_bond.py','(eyes.how != "圓牌" and eyes.n < 2) or','','羈絆橘色條看一張就拉'),
+('farm_bond.py','(eyes.how not in ("圓牌", "果實欄") and eyes.n < 2) or','','羈絆橘色條看一張就拉'),
 ('farm_coop.py','            if turn and eyes.n >= 2 and turn != shot_slot:','            if turn and turn != shot_slot:','連線看到別人一張就算換人'),
 ('farm_coop.py','    shared = {2: (1, 2, 3, 4), 3: (1,)}.get(len(PARTY), ())','    shared = ()','連線重複的玩家編號也用'),
 ('ms/battle/loop.py','                mem["semi_turn"] = None\n                if semi_dec.get("skip")','                if semi_dec.get("skip")','半自動用過的決定不作廢'),

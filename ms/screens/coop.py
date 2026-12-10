@@ -13,6 +13,7 @@
 活動關卡的「募集名單、多人隊伍頁、房間」還沒有真實畫面（2026-11-30），第一次實測先用 --dry 錄。
 """
 import re
+import time
 from typing import Any, Dict, List, Optional
 
 from ms.screens import common as S
@@ -24,6 +25,13 @@ JOINERS = 3                       # 四台：房主＋3 台加入（三台時 ac
 START_WHY = "房間：全員到齊，開始"
 MENU_SCREENS = ("home", "menu_other", "quest_grid", "event_list", "play_type", "helper", "team", "room_list", "mp_filter")
 REMATCH = re.compile(r"再|一起|繼續|挑戰|遊玩|出擊|募集")   # 過關後認不出的畫面有這些字：可能是「再打一次」，不點
+# 過關後卡在戰鬥／STAGE CLEAR 畫面（2026-12-11 05:19:30→05:27:00 iPhone 8 靜靜等了 7.5 分鐘，別台 05:19:57 就結算完；
+# 畫面＝tools/fixtures/coop/iphone8_clear_stuck，認成 clear）：同一段超過 CLEAR_STUCK_S 秒，STAGE CLEAR 畫面每 CLEAR_TAP_GAP_S 秒
+# 點一次結算的「點畫面跳過」位置；戰鬥畫面不點、只報一次
+CLEAR_STUCK_S = 45
+CLEAR_TAP_GAP_S = 15
+CLEAR_STUCK_SCREENS = ("battle", "clear")
+CLEAR_KEEP_SCREENS = ("loading", "blank")       # 這兩種夾在中間不算離開（不重新計時）
 
 
 def classify(items: List[Item]) -> str:
@@ -160,6 +168,39 @@ def leave_menu(items: List[Item], mem: Dict[str, Any], what: str) -> Action:
     return tap(find(items, "主選單", y0=0.90) or (0.09, 0.97), f"{what}：停太久，回主選單")
 
 
+def clear_stuck(screen: str, mem: Dict[str, Any]) -> Action:
+    """已過關（mem["cleared"]）卻一直停在 STAGE CLEAR／戰鬥畫面：第一次看到起算，超過 CLEAR_STUCK_S 秒——
+    - clear（STAGE CLEAR 字樣，12/11 證據圖就是這種）：點結算的「點畫面跳過」位置（同 common.common_step 的 result 分支 (0.5, 0.8)），
+      之後至少隔 CLEAR_TAP_GAP_S 秒才再點；
+    - battle（沒有 STAGE CLEAR 字）：不點（(0.5, 0.8) 在戰鬥 HUD 上是第 3 張卡，cleared 萬一誤設會點到亮著的 SS），只報一次。
+    回 None＝照原本的判斷。沒過關一律 None（不計時、不點）。tap 的 why 以「結算」開頭：farm_coop 同點 5 次、tap_guard 都豁免
+    （和結算一樣），上限靠開打逾時；點擊由 dev.tap 寫日誌（why 帶已等幾秒、第幾次）。第一次（點或報）另外存圖（keep）。
+    step 不能寫日誌：battle 那一次只能靠 wait 的 why（指揮艙狀態）＋存圖，要進 event.log 得由 farm_coop 處理。"""
+    if not mem.get("cleared") or screen not in CLEAR_STUCK_SCREENS:
+        if screen not in CLEAR_KEEP_SCREENS:
+            mem.pop("clear_stuck_t", None)
+        return None
+    now = time.time()
+    t0 = mem.setdefault("clear_stuck_t", now)
+    if now - t0 < CLEAR_STUCK_S:
+        return None
+    if screen == "battle":
+        if mem.get("clear_stuck_noted"):
+            return None
+        mem["clear_stuck_noted"] = True
+        a = wait(f"結算：過關後 {int(now - t0)} 秒還停在戰鬥畫面（不點：那裡是第 3 張卡），繼續等")
+        a["keep"] = "clear_stuck_battle"
+        return a
+    if now - mem.get("clear_stuck_tap_t", 0.0) < CLEAR_TAP_GAP_S:
+        return None
+    mem["clear_stuck_tap_t"] = now
+    n = mem["clear_stuck_n"] = mem.get("clear_stuck_n", 0) + 1
+    a = tap((0.5, 0.80), f"結算：過關後 {int(now - t0)} 秒還停在 STAGE CLEAR 畫面，點畫面跳過（第 {n} 次）")
+    if n == 1:
+        a["keep"] = "clear_stuck"
+    return a
+
+
 # ---------- 主流程 ----------
 def step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Action:
     """mem["acc"]：target（關卡）、role（host／join）、host_name、ready（房主用：三台是不是都在房間裡）、dry、hold。"""
@@ -174,6 +215,9 @@ def step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Action:
     lim = E.limited_step(screen, items, mem)
     if lim:
         return lim
+    stuck = clear_stuck(screen, mem)
+    if stuck:
+        return stuck
     if screen == "result":
         # 刷羈絆 2068 筆紀錄：結算點擊中位數 3 次、最多 8 次
         n = mem["result_n"] = mem.get("result_n", 0) + 1

@@ -417,6 +417,68 @@ m["battled"] = m["cleared"] = True
 it = load("coop/ipad_rare_anim.vision.json", "ipad")
 acts = [go(it, m) for _ in range(2)]
 check("過關後「超級稀有」動畫（真實）：點畫面跳過，不當成再打一次", any(x["kind"] == "tap" for x in acts), acts)
+
+# ---------- 過關後卡在戰鬥／STAGE CLEAR 畫面（2026-12-11 05:19:30→05:27:00 iPhone 8 靜等 7.5 分鐘；真實 coop/iphone8_clear_stuck） ----------
+CLR = load("coop/iphone8_clear_stuck.vision.json")
+BTL = load("coop/iphone8_battle_ss_badge.vision.json")
+check("真實 iphone8_clear_stuck 認成 clear、iphone8_battle_ss_badge 認成 battle", C.classify(CLR) == "clear" and C.classify(BTL) == "battle",
+      (C.classify(CLR), C.classify(BTL)))
+for role in ("host", "join"):
+    m = mem(role)
+    m["battled"] = m["cleared"] = True
+    a0 = go(CLR, m)
+    check(f"過關後 STAGE CLEAR 畫面（{role}）剛看到：照舊等，開始計時", a0["kind"] == "wait" and "clear_stuck_t" in m, a0)
+    m["clear_stuck_t"] = time.time() - (C.CLEAR_STUCK_S - 2)
+    a1 = go(CLR, m)
+    check(f"過關後 STAGE CLEAR 畫面（{role}）{C.CLEAR_STUCK_S - 2} 秒：還不點", a1["kind"] == "wait", a1)
+    m["clear_stuck_t"] = time.time() - (C.CLEAR_STUCK_S + 1)
+    a2 = go(CLR, m)
+    check(f"過關後 STAGE CLEAR 畫面（{role}）超過 {C.CLEAR_STUCK_S} 秒：點結算的「點畫面跳過」(0.5, 0.8)、why 以結算開頭、帶秒數、第一次存圖",
+          a2["kind"] == "tap" and (a2["x"], a2["y"]) == (0.5, 0.80) and a2["why"].startswith("結算：過關後 4") and "STAGE CLEAR" in a2["why"]
+          and "第 1 次" in a2["why"] and a2.get("keep") == "clear_stuck", a2)
+    a3 = go(CLR, m)
+    check(f"過關後 STAGE CLEAR 畫面（{role}）剛點過（< {C.CLEAR_TAP_GAP_S} 秒）：不再點", a3["kind"] == "wait", a3)
+    m["clear_stuck_tap_t"] -= C.CLEAR_TAP_GAP_S + 0.5
+    a4 = go(CLR, m)
+    check(f"過關後 STAGE CLEAR 畫面（{role}）隔 {C.CLEAR_TAP_GAP_S} 秒：再點一次（第 2 次、不再存圖）",
+          a4["kind"] == "tap" and "第 2 次" in a4["why"] and "keep" not in a4, a4)
+    check("　why 以「結算」開頭：tap_guard 豁免、farm_coop 同點 5 次豁免（和結算一樣）",
+          P.TG.exempt("clear", a4["why"]) and a4["why"].startswith(("開場動畫", "結算", "募集名單：還沒有房間")))
+    # 戰鬥畫面（沒有 STAGE CLEAR 字）：(0.5, 0.8) 是第 3 張卡，永遠不點；超過 45 秒只報一次（wait＋存圖）
+    m = mem(role)
+    m["battled"] = m["cleared"] = True
+    acts = [go(BTL, m)]
+    m["clear_stuck_t"] = time.time() - 999
+    m["clear_stuck_tap_t"] = 0.0
+    acts += [go(BTL, m) for _ in range(5)]
+    check(f"過關後戰鬥畫面（{role}）就算等了很久：一次都不點",
+          all(x["kind"] == "wait" for x in acts) and not any(x["kind"] == "tap" for x in acts), acts)
+    noted = [x for x in acts if x.get("keep") == "clear_stuck_battle"]
+    check(f"過關後戰鬥畫面（{role}）超過 {C.CLEAR_STUCK_S} 秒：只報一次（why 寫秒數與不點的原因、存圖），之後照舊等",
+          len(noted) == 1 and noted[0]["why"].startswith("結算：過關後 9") and "不點" in noted[0]["why"] and acts[1] is noted[0], acts)
+    a5 = go(CLR, m)
+    check(f"　戰鬥畫面報過之後轉成 STAGE CLEAR（{role}）：計時沿用，直接點", a5["kind"] == "tap" and "STAGE CLEAR" in a5["why"], a5)
+# 沒過關：計時用的欄位就算是很久以前的值也不點；戰鬥照舊出手
+m = mem("join")
+m["battled"] = True
+m["clear_stuck_t"], m["clear_stuck_tap_t"] = time.time() - 999, 0.0
+a = go(BTL, m)
+check("沒過關的戰鬥畫面（就算有舊的計時）：照舊出手、不點、清掉計時", a["kind"] == "shoot" and "clear_stuck_t" not in m, a)
+m["clear_stuck_t"] = time.time() - 999
+check("沒過關的 clear_stuck()：一律 None", all(C.clear_stuck(sc, m) is None for sc in ("battle", "clear", "result", "loading")))
+m = mem("join")
+check("還沒開打的 STAGE CLEAR（沒 cleared）：不點（交給原本的判斷，會記 cleared）", go(CLR, m)["kind"] == "wait" and m.get("cleared"))
+# 離開戰鬥／過關畫面（結算）就重新計時；載入／黑畫面夾在中間不算
+m = mem("join")
+m["battled"] = m["cleared"] = True
+go(CLR, m)
+m["clear_stuck_t"] = time.time() - 100
+C.step("loading", [], m)
+check("過關後夾一張載入畫面：不重新計時", m.get("clear_stuck_t", 0) < time.time() - 90)
+go(load("coop/iphone8_result_roa.vision.json"), m)
+check("過關後到了結算：計時清掉", "clear_stuck_t" not in m)
+a = go(CLR, m)
+check("結算後又看到 STAGE CLEAR：重新計時、不馬上點", a["kind"] == "wait" and time.time() - m["clear_stuck_t"] < 5, a)
 a = go(load("coop/ipad_team_chest_off.vision.json", "ipad"), mem())
 check("房主隊伍頁（真實：第 2 場，寶箱沒選）：出擊開房", a["kind"] == "tap" and "出擊開房" in a["why"], a)
 

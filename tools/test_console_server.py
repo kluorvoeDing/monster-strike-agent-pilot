@@ -132,40 +132,12 @@ def test_luck_only_when_script_reports_it():
     assert STAGE_BY_ID["373"]["caps"]["luck"] and STAGE_BY_ID["library"]["caps"]["luck"]
 
 
-def test_normalize_telemetry_for_scripts_without_timestamp():
-    """farm_reizetsu 寫的是 REIZETSU_COMBAT、沒有 timestamp；farm_zen 的 stage 欄位有時是 "EX"。"""
-    with tempfile.TemporaryDirectory() as tmp:
-        tpath = os.path.join(tmp, "telemetry.json")
-        open(tpath, "w").write("{}")
-        stages = os.path.join(tmp, "stages")
-        os.makedirs(stages)
-        open(os.path.join(stages, "zen.json"), "w").write("{}")
-        with patch.object(W, "TELEMETRY_PATH", tpath), patch.object(W, "STAGES_DIR", stages):
-            tel = {"status": "REIZETSU_COMBAT", "stage": "zen", "cfg_stage": "zen"}
-            W.normalize_telemetry(tel)
-            assert tel["status"] == "COMBAT" and tel["status_raw"] == "REIZETSU_COMBAT"
-            assert tel["age_s"] is not None and tel["age_s"] < 5 and tel["timestamp"]
-            assert tel["for_stage"] == "zen"
-            tel = {"status": "EX_COMBAT", "stage": "EX", "cfg_stage": "zen"}
-            W.normalize_telemetry(tel)
-            assert tel["status"] == "COMBAT" and tel["for_stage"] == "zen"      # "EX" 不是關卡代號
-
-
-def test_avatar_refresh_runs_once_per_run_for_any_combat_status():
-    with tempfile.TemporaryDirectory() as tmp:
-        av = os.path.join(tmp, "avatars")
-        board = os.path.join(ROOT, "assets", "latest_board.png")
-        tpath = os.path.join(tmp, "telemetry.json")
-        open(tpath, "w").write("{}")
-        with patch.object(W, "AVATARS_DIR", av), patch.object(W, "TELEMETRY_PATH", tpath), \
-                patch.object(W, "board_path", lambda: board), patch.object(W.os.path, "getmtime", lambda p: __import__("time").time()):
-            W.AV_STATE["key"] = None
-            tel = {"status": "REIZETSU_COMBAT", "cfg_stage": "x", "session": {"runs_done": 2}}
-            W.normalize_telemetry(tel)
-            W.maybe_refresh_avatars(tel, True)
-            assert sorted(os.listdir(av)) == [f"slot_{i}.png" for i in range(1, 5)]
-            assert W.AV_STATE["key"] == (None, 2) or W.AV_STATE["key"][1] == 2
-            W.AV_STATE["key"] = None
+def test_telemetry_no_longer_reads_stale_file():
+    """2026-12-11：/api/telemetry 不再讀 telemetry.json（只剩停用的舊刷關腳本會寫），舊的正規化／頭像自動裁切一起拿掉。"""
+    src = open(os.path.join(ROOT, "web_console.py"), encoding="utf-8").read()
+    assert "TELEMETRY_PATH" not in src and '"telemetry.json"' not in src
+    for gone in ("normalize_telemetry", "maybe_refresh_avatars", "AV_STATE", "recent_logs"):
+        assert not hasattr(W, gone) and gone not in src, gone
 
 
 def test_js_physics_matches_script_physics():
@@ -360,6 +332,54 @@ def test_tactics_unlock_while_paused():
     r = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stderr
     assert json.loads(r.stdout) == [[False, False], [False, False], [True, False], [False, True], [True, False], [True, False]], r.stdout
+
+
+def test_auto_ss_bond_and_training_default_on():
+    """刷羈絆、訓練冒險的「自動 SS」：預設開；羈絆存 bond_config.json 的 ss（/api/bond/opts），訓練關掉時帶 --no-ss。
+    用暫存資料夾與隨機埠，不碰正式的 bond_config.json、不開 8765、不啟動腳本。"""
+    import http.client
+    import threading
+    from http.server import ThreadingHTTPServer
+    assert W.training_args({"devices": ["iphone8"]}) == (["--devices", "iphone8"], "")
+    assert W.training_args({"devices": ["iphone8", "ipad"], "ss": True}) == (["--devices", "iphone8,ipad"], "")
+    assert W.training_args({"devices": ["iphone8"], "ss": False, "once": True}) == (["--devices", "iphone8", "--once", "--no-ss"], "")
+    assert W.training_args({"devices": ["iphone8"], "ss": "false"})[0] is None
+    assert W.training_args({"devices": ["nope"]})[0] is None
+    d = tempfile.mkdtemp()
+    try:
+        bcfg = os.path.join(d, "bond_config.json")
+        with patch.object(W, "BOND_CONFIG", bcfg), patch.object(W, "bond_running", lambda: False):
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), W.ConsoleHandler)     # 隨機埠，不碰 8765
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            try:
+                def post(path, body):
+                    c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=10)
+                    raw = json.dumps(body).encode("utf-8")
+                    c.request("POST", path, raw, {"Content-Type": "application/json", "Content-Length": str(len(raw))})
+                    out = json.loads(c.getresponse().read().decode("utf-8"))
+                    c.close()
+                    return out
+                assert not post("/api/bond/opts", {"ss": "off"}).get("ok") and not os.path.exists(bcfg)
+                assert post("/api/bond/opts", {"ss": False}).get("ok") and W._read_json(bcfg)["ss"] is False
+                assert post("/api/bond/opts", {"ss": True}).get("ok") and W._read_json(bcfg)["ss"] is True
+            finally:
+                srv.shutdown()
+                srv.server_close()
+    finally:
+        shutil.rmtree(d)
+    import farm_bond as FB
+    assert FB.DEFAULT_CONFIG.get("ss") is True
+    html = open(os.path.join(ROOT, "console.html"), encoding="utf-8").read()
+    for ctl in ('id="bdSS"', 'id="trSS"', "bdOpts({ss: e.target.checked})", "JSON.stringify({devices, ss})",
+                "ss.checked = s.ss !== false", "store.get(TR_SS_KEY, '1') !== '0'"):
+        assert ctl in html, ctl
+    # 開關的 input 是 display:none，外層一定要是 <label> 才點得動
+    for sid in ("bdSS", "trSS", "evSS", "coopDry"):
+        i = html.index(f'id="{sid}"')
+        assert html.rfind("<label", 0, i) > html.rfind("</label>", 0, i), sid
+    tr = html[html.index('id="trDevs"'):]
+    assert tr.index('id="trSS"') > tr.index("</span>"), "trSS 不能在 #trDevs 裡（裝置勾選會把它當裝置）"
 
 
 def test_stage_aim_and_config_accept_while_paused():

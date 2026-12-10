@@ -459,6 +459,7 @@
   .tasks .row > .task-msg { flex-shrink: 1; }
   #bdGroups { display: inline-flex; flex-direction: row; gap: 12px; align-items: center; }
   .tasks .task-opts label { white-space: nowrap; flex: none; }
+  #trDevs { display: contents; }     /* 裝置勾選和「自動 SS」排在同一列（同一個 gap） */
   .tasks > .card { align-content: space-between; }
   .tasks .row .bd-title { margin-right: 0; flex: none; }
   .tasks .row .task-msg { flex: 1; min-width: 0; margin: 0 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
@@ -1002,7 +1003,7 @@
             <div class="ev-row coop-only" hidden><span class="lbl">iPhone 8</span><select class="stage" id="coopAcc8" data-d="iphone8" aria-label="iPhone 8 的帳號"></select></div>
             <div class="ev-row coop-only" hidden><span class="lbl">iPhone 7</span><select class="stage" id="coopAcc7" data-d="iphone7" aria-label="iPhone 7 的帳號"></select></div>
             <div class="ev-row coop-only" hidden><span class="lbl">演練</span>
-              <span class="switch"><input type="checkbox" id="coopDry" aria-label="演練"><i></i></span><small class="muted">全員進房就取消，不開打</small></div>
+              <label class="switch"><input type="checkbox" id="coopDry" aria-label="演練"><i></i></label><small class="muted">全員進房就取消，不開打</small></div>
             <div class="ev-row"><span class="lbl">瞄準</span>
               <span class="seg" id="aimSeg"><button data-a="ally">最近隊友</button><button data-a="slot">指定格</button><button data-a="lucifer">路西法優先</button><button data-a="route" title="看懂敵人、BOSS 和牆的位置，算反彈路線">自動選路線</button><button data-a="combo" title="找一個前後 1 度都會經過 2 顆以上隊友的方向；找不到就撞最近隊友">撞兩個隊友</button><button data-a="smart" title="依盤面自動切換：小怪撞雙隊友、貫通刷弱點、反射穩健卡點並自動避開無對應陷阱">智慧戰術</button></span></div>
             <div class="ev-row route-only" hidden><span class="lbl">打法重點</span>
@@ -1017,7 +1018,7 @@
               <input type="range" id="evShotMs" min="100" max="900" step="10" aria-label="聚能時間" hidden><b class="ev-ms" id="evShotMsOut">每台自動 約 485 ms</b>
               <small class="muted">每發看 FANTASTIC 記成敗</small></div>
             <div class="ev-row"><span class="lbl">自動 SS</span>
-              <span class="switch"><input type="checkbox" id="evSS" aria-label="自動 SS"><i></i></span><small class="muted" id="evSSNote">BOSS 戰 SS 好了就放</small></div>
+              <label class="switch"><input type="checkbox" id="evSS" aria-label="自動 SS"><i></i></label><small class="muted" id="evSSNote">BOSS 戰 SS 好了就放</small></div>
           </div>
           <p class="note" id="evPauseNote" hidden></p>
           <p class="note" id="evAccNote"></p>
@@ -1160,11 +1161,14 @@
       <div class="tasks">
         <div class="card" id="trCard">
           <div class="row"><div class="bd-title"><i class="tdot train" aria-hidden="true"></i><b>訓練冒險</b></div><span class="i-tip" title="單人打 NEW 關卡（首次通關送寶珠）；不點獎勵關卡；小帳輪流換帳號，打輸就換下一個。&#10;iPad 打完後 SHORT CUT 會指到訓練冒險：刷羈絆前要先在 iPad 手動開一次時之間 壹。">i</span><span class="task-msg"><span id="trNote"></span><span id="trMsg" role="status" aria-live="polite"></span></span><span id="trPill" class="pill end">待機</span></div>
-          <div class="task-opts ga-phones" id="trDevs">
+          <div class="task-opts">
+            <span class="ga-phones" id="trDevs">
             <label class="bd-once"><input type="checkbox" value="ipad" checked> iPad</label>
             <label class="bd-once"><input type="checkbox" value="iphone8" checked> iPhone 8</label>
             <label class="bd-once" title="長時間跑會嚴重發燙"><input type="checkbox" value="iphone7"> iPhone 7</label>
             <label class="bd-once" title="還沒在這支腳本實測過"><input type="checkbox" value="main16pm"> 主手機</label>
+            </span>
+            <label class="bd-once" title="BOSS 戰 SS 好了就放（這台要量過 SS 位置）；開始時決定，跑的時候不能改">自動 SS<span class="switch"><input type="checkbox" id="trSS" aria-label="自動 SS" checked><i></i></span></label>
           </div>
           <div class="task-foot"><p id="trCount"></p>
             <span class="foot-btns">
@@ -1179,6 +1183,7 @@
           <div class="task-opts">
             <span class="seg" id="bdMode"><button data-mode="semi" onclick="bdMode('semi')">半自動</button><button data-mode="auto" onclick="bdMode('auto')">全自動</button></span>
             <span id="bdGroups" class="bd-pick" title="要刷哪些帳號：在「帳號狀態」裡點選或框選。A 系列全部有資格；B 系列能進英雄神殿才有資格（神殿檢查會自動加進來）。"></span>
+            <label class="bd-once" title="BOSS 戰 SS 好了就放（這台要量過 SS 位置）；跑的時候不能改">自動 SS<span class="switch"><input type="checkbox" id="bdSS" aria-label="自動 SS" checked><i></i></span></label>
           </div>
           <div class="task-foot"><p id="bdCountMini"></p>
             <span class="foot-btns">
@@ -2844,6 +2849,7 @@ function bdRender(s) {
     ? '全自動：iPad 開房，iPhone 8、iPhone 7 兩台小帳先進房、主手機最後加入，全部由 Mac 操作（只接一台小帳時就是 3 人房）。'
     : '半自動：你操作 iPad 開房、主手機加入；iPhone 8 由 Mac 輪替小帳、進房、發射、結算。';
   document.getElementById('bdStart').disabled = s.running;
+  { const ss = document.getElementById('bdSS'); ss.checked = s.ss !== false; ss.disabled = s.running; }
   {
     const pl = s.pool || [], pk = pl.filter(a => a.picked), na = pl.filter(a => !a.eligible).length, off = pl.filter(a => a.eligible && !a.picked).length;
     document.getElementById('bdGroups').innerHTML = `刷 <b>${pk.length}</b> 個　A ${pk.filter(a => a.path.startsWith('1 ')).length}・B ${pk.filter(a => !a.path.startsWith('1 ')).length}` +
@@ -3211,6 +3217,7 @@ async function bdPost(url, body) {
   return r;
 }
 function bdMode(m) { bdPost('/api/bond/mode', {mode: m}); }
+document.getElementById('bdSS').addEventListener('change', e => bdOpts({ss: e.target.checked}));
 function bdStart() {
   if (bdLast && bdLast.mode === 'semi') document.getElementById('bdMsg').textContent = '已開始：請在 iPad 開房（暗語 222），主手機加入。';
   bdPost('/api/bond/start', {});
@@ -3338,6 +3345,9 @@ const TR_DEV_KEY = 'ms_tr_devs';
   if (!saved) return;
   document.querySelectorAll('#trDevs input').forEach(c => { c.checked = saved.includes(c.value); });
 })();
+const TR_SS_KEY = 'ms_tr_ss';     // 訓練冒險的自動 SS：沒存過＝開；開始時帶給 farm_training（關＝--no-ss）
+document.getElementById('trSS').checked = store.get(TR_SS_KEY, '1') !== '0';
+document.getElementById('trSS').addEventListener('change', e => store.set(TR_SS_KEY, e.target.checked ? '1' : '0'));
 document.querySelectorAll('#trDevs input').forEach(c => c.addEventListener('change', () => {
   store.set(TR_DEV_KEY, [...document.querySelectorAll('#trDevs input:checked')].map(x => x.value));
   trNote();
@@ -3352,6 +3362,7 @@ function trRender(s) {
   pill.textContent = t.running ? '執行中' : '待機'; pill.className = 'pill' + (t.running ? ' run' : '');
   document.getElementById('trStart').disabled = t.running;
   document.getElementById('trStop').disabled = !t.running;
+  document.getElementById('trSS').disabled = t.running;
   document.querySelectorAll('#trDevs input').forEach(c => {
     const on = (t.devices || {})[c.value];
     c.disabled = t.running;
@@ -3369,7 +3380,8 @@ function trRender(s) {
 }
 async function trStart() {
   const devices = [...document.querySelectorAll('#trDevs input[value]:checked:not(:disabled)')].map(x => x.value);
-  const r = await (await fetch('/api/training/start', {method: 'POST', body: JSON.stringify({devices})})).json();
+  const ss = document.getElementById('trSS').checked;
+  const r = await (await fetch('/api/training/start', {method: 'POST', body: JSON.stringify({devices, ss})})).json();
   document.getElementById('trMsg').textContent = r.ok ? '' : (r.msg || '失敗');
   bdPoll();
 }
