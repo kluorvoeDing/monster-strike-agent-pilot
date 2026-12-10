@@ -1,0 +1,33 @@
+{
+ "made": "2026-12-10",
+ "cases": [
+  {
+   "file": "205752_iphone7_k4.jpg",
+   "vision": "205752_iphone7_k4.vision.json",
+   "dev": "iphone7",
+   "k": 4,
+   "expected": "rescue_crowd"
+  },
+  {
+   "file": "205744_iphone7_k4.jpg",
+   "vision": "205744_iphone7_k4.vision.json",
+   "dev": "iphone7",
+   "k": 4,
+   "expected": "rescue_crowd"
+  },
+  {
+   "file": "203820_iphone7_k4.jpg",
+   "vision": "203820_iphone7_k4.vision.json",
+   "dev": "iphone7",
+   "k": 4,
+   "expected": "abstain_rival"
+  },
+  {
+   "file": "205711_main16pm_k2.jpg",
+   "vision": "205711_main16pm_k2.vision.json",
+   "dev": "main16pm",
+   "k": 2,
+   "expected": "abstain_event_b"
+  }
+ ]
+}

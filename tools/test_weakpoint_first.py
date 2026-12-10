@@ -4,6 +4,7 @@ FOCUS["multi_wp"]、smart 的 multi_wp 模式與退路順序、load_stage 帶 sm
 盤面：小怪波是**手動合成**（4 隻小怪各帶 1 個弱點、全反射；2026-12-10 掃過 smart_1207（19 張）、smart_1208（12 張）、board/kemono_none，
 小怪波 ONNX 都沒認到弱點），弱點放在小怪框下緣（球從下面打上去會撞到的那一面），不是小怪正中間（正中間的弱點離框邊太遠，
 反射球撞框時球心離弱點 > WP_R＋BALL_R，一定算不到）。BOSS 戰用真實截圖 board/kemono_boss1.jpg。
+5b 節是 2026-12-10 main16pm xmas_santathese BATTLE 2 的實機回歸（放寬層），輸入照當時 shots.jsonl 的紀錄手動重建（原因見該節）。
 """
 import json
 import os
@@ -148,15 +149,20 @@ uk_w, _ = dec("", "weakpoint_first")
 check("小怪波 weakpoint_first 但球型未知：不適用，和 auto 同方向同 mode",
       uk_a and uk_w and (uk_w["deg"], uk_w["mode"]) == (uk_a["deg"], uk_a["mode"]) and "球型未知" in uk_w["why"], uk_w and uk_w["why"])
 
-# 退路順序：multi_wp → clear_balance → combo
-_saved = (SM.MWP_MULTI_MIN, SM.CLEAR_HITS_MIN)
+# 退路順序：multi_wp（原門檻 → 放寬層）→ clear_balance → combo
+_saved = (SM.MWP_MULTI_MIN, SM.CLEAR_HITS_MIN, SM.MWP_RELAX_WP_HITS)
 try:
     SM.MWP_MULTI_MIN = 99.0
+    f0, _ = dec("bounce", "weakpoint_first")          # 原門檻過不了、放寬層還在
+    SM.MWP_RELAX_WP_HITS = 99.0
     f1, _ = dec("bounce", "weakpoint_first")
     SM.CLEAR_HITS_MIN = 99.0
     f2, _ = dec("bounce", "weakpoint_first")
 finally:
-    SM.MWP_MULTI_MIN, SM.CLEAR_HITS_MIN = _saved
+    SM.MWP_MULTI_MIN, SM.CLEAR_HITS_MIN, SM.MWP_RELAX_WP_HITS = _saved
+check("退路：原門檻過不了但放寬層過（合成盤面）→ 仍是 multi_wp，claim＝mwp_side、標稱線真的打到弱點，why 寫放寬門檻",
+      f0 and f0["mode"] == "multi_wp" and f0["nominal"]["claim"] == "mwp_side" and f0["nominal"]["by_kind"]["bounce"]["dwp"] >= 1
+      and "放寬門檻" in f0["why"] and f0["wp_hits"] >= SM.MWP_RELAX_WP_HITS, f0 and (f0["mode"], f0["why"]))
 check("退路：多弱點線過不了門檻 → clear_balance（why 先寫多弱點線不夠穩）",
       f1 and f1["mode"] == "clear_balance" and "多弱點線不夠穩" in f1["why"], f1 and (f1["mode"], f1["why"]))
 check("退路：多弱點、清怪都不行 → combo（why 依序寫多弱點線、清怪線不夠穩）",
@@ -195,6 +201,74 @@ finally:
 check("BOSS 戰＋反射退路：卡點、撞兩個隊友都不行時 auto 無解；weakpoint_first 再找 clear_balance（順序 bounce_pin → combo → clear_balance）",
       kn_a is None and kn_w and kn_w["mode"] == "clear_balance"
       and 0 <= kn_w["why"].find("沒有穩健的 BOSS 卡點") < kn_w["why"].find("撞兩個隊友找不到"), (why_a, kn_w and kn_w["why"]))
+
+# ================================================================ 5b. 實機回歸：2026-12-10 20:49:27 main16pm xmas_santathese BATTLE 2（全反射、第 4 顆）
+# 當時 224°（刷弱點 1.58、不同弱點 1.32、不同敵人 2.08、p25_distinct_wp 1）被「平均不同弱點 ≥MWP_MULTI_MIN 1.5」擋掉，
+# 退回刷弱點 0.18 的 143° clear_balance。輸入照 .debug_captures/shots/shots.jsonl（run 20261210-204703、dev main16pm、n 1）的
+# route.targets（含倒數 1 威脅怪的 weight 2.5）、route.wps、balls、aspect **手動重建**；洞是同一張 _001_before.jpg 用 scene() 認到的
+# （ONNX hole 1 個；帶這個洞時 224° 的 plan 數字和當時紀錄逐位相同）。不直接重播 JPG：存下來的 JPG 重跑 scene() 血條只找到 1 隻
+# 小怪、沒認到倒數 1，會選別的方向（當時用的是無損截圖）。
+LV_T = [{"x": 0.9053, "y": 0.4874, "r": 0.0749, "hp": 0.91, "bar_x": 0.9053, "bar_y": 0.5337, "cd": None, "cds": [], "urgent": False},
+        {"x": 0.316, "y": 0.6368, "r": 0.0733, "hp": 0.95, "bar_x": 0.316, "bar_y": 0.6822, "cd": None, "cds": [], "urgent": False},
+        {"x": 0.6264, "y": 0.216, "r": 0.0906, "hp": None, "src": "onnx", "conf": 0.88, "cd": None, "cds": [], "urgent": False},
+        {"x": 0.1224, "y": 0.3676, "r": 0.0959, "hp": None, "src": "onnx", "conf": 0.869, "cd": 1, "cds": [1], "urgent": True, "weight": 2.5}]
+LV_LAND = {"holes": [{"x": 212.7, "y": 428.0, "v": 0.565, "src": "onnx"}],
+           "weakpoints": [{"x": 231.1, "y": 971.3, "v": 0.848}, {"x": 148.9, "y": 592.0, "v": 0.816},
+                          {"x": 598.3, "y": 764.1, "v": 0.741}, {"x": 477.7, "y": 406.8, "v": 0.72}]}
+LV_BALLS = {3: (0.6967, 0.3982), 4: (0.9147, 0.6681), 1: (0.8037, 0.2601), 2: (0.3338, 0.5025)}
+LV_F = PROFILES["main16pm"]["field"]
+LV_ASP = 0.46          # shots.jsonl 的 aspect（main16pm 552／1200）
+
+
+def lv_dec():
+    return SM.decide([dict(e) for e in LV_T], LV_LAND, "bounce", (), 4, LV_BALLS, LV_F, LV_ASP, priority="weakpoint_first",
+                     rule_src="關卡設定 smart_rules.priority＝weakpoint_first")
+
+
+lv_ps = RP.plan(LV_BALLS[4], [LV_BALLS[n] for n in (3, 1, 2)], LV_T, "bounce", LV_ASP, "multi_wp", field=LV_F, land=LV_LAND, robust=True,
+                top=SM.PLAN_TOP, wp_all_enemies=True)
+lv0 = lv_ps[0] if lv_ps else {}
+check("實機重建 12/10 main16pm：multi_wp 第一名 224°，數字和當時紀錄相同（刷弱點 1.58、不同弱點 1.32、不同敵人 2.08、p25 不同弱點 1）",
+      lv0.get("deg") == 224.0 and (lv0.get("wp_hits"), lv0.get("distinct_wp"), lv0.get("distinct_enemies"), lv0.get("p25_distinct_wp"))
+      == (1.58, 1.32, 2.08, 1.0), lv0)
+_saved = SM.MWP_RELAX_WP_HITS
+try:
+    SM.MWP_RELAX_WP_HITS = 99.0                       # 關掉放寬層＝改動前的行為
+    lv_old, _ = lv_dec()
+finally:
+    SM.MWP_RELAX_WP_HITS = _saved
+check("實機重建：關掉放寬層時重現當晚的退路（clear_balance 143°、刷弱點 <0.3，why 寫 224° 多弱點線不夠穩）",
+      lv_old and lv_old["mode"] == "clear_balance" and lv_old["deg"] == 143.0 and lv_old["wp_hits"] < 0.3
+      and "多弱點線不夠穩（最好的 224°" in lv_old["why"], lv_old and (lv_old["mode"], lv_old["deg"], lv_old["why"]))
+lv, lv_why = lv_dec()
+lv_nom = (lv or {}).get("nominal", {}).get("by_kind", {}).get("bounce", {})
+check("實機重建：放寬層採用 multi_wp 224°（刷弱點 ≥1.5），標稱線（零誤差）真的打到 ≥1 個弱點（claim＝mwp_side）",
+      lv and lv["mode"] == "multi_wp" and abs(lv["deg"] - 224.0) <= 2 and lv["wp_hits"] >= 1.5
+      and lv["nominal"]["claim"] == "mwp_side" and lv_nom.get("dwp", 0) >= 1, lv and (lv["mode"], lv["deg"], lv.get("nominal")) or lv_why)
+check("　why 寫放寬門檻與標稱線打到的弱點數；倒數 1 威脅怪照寫",
+      lv and "用放寬門檻" in lv["why"] and "放寬門檻：刷弱點 ≥1 次" in lv["why"] and f"打到不同弱點 {lv_nom.get('dwp')} 個" in lv["why"]
+      and "倒數 1 威脅怪" in lv["why"], lv and lv["why"])
+# 那個 ONNX 洞（212.7, 428）其實是灰框愛心板（terrain 的愛心板樣板在同一張圖認到 (210, 424)、(550, 1010)，洞不再出現）：
+# 換成「沒有洞、兩塊愛心板、HP 未知」也要走 multi_wp 放寬層（不依賴那個誤認的洞；HP 未知不觸發踩板）
+LV_LAND2 = {"weakpoints": LV_LAND["weakpoints"], "holes": [],
+            "hearts": [{"x": 210.0, "y": 424.0, "r": 45.0, "v": 0.998, "kind": "panel"}, {"x": 550.0, "y": 1010.0, "r": 45.0, "v": 0.994, "kind": "panel"}]}
+lv2, lv2_why = SM.decide([dict(e) for e in LV_T], LV_LAND2, "bounce", (), 4, LV_BALLS, LV_F, LV_ASP, priority="weakpoint_first", rule_src="測試",
+                         hp={"ratio": 0.518, "low": False, "at_least": True})
+check("實機重建（沒有誤認的洞、有兩塊愛心板、HP「至少 52%」）：仍是 multi_wp（刷弱點 ≥1.5、標稱線打到弱點），不踩板",
+      lv2 and lv2["mode"] == "multi_wp" and lv2["wp_hits"] >= 1.5 and lv2["nominal"]["by_kind"]["bounce"]["dwp"] >= 1,
+      lv2 and (lv2["mode"], lv2["deg"], lv2["why"][:200]) or lv2_why)
+check("　放寬層不收「只碰到帶弱點的敵人、沒打到弱點」的標稱線（mwp_side 只看 dwp）",
+      SM.nom_count({"dwp": 0, "dte": 2}, "mwp_side", {}) == 0 and SM.nom_count({"dwp": 0, "dte": 2}, "mwp", {}) == 2
+      and SM.nom_count({"dwp": 2, "dte": 3}, "mwp_side", {}) == 2)
+# 原門檻有候選過時永遠先用原門檻（放寬層不搶）：合成盤面的結果和放寬層關掉時一樣
+_saved = SM.MWP_RELAX_WP_HITS
+try:
+    SM.MWP_RELAX_WP_HITS = 99.0
+    w_b_norelax, _ = dec("bounce", "weakpoint_first")
+finally:
+    SM.MWP_RELAX_WP_HITS = _saved
+check("原門檻過得了的盤面（合成）：放寬層開不開結果整份相同（claim 仍是 mwp）",
+      w_b and w_b_norelax and js(w_b) == js(w_b_norelax) and w_b["nominal"]["claim"] == "mwp", (w_b and w_b["deg"], w_b_norelax and w_b_norelax["deg"]))
 
 # ================================================================ 6. 關卡檔 smart_rules 傳得到 plan_smart（單人 loop、連線 farm_coop 都用 load_stage 的 dict）
 tmp = tempfile.mkdtemp(prefix="ms_stages_")

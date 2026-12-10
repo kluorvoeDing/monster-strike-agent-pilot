@@ -640,6 +640,8 @@ check("重打模式：打過的關名稱只差一個字 -> 不當成同一關（
 # iPhone 版面：tools/fixtures/stamina_1208/iphone_stamina.rebuilt.json（手動重建（AGENTS §2）：同一張真圖的遊戲座標）
 import farm_event as FE  # noqa: E402
 from bond_devices import GAME_RECTS  # noqa: E402
+import tempfile  # noqa: E402
+FE.STOPFILE, FE.PAUSEFILE = (os.path.join(tempfile.mkdtemp(), "event.stop"), os.path.join(tempfile.mkdtemp(), "event.pause"))   # play_plan 開頭會刪／讀停止檔：不碰正式的 event.stop
 _sx0, _sy0, _sx1, _sy1 = GAME_RECTS["ipad"]
 _st = [dict(i, x=(i["x"] - _sx0) / (_sx1 - _sx0), y=(i["y"] - _sy0) / (_sy1 - _sy0))
        for i in json.load(open(os.path.join(HERE, "fixtures", "bond", "ipad_stamina.vision.json"), encoding="utf-8")) if _sx0 <= i["x"] <= _sx1]

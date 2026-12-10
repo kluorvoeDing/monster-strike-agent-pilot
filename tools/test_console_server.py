@@ -344,8 +344,10 @@ def test_tactics_unlock_while_paused():
     assert "busy = tacticsLocked(ev)" in body and "evRunning()" not in body.split("busy = ")[1].split(",")[0]
     assert "下一場生效" in body and 'id="evPauseNote"' in html
     for ctl in ("#aimSeg button", "#aimSlots button", "#routeFocus button", "r.disabled = busy", "$('evSS').disabled = busy",
-                "b.disabled = busy || (coopOn() && scope === '這一關')"):
+                "b.disabled = busy;"):
         assert ctl in body, ctl                        # 所有打法控制項都跟同一把鎖
+    # 連線時寶箱+2／HP−10% 也能切（2026-12-10：房主照關卡設定調道具），不能再因為 coopOn() 鎖住；說明要寫「僅房主生效」
+    assert "coopOn() && scope" not in body and "僅房主生效" in body
     assert "'體力罐', '全部'" in body                   # 體力罐開關也在 evTogs 裡、跟同一把鎖
     node = shutil.which("node")
     if not node:

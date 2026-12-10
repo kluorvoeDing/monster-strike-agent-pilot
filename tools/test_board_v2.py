@@ -377,6 +377,20 @@ r = hp_of("main16pm", "reizetsu/36_boss2_t4.png")
 check("16PM HP 33283/102885（32.3%）：讀成 0.32～0.33、殘血", r["low"] is True and 0.32 <= r["ratio"] <= 0.335, r)
 r = hp_of("main16pm", "reizetsu/39_boss2_t9.png")
 check("16PM HP 43094/102885（41.9%）：讀成 0.415～0.43、不是殘血", r["low"] is False and 0.415 <= r["ratio"] <= 0.43, r)
+# 2026-12-10 xmas_santathese 連線（四台共用 HP）的出手前截圖：引擎說「殘血但沒看到愛心」的那幾張，畫面上的 HP 數字都對得上讀值
+# （不是誤讀；真正的問題是場上的愛心板沒認出來，見 tools/test_heart_panel.py）。21_main16pm_hp34_misread 檔名寫「誤讀」，
+# 但畫面數字是 34780/104232＝33.4%，讀 0.338 是對的。q85 JPG，數字在 .vision.json。
+for rel, dev, cur, top in (("event_santathese_1210/21_main16pm_hp34_misread.jpg", "main16pm", 34780, 104232),
+                           ("heart_panel_1210/hp_main16pm_10pct.jpg", "main16pm", 10740, 104236),
+                           ("heart_panel_1210/hp_main16pm_32pct.jpg", "main16pm", 32964, 104244),
+                           ("heart_panel_1210/hp_iphone8_2pct.jpg", "iphone8", 2540, 104236),
+                           ("heart_panel_1210/hp_iphone7_18pct.jpg", "iphone7", 18316, 104236),
+                           ("heart_panel_1210/hp_iphone7_44pct.jpg", "iphone7", 45654, 104236)):
+    r = hp_of(dev, rel)
+    want = cur / top
+    check(f"12/10 {dev} HP {cur}/{top}（{want:.1%}）：讀值差 ≤0.01、{'殘血' if want < HP.LOW else '不是殘血'}",
+          r["ratio"] is not None and not r["at_least"] and abs(r["ratio"] - want) <= 0.01 and r["low"] is (want < HP.LOW),
+          r)
 for d, n in SYNC_FR.items():
     r = HP.read(sync(d, n))
     check(f"{d} {n} 滿血：讀成「至少 {r['ratio'] or 0:.0%}」" + ("、iPad 沒驗證過 → low=None" if d == "ipad" else "、不是殘血"),

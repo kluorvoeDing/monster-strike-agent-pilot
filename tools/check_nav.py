@@ -137,7 +137,7 @@ TEST_MAP = {
     'farm_373.py': ['test_373_nav.py', 'test_bond_nav.py', 'test_fujin_nav.py', 'test_library_nav.py',
                     'test_reizetsu_nav.py', 'test_training_nav.py', 'test_zen_nav.py'],
     'farm_bond.py': ['test_battle_flow.py', 'test_bond_nav.py'],
-    'farm_coop.py': ['test_battle_flow.py', 'test_coop_nav.py', 'test_route.py'],
+    'farm_coop.py': ['test_battle_flow.py', 'test_coop_nav.py', 'test_event_nav.py', 'test_route.py'],
     'farm_event.py': ['test_coop_nav.py', 'test_event_nav.py'],
     'farm_fujin.py': ['test_fujin_nav.py'],
     'farm_library.py': ['test_console_server.py', 'test_library_nav.py'],
@@ -192,7 +192,7 @@ TEST_MAP = {
     'ms/battle/shot_log.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_bond_nav.py', 'test_event_nav.py', 'test_route.py'],
     'ms/battle/tactics.py': ['test_battle_rules.py', 'test_event_nav.py', 'test_training_nav.py', 'test_smart_tactics.py',
                              'test_trap_collect.py', 'test_friend_trial.py'],
-    'ms/battle/terrain.py': ['test_route.py', 'test_smart_tactics.py', 'test_smart_live_1207.py', 'test_board_v2.py', 'test_traps_v3.py'],
+    'ms/battle/terrain.py': ['test_route.py', 'test_smart_tactics.py', 'test_smart_live_1207.py', 'test_board_v2.py', 'test_traps_v3.py', 'test_heart_panel.py'],
     # 2026-12-07 智慧戰術（aim="smart"）：smart.py（測試本身改了走「測試本身」分支）
     'ms/battle/smart.py': ['test_smart_tactics.py', 'test_smart_live_1207.py', 'test_countdown.py', 'test_board_v2.py',
                            'test_trap_collect.py', 'test_traps_v3.py', 'test_weakpoint_first.py'],
@@ -238,6 +238,11 @@ TEST_MAP = {
                             'test_weakpoint_first.py'],      # 2026-12-10 load_stage 帶 smart_rules（多弱點同時打）
     'ms/screens/library.py': ['test_library_unified_nav.py'],
     'ms/screens/training.py': ['test_bond_nav.py', 'test_coop_nav.py', 'test_hero_check_nav.py', 'test_ios_home_nav.py', 'test_library_unified_nav.py', 'test_training_nav.py'],
+    # 2026-12-10 愛心框樣板偵測（terrain.find_heart_panels）：樣板檔、建樣板工具、ONNX消除法評估工具、指揮艙頁面
+    'assets/terrain/heart_panel_w750.npz': ['test_heart_panel.py'],
+    'tools/build_heart_panel_template.py': ['test_heart_panel.py'],
+    'tools/eval_ally_elim.py': ['test_ally_elim.py'],
+    'console.html': ['test_console_server.py'],
     'web_console.py': ['test_assist_console.py', 'test_console_server.py', 'test_create_stage.py',
                        'test_event_nav.py', 'test_library_unified_nav.py', 'test_route.py', 'test_smart_tactics.py'],
 }

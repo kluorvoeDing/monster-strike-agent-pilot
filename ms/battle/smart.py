@@ -26,6 +26,7 @@ plan 來的路線（clear_balance／pierce_*／bounce_pin／unknown_balance）�
 攻擊倒數（plan_smart）：倒數 1 的非 BOSS 敵人在 plan 的層加權（THREAT_W），層的順序不變；why 寫「優先處理倒數 1 威脅怪」和標稱線碰到幾隻。
 殘血吃愛心（2026-12-08，plan_smart 讀 hp.read；decide 的 hp）：HP 確定 < hp.LOW 而且看得到愛心時，最先試 heal_heart（plan 給愛心加分 HEART_W，
 吃到愛心的機率 >= HEART_REACH_MIN、標稱線真的吃到），why 寫「殘血優先吃愛心補血」；找不到就照原本的情境。HP 看不清楚（None）時完全照舊。
+愛心板（2026-12-10，land["hearts"] 裡 kind＝"panel"，可重複踩）：HP 讀值確定（hp_sure）而且 < HEAL_PANEL_LOW 時也試 heal_heart，只看愛心板。
 主手機／iPad 的小怪（2026-12-08，targets_in）：這兩台截圖窄、放大到 750 後小血條細線糊掉，bar_frames 只找得到 0～3 隻（iPhone 8 同一秒 4～6 隻），
 所以另外用 ONNX enemy 補（onnx_enemies）；iPhone 7／8 不補（targets 和以前逐位元相同）。
 關卡優先序（stage_priority → decide 的 priority）：auto／mobs_first／boss_first／panels_first／weakpoint_first，見 PRIORITIES 那段。
@@ -64,6 +65,13 @@ NOMINAL_SLACK_U = 1.0
 MWP_MULTI_MIN = 1.5
 MWP_SINGLE_MIN = 0.7
 MWP_P25_MIN = 1.0
+# 放寬層（2026-12-10，暫定、沒有實測）：上面的門檻都沒有候選過時，同一份 plan 結果裡再找「已經穩定刷弱點」的線——平均刷弱點（wp_hits）
+# ≥MWP_RELAX_WP_HITS、平均不同弱點 ≥MWP_RELAX_DWP、最差四分之一 p25_distinct_wp ≥MWP_P25_MIN、碰到敵人機率 ≥CLEAR_REACH_MIN，
+# 標稱線要真的打到弱點（claim＝mwp_side：零誤差重跑的 dwp ≥1，不接受只碰到帶弱點的敵人）。不多跑 plan；過原門檻的候選永遠先用。
+# 依據：12/10 20:49 main16pm BATTLE 2 的 224°（刷弱點 1.58、不同弱點 1.32、p25 1、標稱線打到 2 個弱點）因 1.32＜1.5 被丟掉，
+# 退回刷弱點只有 0.18 的 143° 清怪線（tools/test_weakpoint_first.py 重建當時的輸入）。
+MWP_RELAX_WP_HITS = 1.0
+MWP_RELAX_DWP = 1.0
 
 MODES = ("combo", "clear_balance", "pierce_weakpoint", "pierce_boss", "bounce_pin", "unknown_balance", "heal_heart", "multi_wp")
 KIND_ZH = {"pierce": "貫通", "bounce": "反射", "": "球型未知"}
@@ -72,6 +80,10 @@ TIER_ZH = {"short": "路線開頭", "long": "貫通延長到 1200u", "bounce": "
 # ---------- 殘血吃愛心（2026-12-08；暫定值，沒有實測） ----------
 HEART_W = 4.0               # plan 每條線吃到任一個愛心加的分（比碰一隻 BOSS 的 2 分高：殘血時補血優先）
 HEART_REACH_MIN = 0.6       # heal_heart：吃到愛心的機率（plan 的 heart）至少這麼多才採用
+# 愛心板（2026-12-10；terrain 把方形發光的回復板也放進 land["hearts"]，帶 "kind": "panel"；板子踩了還在、可重複補）：
+# HP 讀值確定（ratio 是有限數、不是「至少」、這台驗證過＝low 不是 None）而且 < HEAL_PANEL_LOW 時，只拿愛心板當 heal_heart 的目標
+# （plan 的 hearts、標稱線的愛心計數、target 都只看板）。一般愛心照舊只在 hp.low（< hp.LOW 0.35）時觸發。暫定值，沒有實測。
+HEAL_PANEL_LOW = 0.45
 
 # ---------- 主手機／iPad 的 ONNX 小怪（2026-12-08） ----------
 # 門檻 0.50：board_v2 val 146 張（Gemini 標註、IoU≥0.5）enemy 0.30 時 P 0.971／R 0.969、0.50 時 P 0.975／R 0.960（取較嚴的）。
@@ -97,6 +109,7 @@ THREAT_W = 2.5
 # - weakpoint_first（2026-12-10；**只**由 smart_rules.priority 打開，GUIDE_RULES 不會推出它）：
 #   · 小怪波、球型已知（反射／貫通）、看得到弱點：multi_wp（planner.plan(wp_all_enemies=True)、FOCUS["multi_wp"]：打到最多不同弱點／不同敵人，
 #     反射球撞小怪的弱點側也算）→ clear_balance → combo → 無解。標稱線要真的打到弱點（或帶弱點的敵人）才用（claim＝mwp）。
+#     原門檻沒有候選過時，同一份 plan 結果再看放寬層（MWP_RELAX_*，標稱線一定要打到弱點：claim＝mwp_side），還是 multi_wp。
 #   · BOSS 戰＋反射：bounce_pin（和 auto 一模一樣；pin 本來就有弱點權重）→ combo → clear_balance → 無解（auto 是 combo 後就無解）。
 #   · 其他（BOSS 戰＋貫通／球型未知、小怪波沒看到弱點或球型未知）：不適用，照 auto。
 PRIORITIES = ("auto", "mobs_first", "boss_first", "panels_first", "weakpoint_first")
@@ -348,7 +361,8 @@ def nominal(start: Tuple[float, float], deg: float, targets: List[Dict[str, Any]
 
 
 CLAIM_ZH = {"boss": "BOSS", "pin": "卡點的那隻 BOSS", "wp": "弱點", "enemy": "敵人", "mob": "小怪", "heart": "愛心",
-            "mwp": "弱點（或帶弱點的敵人）"}
+            "mwp": "弱點（或帶弱點的敵人）", "mwp_side": "弱點（反射球撞敵人的弱點側或球心進弱點）",
+            "pad": "愛心板"}
 
 
 def nom_count(nom: Dict[str, Any], claim: str, p: Dict[str, Any]) -> int:
@@ -360,7 +374,9 @@ def nom_count(nom: Dict[str, Any], claim: str, p: Dict[str, Any]) -> int:
         return int(nom["hits"]) - int(nom["boss"])
     if claim == "mwp":          # 多弱點：打到的不同弱點數；一個都沒打到時看碰到幾隻帶弱點的敵人（兩個都 0 才算沒碰到）
         return int(nom["dwp"]) or int(nom["dte"])
-    return int(nom[{"boss": "boss", "wp": "wp", "enemy": "hits", "heart": "heart"}[claim]])
+    if claim == "mwp_side":     # 多弱點放寬層：一定要真的打到弱點（只碰到帶弱點的敵人不算）
+        return int(nom["dwp"])
+    return int(nom[{"boss": "boss", "wp": "wp", "enemy": "hits", "heart": "heart", "pad": "heart"}[claim]])
 
 
 def nom_text(p: Dict[str, Any]) -> str:
@@ -369,7 +385,7 @@ def nom_text(p: Dict[str, Any]) -> str:
     if not nm:
         return ""
     bk = nm["by_kind"]
-    if nm["claim"] == "mwp":
+    if nm["claim"] in ("mwp", "mwp_side"):
         s = "／".join((f"{KIND_ZH[k]} " if len(bk) > 1 else "") + f"打到不同弱點 {v['dwp']} 個、不同敵人 {v['de']} 隻（帶弱點的 {v['dte']} 隻）"
                      for k, v in bk.items())
         return f"；標稱線（{p['deg']:.0f}°、零誤差）{s}（畫出的就是這條）"
@@ -433,7 +449,8 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
     field：裝置量過的牆（devices.PROFILES[...]["field"]）；aspect：遊戲畫面寬/高。
     priority／rule_src：關卡攻略優先序和來源（stage_priority；預設 auto＝和沒有這兩個參數時逐字相同）。
     targets 裡的 urgent（倒數 1，countdown.attach_countdowns）／weight（mark_threats）照原樣傳給 planner.plan，why 會寫明。
-    hp：hp.read 的結果（{ratio, low, …}）；low 是 True 而且 land 有 hearts 時最先試 heal_heart。None／low 不是 True：和沒有這個參數時逐字相同。
+    hp：hp.read 的結果（{ratio, low, …}）；low 是 True 而且 land 有 hearts 時最先試 heal_heart。None／low 不是 True：和沒有這個參數時逐字相同，
+    除非 land 有愛心板（kind＝"panel"）而且 HP 讀值確定 < HEAL_PANEL_LOW（只看愛心板試 heal_heart）。
     回 ({deg, mode, why, path, kind, me, targets, target, others, …}, "")，或 (None, 為什麼沒有穩健的路線)。
     plan 來的模式另外帶 planner.plan(robust=True) 的 p25_hits／p25_boss／p25_score／best_boss／best_boss_hits（球型未知再加 by_kind）。"""
     from ms.battle import planner as RP
@@ -517,7 +534,8 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
         """門檻都過的候選裡，第一個「畫出的路線不退化、標稱線也真的碰到 why 主張的目標」的 → (候選＋nominal 欄位, path, 其他過門檻的)。
         球型未知時貫通、反射兩條線都要不退化、標稱線都要碰到（不知道實際是哪一種）；path 畫的是反射的。
         claim：boss（碰到任一 BOSS）／pin（碰到 best_boss 那一隻）／wp（貫通球心進到弱點 WP_R）／enemy（碰到任一敵人）／mob（碰到非 BOSS 敵人）／
-        mwp（wp_all_enemies 重跑：打到 ≥1 個弱點——反射球撞宿主敵人時在弱點側也算——或碰到 ≥1 隻帶弱點的敵人）。"""
+        mwp（wp_all_enemies 重跑：打到 ≥1 個弱點——反射球撞宿主敵人時在弱點側也算——或碰到 ≥1 隻帶弱點的敵人）／
+        mwp_side（同 mwp 重跑，但一定要打到 ≥1 個弱點）／heart（吃到 land 的任一個愛心）／pad（只數 land 裡的愛心板）。"""
         bad: List[str] = []
         miss: List[str] = []
         for p in ok:
@@ -531,7 +549,10 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
             if why:
                 bad.append(f"{p['deg']:.0f}° {why}")
                 continue
-            nom = {k: nominal(start, p["deg"], targets, k, aspect, field, land, skills, paths[k], **({"wp_all_enemies": True} if claim == "mwp" else {}))
+            # 愛心板觸發的 heal_heart（claim＝pad）：標稱線只數愛心板（一般愛心不算吃到主張的目標）；其他和以前一樣用整份 land
+            nl = dict(land, hearts=pads) if claim == "pad" else land
+            nom = {k: nominal(start, p["deg"], targets, k, aspect, field, nl, skills, paths[k],
+                              **({"wp_all_enemies": True} if claim in ("mwp", "mwp_side") else {}))
                    for k in sorted(paths)}
             got = {k: nom_count(v, claim, p) for k, v in nom.items()}
             if not all(c >= 1 for c in got.values()):
@@ -594,17 +615,28 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
 
     # ---------- 殘血：最先找吃得到愛心的線（HP 看不清楚、沒有愛心時整段跳過，和以前逐字相同） ----------
     hearts = [q for q in land.get("hearts") or () if isinstance(q, dict)]
+    pads = [q for q in hearts if q.get("kind") == "panel"]       # 愛心板（可重複踩）
     if isinstance(hp, dict) and hp.get("low") is True:
         hp_txt = f"HP 約 {float(hp['ratio']):.0%}" if isinstance(hp.get("ratio"), (int, float)) else "HP 很低"
         if hearts:
+            seen = f"看到愛心 {len(hearts)} 個" + (f"（其中愛心板 {len(pads)} 個）" if pads else "")
             p, path, others, ps, ok = layer(kind, "balance", lambda q: q.get("heart", 0.0) >= HEART_REACH_MIN, "heart", hearts=hearts)
             if p:
-                return done("heal_heart", p, f"殘血優先吃愛心補血（{hp_txt}，看到愛心 {len(hearts)} 個）{fmt(p)}{unknown_note}"
+                return done("heal_heart", p, f"殘血優先吃愛心補血（{hp_txt}，{seen}）{fmt(p)}{unknown_note}"
                                              f"（愛心加分 {HEART_W:g}；門檻：吃到愛心機率 ≥{HEART_REACH_MIN:.0%}、標稱線要吃到）",
                             path, target=_heart_target(hearts, path, aspect), others=others)
-            tried.append(f"殘血（{hp_txt}）但吃愛心的線不夠穩" + (f"（最好的 {fmt(ps[0])}）" if ps else ""))
+            tried.append(f"殘血（{hp_txt}）但吃愛心的線不夠穩" + (f"（{seen}）" if pads else "") + (f"（最好的 {fmt(ps[0])}）" if ps else ""))
         else:
-            tried.append(f"殘血（{hp_txt}）但沒看到愛心")
+            tried.append(f"殘血（{hp_txt}）但沒看到愛心或愛心板")
+    elif pads and hp_sure(hp) and float(hp["ratio"]) < HEAL_PANEL_LOW:
+        # 愛心板可重複踩：HP 確定 < HEAL_PANEL_LOW 就去踩（一般愛心不算：plan、標稱線、target 都只看板）
+        hp_txt = f"HP 約 {float(hp['ratio']):.0%}＜{HEAL_PANEL_LOW:.0%}"
+        p, path, others, ps, ok = layer(kind, "balance", lambda q: q.get("heart", 0.0) >= HEART_REACH_MIN, "pad", hearts=pads)
+        if p:
+            return done("heal_heart", p, f"血量偏低踩愛心板補血（{hp_txt}，看到愛心板 {len(pads)} 個，板子踩了還在）{fmt(p)}{unknown_note}"
+                                         f"（愛心板加分 {HEART_W:g}；門檻：踩到愛心板機率 ≥{HEART_REACH_MIN:.0%}、標稱線要踩到板）",
+                        path, target=_heart_target(pads, path, aspect), others=others)
+        tried.append(f"血量偏低（{hp_txt}）但踩愛心板的線不夠穩" + (f"（最好的 {fmt(ps[0])}）" if ps else ""))
 
     # ---------- 小怪波 ----------
     if not boss:
@@ -621,13 +653,25 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
 
         def multi() -> Optional[Tuple[Optional[Dict[str, Any]], str]]:
             need = MWP_MULTI_MIN if len(wps) >= 2 else MWP_SINGLE_MIN
+            rule = "反射球撞任何敵人都看牠自己的弱點側" if kind == "bounce" else "貫通球心穿進弱點才算"
             p, path, others, ps, ok = layer(kind, "multi_wp", lambda q: q["reach"] >= CLEAR_REACH_MIN and q.get("distinct_wp", 0.0) >= need
                                             and q.get("p25_distinct_wp", 0.0) >= MWP_P25_MIN, "mwp", wp_all=True)
             if p:
-                return done("multi_wp", p, f"多弱點同時打（看到弱點 {len(wps)} 個；" + ("反射球撞任何敵人都看牠自己的弱點側" if kind == "bounce" else "貫通球心穿進弱點才算")
-                            + f"）{fmt(p)}"
+                return done("multi_wp", p, f"多弱點同時打（看到弱點 {len(wps)} 個；{rule}）{fmt(p)}"
                             f"（門檻：平均打到不同弱點 ≥{need:g} 個、最差四分之一 ≥{MWP_P25_MIN:g} 個、碰到敵人機率 ≥{CLEAR_REACH_MIN:.0%}）",
                             path, others=others)
+            # 放寬層（MWP_RELAX_*）：同一份 plan 結果（不重跑），原門檻沒過、但已經穩定刷弱點的線；標稱線一定要真的打到弱點（mwp_side）
+            rel = [q for q in ps if not any(q is o for o in ok) and q["reach"] >= CLEAR_REACH_MIN
+                   and q.get("wp_hits", 0.0) >= MWP_RELAX_WP_HITS and q.get("distinct_wp", 0.0) >= MWP_RELAX_DWP
+                   and q.get("p25_distinct_wp", 0.0) >= MWP_P25_MIN]
+            if rel:
+                p, path, others = first_ok(rel, "mwp_side")
+                if p:
+                    return done("multi_wp", p, f"多弱點同時打（看到弱點 {len(wps)} 個；{rule}；平均不同弱點 {p['distinct_wp']:.2f} 個未達 {need:g}，"
+                                f"但已穩定刷弱點，用放寬門檻）{fmt(p)}"
+                                f"（放寬門檻：刷弱點 ≥{MWP_RELAX_WP_HITS:g} 次、平均打到不同弱點 ≥{MWP_RELAX_DWP:g} 個、最差四分之一 ≥{MWP_P25_MIN:g} 個、"
+                                f"碰到敵人機率 ≥{CLEAR_REACH_MIN:.0%}、標稱線要真的打到弱點）",
+                                path, others=others)
             tried.append("多弱點線不夠穩" + (f"（最好的 {fmt(ps[0])}）" if ps else "（算不出路線）"))
             return None
 
@@ -721,6 +765,14 @@ def _wf_skip(boss: bool, wps: Sequence[Any], kind: str) -> str:
     if boss:
         return "BOSS 戰只有反射球才改順序" if kind else "BOSS 戰球型未知"
     return "沒看到弱點" if not wps else "球型未知"
+
+
+def hp_sure(hp: Any) -> bool:
+    """hp.read 的結果是確定的比例：ratio 是有限數、不是「至少」（at_least）、這台驗證過（low 是 True／False，不是 None）。"""
+    if not isinstance(hp, dict) or hp.get("at_least") is True or hp.get("low") not in (True, False):
+        return False
+    r = hp.get("ratio")
+    return isinstance(r, (int, float)) and not isinstance(r, bool) and math.isfinite(float(r))
 
 
 def _heart_target(hearts: List[Dict[str, Any]], path: Sequence[Tuple[float, float]], aspect: float) -> List[float]:

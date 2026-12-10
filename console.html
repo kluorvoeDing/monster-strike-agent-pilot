@@ -1674,13 +1674,13 @@ function paintTactics() {
                 ['HP−10%', '這一關', it.hp10 === true, '敵人 HP −10%（4200 徽章道具）', () => setAim({items: {chest: it.chest !== false, hp10: it.hp10 !== true}})],
                 ['體力罐', '全部', cfg.allow_stamina_cans !== false, '體力不足時用體力罐；不會用寶珠。關掉＝體力不夠就停', () => patch({allow_stamina_cans: cfg.allow_stamina_cans === false}).then(paintTactics)]];
   box.replaceChildren(...defs.map(([label, scope, on, tip, fn]) => {
-    const b = document.createElement('button'); b.type = 'button'; b.className = 'tog' + (on ? ' on' : ''); b.title = tip; b.disabled = busy || (coopOn() && scope === '這一關');
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'tog' + (on ? ' on' : ''); b.title = tip; b.disabled = busy;
     b.innerHTML = `${esc(label)}${scope === '這一關' ? '<small class="scope stage">這一關</small>' : ''}`; b.setAttribute('aria-pressed', on); b.onclick = fn;
     return b;
   }));
   const pauseHint = tacticsPausedEdit(ev) ? '暫停中可以調整，下一場生效（正在打的這場不變）。' : '';
   $('evPauseNote').textContent = pauseHint; $('evPauseNote').hidden = !pauseHint;
-  $('evTogNote').textContent = pauseHint + (coopOn() ? '連線時腳本不調道具（照房主遊戲裡現在的選擇）；體力罐照上面的開關' : batDev === 'main16pm' ? '' : '道具只有主手機會調（其他台照遊戲裡現在的選擇）');
+  $('evTogNote').textContent = pauseHint + (coopOn() ? '寶箱+2、HP−10% 僅房主生效：主手機、iPhone 7／8 當房主會調（iPhone 每個道具每場最多點 1 次）；iPad 當房主照遊戲裡現在的選擇；體力罐照上面的開關' : batDev === 'main16pm' ? '' : '道具只有主手機會調（其他台照遊戲裡現在的選擇）');
   $('evSSNote').textContent = coopOn() ? '連線時不會放 SS' : batDev === 'main16pm' ? 'BOSS 戰、SS 好了才放' : ['iphone8', 'iphone7', 'ipad'].includes(batDev) ? 'BOSS 戰、SS 好了才放；這台的 SS 位置是量測值，點擊位置還沒實機點過' : '這台還沒量過 SS 的位置，開了也不會放';
 }
 document.querySelectorAll('#aimSeg button').forEach(b => b.onclick = () => setAim({aim: b.dataset.a}));

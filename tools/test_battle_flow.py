@@ -21,6 +21,7 @@ import farm_coop as P  # noqa: E402
 import farm_training as F  # noqa: E402
 import shot_log  # noqa: E402
 import turn_view as TV  # noqa: E402
+P.FE.STOPFILE, P.FE.PAUSEFILE = (os.path.join(tempfile.mkdtemp(), "event.stop"), os.path.join(tempfile.mkdtemp(), "event.pause"))   # 不讀（也不刪）正式的停止／暫停檔：指揮艙按停止留下的 event.stop 會讓連線案例直接「已停止」
 
 FAILS = []
 NOW = [1_000_000.0]

@@ -6,8 +6,9 @@
 → 單人、另外三顆都找到時，輪到的那顆用沒被擋住的部分找（連續兩張都在同一個地方才用，來源寫「部分球圖」）
 → 最後手段「ONNX消除法」（2026-12-10，單人／連線／刷羈絆共用，見 elim_candidates、Eyes._eliminate）：
   輪到的那顆這一回合用上面所有方法（含呼叫端補的 1P～4P、放大文字）都沒找到、另外三顆這一回合都用看得到編號的方法確認過
-  （球號／文字／放大文字／1P～4P／編號樣板，球圖不算：ELIM_KNOWN_SRC），模型有 ally 類別而且這台可用，才看 ally 框；扣掉離另外三顆 80u 內的、場外的，只剩剛好一個高信心框、
-  而且連續兩張在同一處才用。0 個、2 個以上、已知不到三顆、沒有 ally 模型：照舊安全停下（不猜）。
+  （球號／文字／放大文字／1P～4P／編號樣板，球圖不算：ELIM_KNOWN_SRC），模型有 ally 類別而且這台可用，才看 ally 框；另外三顆各一對一認領
+  50u 內最近的一個框（三顆都要認領到；剩的框離已知球 <55u＝疊球就不用）、扣掉場外的，只剩剛好一個高信心框、
+  而且連續兩張在同一處才用。0 個、2 個以上、已知不到三顆、已知球對不到框、疊球、沒有 ally 模型：照舊安全停下（不猜）。
 1P～4P 是玩家編號，分得出是第幾顆時才由呼叫端用 add() 補。每個位置都記下截圖時間和來源。
 
 不會用到舊位置，靠這幾條（2026-12-01 審查時都重現過出錯）：
@@ -57,7 +58,15 @@ ALLY_MIN = 0.70           # 採用的那一個框最低信心。2026-12-10 用 t
                           # （main16pm 20261209-211142_001_after 第 4 顆，信心 0.674，球被爆炸特效蓋住，選到 69u 外的框）；
                           # 0.70 排除它，12 個歷史 fixture 救回的仍是同樣 7 張。還沒有實機驗證
 ALLY_FLOOR = 0.30         # 「還有別的候選」的信心底線：0.30～ALLY_MIN 的框也算競爭者（多一個就不用），避免只看高信心時 2 個變 1 個
-ELIM_NEAR_U = 80.0        # 離已知三顆的球心這麼近（u，寬 750 的像素）的框當成那幾顆，扣掉（兩顆球心最近 2×BALL_R＝80）
+# 已知三顆「一對一認領」框（2026-12-10 晚改；原本是「離任何已知球 80u 內的框全部扣掉」，最上排兩顆貼著時輪到那顆自己的框也被扣掉：
+# 20:57:48～50 四台都「ally 框 4 個、80u 內 4、剩 0」，iPhone 7 那張第 4 顆的框離第 3 顆 72.6u）。
+# 數字都是 tools/eval_ally_elim.py 的留一法資料（12/9 20:00～12/10 21:00，477 張四顆球號都找得到）量的：
+ELIM_MATCH_U = 50.0       # 已知球只認領球心這麼近以內（u，寬 750 的像素）最近的一個框。球號推的球心到自己的框：中位 4u、p99 29.5u，
+                          # 30～50u 只有 3 次，其餘 16 次 >60u（框沒出來）；40～60 掃過結果完全一樣。比貼著的鄰球（80u）近很多
+ELIM_SEP_U = 55.0         # 認領完還剩的框離任何已知球心這麼近 → 整張不用（疊球或同一顆的重複框，分不出就停，BATTLE_SPEC 疊球照舊停）。
+                          # 資料：不是任何一顆球的框離最近球心最少 59.5u；12/10 三個疊球 fixture 是 9～12u；貼著的第 4 顆 72.6u、77u 照常
+ELIM_TWIN_U = 60.0        # 兩顆已知球（看得到編號）心距 < 這個值才可以共用一個框（疊在一起時模型常只出一個框：03:43 iPad 第 2、3 顆 46u）。
+                          # 共用只會讓認領的框變少、剩下的變多（更保守），不會把 k 的框分給已知球
 ELIM_STILL_U = STILL * 750  # 兩張的框中心每軸差這麼多以內（9 u）才算同一處：和 still() 的 STILL 一樣，換成 u 各台通用
 ELIM_T_EPS = 1e-3        # 消除法的位置記在「這張截圖時間 − 1 ms」（見 Eyes._eliminate）
 ELIM_FIELD_PAD_U = 10.0   # 球心可到範圍（PROFILES field）往外放寬（u）。停在牆邊的球心剛好在 field 邊上，框中心抖幾 u 就會出界；
@@ -114,12 +123,43 @@ def ally_boxes(a: Any) -> Optional[List[Dict[str, float]]]:
     return list(det.by_class.get(ALLY) or [])
 
 
+def _claim(pts: List[Tuple[float, float]], kn: List[Tuple[int, float, float]]) -> Tuple[Optional[Tuple[int, ...]], List[int]]:
+    """已知球認領框（elim_candidates 用；座標都是 u）。pts：框中心；kn：[(第幾顆, x, y)]。
+    每顆只能認領 ELIM_MATCH_U 內的一個框；兩顆共用同一個框只在兩顆心距 < ELIM_TWIN_U 時可以。
+    全部窮舉（每顆 50u 內通常只有 1～2 個框），選「用到的框最多、距離總和最小」的分法（全域最佳，不是先搶先贏）。
+    回（每顆認領的框索引；有一顆 50u 內完全沒有框時 None, 50u 內沒有框的那幾顆）。"""
+    near = [[i for i, (bx, by) in enumerate(pts) if math.hypot(bx - x, by - y) <= ELIM_MATCH_U] for _, x, y in kn]
+    miss = [kn[j][0] for j, c in enumerate(near) if not c]
+    if miss:
+        return None, miss
+    best: Any = None
+
+    def walk(j: int, got: Tuple[int, ...], dsum: float) -> None:
+        nonlocal best
+        if j == len(kn):
+            key = (-len(set(got)), dsum)
+            if best is None or key < best[0]:
+                best = (key, got)
+            return
+        _, x, y = kn[j]
+        for i in near[j]:
+            if any(g == i and math.hypot(kn[m][1] - x, kn[m][2] - y) >= ELIM_TWIN_U for m, g in enumerate(got)):
+                continue                             # 這個框已經給了一顆離很遠的已知球：不能共用
+            walk(j + 1, got + (i,), dsum + math.hypot(pts[i][0] - x, pts[i][1] - y))
+    walk(0, (), 0.0)
+    if best is None:                                 # 每顆都有框、但分不開（兩顆離很遠卻只有同一個框可選）
+        return None, []
+    return best[1], []
+
+
 def elim_candidates(boxes: List[Dict[str, float]], known: Dict[int, Tuple[float, float]], dev: str, h: int
                     ) -> Tuple[List[Dict[str, float]], str]:
-    """ONNX消除法的一張：ally 框扣掉已知球、場外的，回（剩下的框, 說明）。純計算，eval 工具也用這個。
+    """ONNX消除法的一張：已知球各認領自己的框、扣掉場外的，回（剩下的框, 說明）。純計算，eval 工具也用這個。
     boxes：detector 的 ally 框（遊戲座標 0～1：x 除以 750、y 除以圖高 h）；known：另外三顆的球心 {第幾顆: (x, y)}（同樣的座標）；
     dev：PROFILES 的裝置名（取 field）；h：這張遊戲圖的高（u）。都在遊戲座標比：x×750、y×h 換成 u（view.y_shift 認得的裝置才做）。
-    信心 < ALLY_FLOOR 的框不看；剩下的（含 ALLY_FLOOR～ALLY_MIN 的競爭者）都回傳，採不採用由呼叫端判斷（剛好一個且 >= ALLY_MIN）。"""
+    信心 < ALLY_FLOOR 的框不看。已知球一對一認領（_claim：ELIM_MATCH_U 內最近的一個，兩顆不能搶同一個，疊著的 ELIM_TWIN_U 內例外）；
+    有一顆已知球認領不到框 → 回 []（模型和球號對不起來，不用）；認領完剩的框離任何已知球心 < ELIM_SEP_U → 回 []（疊球／重複框）。
+    剩下的（含 ALLY_FLOOR～ALLY_MIN 的競爭者）扣掉場外的都回傳，採不採用由呼叫端判斷（剛好一個且 >= ALLY_MIN）。"""
     from ms.core.devices import PROFILES
     fld = (PROFILES.get(dev) or {}).get("field")
     if not fld:
@@ -131,20 +171,32 @@ def elim_candidates(boxes: List[Dict[str, float]], known: Dict[int, Tuple[float,
         return [], f"圖高 {h} 不是 {dev} 的（{want_h:.0f}）"
     x0, x1, y0, y1 = fld[0] * 750, fld[1] * 750, fld[2] * h, fld[3] * h
     pad = ELIM_FIELD_PAD_U
-    out, n_low, n_out, n_near = [], 0, 0, 0
-    for b in boxes:
-        if float(b["conf"]) < ALLY_FLOOR:
-            n_low += 1
-            continue
-        bx, by = float(b["x"]) * 750, float(b["y"]) * h
+    head = f"ally 框 {len(boxes)} 個："
+    live = [b for b in boxes if float(b["conf"]) >= ALLY_FLOOR]
+    n_low = len(boxes) - len(live)
+    pts = [(float(b["x"]) * 750, float(b["y"]) * h) for b in live]
+    kn = [(n, float(x) * 750, float(y) * h) for n, (x, y) in sorted(known.items())]
+    got, miss = _claim(pts, kn)
+    if got is None:
+        why = (f"已知第 {'、'.join(str(n) for n in miss)} 顆 {ELIM_MATCH_U:.0f}u 內沒有框" if miss
+               else f"已知 {len(kn)} 顆分不到各自的框")
+        return [], head + f"{why}（已知球都要對到框才用）、信心太低 {n_low}、剩 0"
+    claimed = set(got)
+    rest = [i for i in range(len(live)) if i not in claimed]
+    for i in rest:
+        d, n = min(((math.hypot(pts[i][0] - x, pts[i][1] - y), n) for n, x, y in kn), default=(NEVER, 0))
+        if d < ELIM_SEP_U:
+            return [], (head + f"已知 {len(kn)} 顆對到 {len(claimed)} 個框，還有一個框離第 {n} 顆只有 {d:.0f}u"
+                        f"（< {ELIM_SEP_U:.0f}u，疊球或重複框，分不出）、信心太低 {n_low}、剩 0")
+    out, n_out = [], 0
+    for i in rest:
+        bx, by = pts[i]
         if not (x0 - pad <= bx <= x1 + pad and y0 - pad <= by <= y1 + pad):
             n_out += 1
             continue
-        if any(math.hypot(bx - kx * 750, by - ky * h) < ELIM_NEAR_U for kx, ky in known.values()):
-            n_near += 1
-            continue
-        out.append(b)
-    return out, f"ally 框 {len(boxes)} 個：離已知球 {ELIM_NEAR_U:.0f}u 內 {n_near}、場外 {n_out}、信心太低 {n_low}、剩 {len(out)}"
+        out.append(live[i])
+    return out, (head + f"已知 {len(kn)} 顆一對一對到 {len(claimed)} 個框（{ELIM_MATCH_U:.0f}u 內）、"
+                 f"場外 {n_out}、信心太低 {n_low}、剩 {len(out)}")
 
 
 class Eyes:
@@ -445,7 +497,7 @@ class Eyes:
            球圖、部分球圖不算；連線／刷羈絆的 1P～4P 也是用 add() 記在同一個球號下，
            三顆都有＝場上四顆球都對上了；分不出的共用編號呼叫端不會 add，就不會湊滿三顆）。
         3. 模型有 ally 類別、這台可用（ally_usable）；ONNX 只在 1、2 成立時才跑。
-        4. elim_candidates 剩剛好一個框、信心 >= ALLY_MIN（0.30 以上的別的框也算競爭者）。
+        4. elim_candidates（已知三顆一對一認領框、都要認領到、沒有疊球）剩剛好一個框、信心 >= ALLY_MIN（0.30 以上的別的框也算競爭者）。
         5. 上一張（last_t，同一個 turn_id、同一顆）也剛好剩一個框，兩個框中心每軸差 <= ELIM_STILL_U。
         成立：add(k, 框中心, t − ELIM_T_EPS, ELIM_SRC, 信心)，寫一行日誌。不成立：什麼都不加（呼叫端照舊「找不到就不射」），
         而且之前採用過的消除法位置也收回（這一張推翻了它：每一張都要重新確認，出手延後時才不會用舊結論）。
@@ -488,8 +540,9 @@ class Eyes:
         h = int(a.shape[0])
         cands, note = elim_candidates(boxes, known, self.dev, h)
         if len(cands) != 1 or float(cands[0]["conf"]) < ALLY_MIN:
+            said = any(w in note for w in ("沒有框", "分不到", "疊球"))     # 說明已經寫了不用的原因（已知球對不到框、疊球）
             why = (f"第 {k} 顆：{note}" + (f"，唯一的框信心 {float(cands[0]['conf']):.2f} < {ALLY_MIN}" if len(cands) == 1 else "")
-                   + "，不用消除法（要剛好一個高信心框）")
+                   + ("，不用消除法" if said else "，不用消除法（要剛好一個高信心框）"))
             self.elim_why = why
             if self.elim_said != self.turn_id:
                 self.elim_said = self.turn_id

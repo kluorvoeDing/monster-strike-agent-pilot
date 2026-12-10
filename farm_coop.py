@@ -10,7 +10,8 @@
   遊戲留著不關，下次同一個帳號直接沿用）。任何一台都可以當房主。
 - 房主付體力：小帳的自然體力很多（A28 七千多），讓小帳當房主，主帳、副帳就不用吃體力罐。
 - 關卡設定和單人周回同一份（stages/<代號>.json，event_screens.STAGES）。日誌、帳本、狀態檔也和 farm_event 共用。
-- 每台只用遊戲裡「上次使用的隊伍」：四人連線每人只出第 1 隻；三人連線房主出 2 隻；兩人連線每人出 2 隻。腳本不換隊伍、不調道具。
+- 每台只用遊戲裡「上次使用的隊伍」：四人連線每人只出第 1 隻；三人連線房主出 2 隻；兩人連線每人出 2 隻。腳本不換隊伍。
+- 出擊道具（寶箱+2、HP−10%，關卡檔 items）只有房主調：主手機和單人周回同一套；iPhone 7／8 房主照 event.ITEM_LAYOUT（每道具每場最多點 1 次）；iPad 房主不調。
 - 體力不夠只用體力罐（指揮艙的「體力罐」關掉就停）。打輸不接關。
 - 房主要「其他台都回報人在房間裡」而且房裡人數剛好才開始；加入者只進房主名字＋關卡名都對的房間。
 - 有一台出問題：不再開新的一場；已經在打的那一場，其他台會打完再停。
@@ -58,6 +59,8 @@ PRE_TIMEOUT_S = 900         # 進房開打前最多等 15 分鐘（暫停的時�
 HOST_LOBBY_S = 180          # 房主開好房間後最多等其他台 3 分鐘（實測小帳 10 秒內就進房；等太久只會讓手機發燙）
 STRANGER_S = 45             # 房裡人數到了（或太多）、卻不是剛好我們這幾台，超過這麼久＝有別人進來
 FRESH_S = 20                # 「我在房間裡」的回報多久內算數
+ITEM_DEVICES = ("main16pm", "iphone8", "iphone7")   # 房主會調出擊道具的裝置。主手機＝單人同一套；iPhone 7／8 用 E.ITEM_LAYOUT（價格＋位置、每道具每場最多點 1 次）
+                                                   # iPad 不調：道具列有兩個 4200、也沒有選上的真實畫面
 HALT_GRACE_S = 25           # 別台出問題時，已經在房間或剛按開始的裝置再看這麼久：萬一開打了就打完
 # 連點沒進展即停（AGENTS 紅線 5，ms/battle/tap_guard.TapGuard，和單人 loop 同一套）：每台每場一個。
 # 加入者在募集名單「還沒有房間」時每 5 張按一次「重新搜尋」，screen 一直是 room_list、位置也一樣，是正常的等房間，
@@ -629,6 +632,10 @@ def play_all(dev: Any, role: str, schedule: List[str], key: str, my_name: str, o
     acc: Dict[str, Any] = {"role": role, "host_name": NAMES[opts["host"]], "my_name": my_name, "dry": opts["dry"],
                            "joiners": len(PARTY) - 1, "no_open_tap": not dev.can_switch, "resume_risk": FE.last_risky(key),
                            "seen_home": resumed}       # 沿用的遊戲早就過了開場：認不出的畫面不能當開場動畫點中央
+    if role == "host" and dev.name in ITEM_DEVICES and getattr(dev, "pixel", None):
+        acc["pixel"] = dev.pixel           # 出擊道具看橘框；沒有 pixel，coop_screens 就不動道具
+        if dev.name in E.ITEM_LAYOUT:
+            acc["item_layout"] = E.ITEM_LAYOUT[dev.name]     # 小帳：價格 3000／6000，用位置分愛心和 HP−10%，每道具每場最多點 1 次
     for n, sid in enumerate(schedule, 1):
         while FE.paused() and not stopped() and not HALT.is_set():
             set_status(dev.name, "暫停中")

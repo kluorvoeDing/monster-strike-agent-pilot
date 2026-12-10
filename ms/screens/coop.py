@@ -123,10 +123,29 @@ def page_ok(screen: str, items: List[Item], mem: Dict[str, Any], tgt: Dict[str, 
     return stop(f"選擇隊伍的關卡不是「{tgt['name']}」（畫面是 {t['text'] if t else '讀不到'}），不出擊")
 
 
-def sortie(items: List[Item], why: str, mem: Dict[str, Any]) -> Action:
+def sortie_button(items: List[Item]) -> Optional[Item]:
     # 加入者的隊伍頁沒有道具列，「出擊」比房主高（主手機 0.632、iPhone 8 0.661；房主 0.804）
-    b = next((i for i in items if re.sub(r"[^\w]", "", norm(i["text"])) == "出擊"
-              and 0.35 <= i["x"] <= 0.65 and 0.55 <= i["y"] <= 0.90), None)
+    return next((i for i in items if re.sub(r"[^\w]", "", norm(i["text"])) == "出擊"
+                 and 0.35 <= i["x"] <= 0.65 and 0.55 <= i["y"] <= 0.90), None)
+
+
+def items_step(items: List[Item], mem: Dict[str, Any], tgt: Dict[str, Any], sortie_y: float) -> Optional[Action]:
+    """房主的出擊道具：交給單人周回的 E.items_step（同一套顏色判斷與次數上限）。
+    多一道保護：道具列上 4200 不只一個（iPad 房主真實畫面 coop/ipad_team_chest_off：沒持有的「HP 回復」愛心也標 4200，
+    而且 OCR 順序排在 HP−10% 前面）就分不出哪個是 HP−10%，把 4200 都拿掉，HP−10% 不動（寶箱照常）。"""
+    row = lambda i: sortie_y - 0.13 <= i["y"] <= sortie_y - 0.02
+    is4200 = lambda i: row(i) and re.sub(r"\D", "", i["text"]).endswith("4200") and len(re.sub(r"\D", "", i["text"])) <= 5
+    dup = sum(1 for i in items if is4200(i)) > 1
+    if dup:
+        items = [i for i in items if not is4200(i)]
+    a = E.items_step(items, mem, tgt, sortie_y)
+    if dup and mem.get("item_seen", {}).get("敵人 HP−10%") == "找不到":
+        mem["item_seen"]["敵人 HP−10%"] = "兩個 4200 分不出，不動"     # 日誌寫真正的原因（不是沒讀到價格）
+    return a
+
+
+def sortie(items: List[Item], why: str, mem: Dict[str, Any]) -> Action:
+    b = sortie_button(items)
     if not b:
         return wait("選擇隊伍：等「出擊」")
     mem["sortie"] = True
@@ -249,7 +268,16 @@ def host_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Optional[A
             return wait("選擇隊伍：等友情暗語 222") if n < 5 else stop(
                 f"選擇隊伍右上沒有友情暗語 {S.ROOM_PASSWORD}（不是多人的隊伍頁，或暗語不同），不出擊")
         mem.pop("no_pw", None)
-        return sortie(items, "選擇隊伍：出擊開房", mem)
+        # 出擊道具（寶箱+2、HP−10%）：和單人周回同一套 E.items_step（看橘框、只在狀態不對時點、每個最多 2 次、讀不到顏色不點）。
+        # 只有房主會走到這裡（加入者的隊伍頁沒有道具列）；farm_coop 只給主手機、iPhone 7／8 房主放 acc["pixel"]（iPhone 另帶 item_layout），沒有就不動道具
+        b = sortie_button(items)
+        if b:
+            it = items_step(items, mem, tgt, b["y"])
+            if it:
+                return it
+        note = "、".join(f"{k} {v}" for k, v in (mem.get("item_seen") or {}).items())
+        return sortie(items, "選擇隊伍：出擊開房" + (f"（道具：{note}）" if note else "")
+                      + (f"（{'、'.join(sorted(mem['item_fail']))} 調不過來，照原樣出擊）" if mem.get("item_fail") else ""), mem)
     if screen == "lobby":
         mem["seen_home"] = True
         if acc.get("dry") and mem.get("ready_once"):

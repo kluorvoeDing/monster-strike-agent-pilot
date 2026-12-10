@@ -420,6 +420,185 @@ check("過關後「超級稀有」動畫（真實）：點畫面跳過，不當�
 a = go(load("coop/ipad_team_chest_off.vision.json", "ipad"), mem())
 check("房主隊伍頁（真實：第 2 場，寶箱沒選）：出擊開房", a["kind"] == "tap" and "出擊開房" in a["why"], a)
 
+
+# ---------- 房主出擊道具（寶箱+2、HP−10%；2026-12-10 起連線房主也照關卡 items 調，和單人 event.items_step 同一套）----------
+def pixel_of(png, dev):
+    """和 bond_devices.pixel 一樣：遊戲座標 → 截圖像素（真實截圖取色）。"""
+    from PIL import Image
+    im = Image.open(os.path.join(FX, png)).convert("RGB")
+    W, H = im.size
+    x0, y0, x1, y1 = D.PROFILES[dev]["rect"] if dev else (0, 0, 1, 1)
+    return lambda gx, gy: (lambda x, y: im.getpixel((x, y)) if 0 <= x < W and 0 <= y < H else None)(
+        int((x0 + gx * (x1 - x0)) * W), int((y0 + gy * (y1 - y0)) * H))
+
+
+def with_items(tgt, chest, hp10):
+    return dict(tgt, items={"chest": chest, "hp10": hp10})
+
+
+def multi_head(items):
+    """重建：主手機沒錄過「連線房主」的隊伍頁，把 iPad 房主真實畫面右上的「友情暗語 222」那一列（換成遊戲座標）接到主手機單人隊伍頁上。"""
+    ip = load("coop/ipad_team_chest_off.vision.json", "ipad")
+    return items + [i for i in ip if 0.12 <= i["y"] <= 0.20 and i["x"] > 0.45]
+
+
+def price_of(items, price, x0=0.0):
+    return next(i for i in items if re.sub(r"\D", "", i["text"]).endswith(price) and 0.65 <= i["y"] <= 0.78 and i["x"] >= x0)
+
+
+import re  # noqa: E402
+IPAD_OFF = load("coop/ipad_team_chest_off.vision.json", "ipad")          # 真實：iPad 房主（羅亞究極、222），寶箱沒選，HP−10% 與愛心都是 4200
+IPAD_PX = pixel_of("coop/ipad_team_chest_off.png", "ipad")
+MAIN_TEAM = multi_head(load("event_main/07_team.json"))                    # 重建：主手機單人隊伍頁（真實道具列 2100／1／4200／8400，寶箱沒選）＋222
+MAIN_PX = pixel_of("event_main/07_team.png", "")
+MAIN_HP_ON = multi_head(rename(load("reizetsu/06_item4200_tapped.vision.json"), 義務的教唆="-羅亞的劍術訓練-", 黎絕="究極"))   # 重建：主手機真實 HP−10% 已選（橘框）＋標題換字＋222
+MAIN_HP_ON_PX = pixel_of("reizetsu/06_item4200_tapped.png", "")
+check("道具測試畫面：都是房主多人隊伍頁（標題對、右上有 222）",
+      all(C.classify(x) == "team" and S.pw_box(x) and E.is_target_page(x, ROA) for x in (IPAD_OFF, MAIN_TEAM, MAIN_HP_ON)))
+
+# 關 → 開：點一次，點在寶箱價格正上方（價格字 y − 0.035）；點完下一張還是關（畫面沒換）最多再點一次，之後照原樣出擊
+for name, scr, px in (("真實 iPad 房主", IPAD_OFF, IPAD_PX), ("主手機（重建）", MAIN_TEAM, MAIN_PX)):
+    m = mem(tgt=with_items(ROA, True, False), pixel=px)
+    acts = [go(scr, m) for _ in range(4)]
+    t = price_of(scr, "2100")
+    item_taps = [x for x in acts if x["kind"] == "tap" and x["why"].startswith("出擊道具")]
+    check(f"房主道具（{name}，寶箱沒選、要開）：第一下點寶箱，位置在 2100 正上方",
+          acts[0]["kind"] == "tap" and "寶箱+2" in acts[0]["why"] and abs(acts[0]["x"] - t["x"]) < 0.01 and abs(acts[0]["y"] - (t["y"] - 0.035)) < 0.01, acts[0])
+    check(f"房主道具（{name}）：同一個道具最多點 2 次，之後出擊開房並寫「調不過來」",
+          len(item_taps) == 2 and "出擊開房" in acts[2]["why"] and "調不過來" in acts[2]["why"] and m.get("sortie"), acts)
+# 都已經是設定的樣子：不點道具，直接出擊開房（日誌寫看到的狀態）
+for name, scr, px, want in (("真實 iPad 房主，寶箱關、要關", IPAD_OFF, IPAD_PX, (False, False)),
+                            ("主手機（重建），寶箱關、要關", MAIN_TEAM, MAIN_PX, (False, False)),
+                            ("主手機（重建：真實橘框），HP−10% 已開、要開", MAIN_HP_ON, MAIN_HP_ON_PX, (False, True))):
+    a = go(scr, mem(tgt=with_items(ROA, *want), pixel=px))
+    check(f"房主道具（{name}）：不點道具，直接出擊開房", a["kind"] == "tap" and "出擊開房" in a["why"] and "道具：" in a["why"], a)
+a = go(MAIN_HP_ON, mem(tgt=with_items(ROA, False, False), pixel=MAIN_HP_ON_PX))
+t = price_of(MAIN_HP_ON, "4200", 0.3)
+check("房主道具（主手機重建：HP−10% 已開、要關）：點 HP−10% 關掉，位置在 4200 正上方",
+      a["kind"] == "tap" and "關「敵人 HP−10%」" in a["why"] and abs(a["x"] - t["x"]) < 0.01 and abs(a["y"] - (t["y"] - 0.035)) < 0.01, a)
+# 顏色讀不到（pixel 回 None）／這台沒量過（沒有 pixel）：不點道具
+for name, kw in (("讀不到顏色", {"pixel": lambda x, y: None}), ("沒有 pixel（不是主手機）", {})):
+    a = go(IPAD_OFF, mem(tgt=with_items(ROA, True, True), **kw))
+    check(f"房主道具（真實 iPad，{name}）：不點道具，直接出擊開房", a["kind"] == "tap" and "出擊開房" in a["why"], a)
+# iPad 房主道具列有兩個 4200（愛心＋HP−10%，OCR 順序愛心在前）：分不出就不動 HP−10%，不會點到愛心
+m = mem(tgt=with_items(ROA, False, True), pixel=IPAD_PX)
+acts = [go(IPAD_OFF, m) for _ in range(3)]
+check("房主道具（真實 iPad：兩個 4200）：HP−10% 不動，不點任何 4200，直接出擊開房",
+      all(x["kind"] == "tap" and "出擊開房" in x["why"] for x in acts) and "兩個 4200 分不出" in acts[0]["why"], acts)
+# 加入者：就算有 pixel、隊伍頁有道具列，也只按出擊，不碰道具
+m = mem("join", tgt=with_items(ROA, True, True), pixel=MAIN_PX)
+m["room_tapped"] = True
+a = go(MAIN_TEAM, m)
+check("加入者隊伍頁（有道具列、有 pixel）：不點道具，只按出擊", a["kind"] == "tap" and a["why"].startswith("選擇隊伍：出擊（加入房間") and not m.get("item_taps"), a)
+# ---- 小帳 iPhone 7／8 房主（2026-12-10：使用者的房主是 iPhone 8 A02）：價格 3000／6000（沒打折）、愛心和 HP−10% 都 6000 用位置分、
+# 沒有「已選上」的真實畫面 → 每道具每場最多點 1 次，點完先等一張再讀
+SMALL = E.ITEM_LAYOUT["iphone8"]
+I7_HOST = load("coop/iphone7_host_team.vision.json")                      # 真實：iPhone 7 房主（魔王究極、222），寶箱與 HP−10% 都沒選；愛心讀成「600」
+I7_PX = pixel_of("coop/iphone7_host_team.png", "")
+I8_TEAM = multi_head(load("event/11_team.json"))                           # 重建：iPhone 8 真實單人隊伍頁（羅亞究極，道具列 3000／6000／6000／12000）＋222
+I8_PX = pixel_of("event/11_team.png", "")
+KEMONO = E.load_stage("kemono")
+KYOKU = load("coop_kyoku/19_kemono_team.json")                             # 真實：iPhone 7 房主（獸族大小姐極、222），道具列只有寶箱 3000
+KYOKU_PX = pixel_of("coop_kyoku/19_kemono_team.png", "")
+check("小帳道具畫面：都是房主多人隊伍頁（標題對、右上有 222）",
+      all(C.classify(x) == "team" and S.pw_box(x) for x in (I7_HOST, I8_TEAM, KYOKU))
+      and E.is_target_page(I7_HOST, MAOU) and E.is_target_page(I8_TEAM, ROA) and E.is_target_page(KYOKU, KEMONO))
+for name, scr, px, tg in (("真實 iPhone 7 房主", I7_HOST, I7_PX, MAOU), ("iPhone 8（重建）", I8_TEAM, I8_PX, ROA), ("真實 iPhone 7 房主：極、只有寶箱", KYOKU, KYOKU_PX, KEMONO)):
+    m = mem(tgt=with_items(tg, True, False), pixel=px, item_layout=SMALL)
+    acts = [go(scr, m) for _ in range(4)]
+    t = price_of(scr, "3000")
+    taps = [x for x in acts if x["kind"] == "tap" and x["why"].startswith("出擊道具")]
+    check(f"小帳道具（{name}，寶箱沒選、要開）：只點 1 次，點在 3000 正上方、寫點前讀數；下一張先等；再下一張出擊開房並寫點後讀數",
+          len(taps) == 1 and acts[0] is taps[0] and "點前讀到：關" in acts[0]["why"] and abs(acts[0]["x"] - t["x"]) < 0.01
+          and abs(acts[0]["y"] - (t["y"] - 0.035)) < 0.01 and acts[1]["kind"] == "wait" and "出擊開房" in acts[2]["why"]
+          and "寶箱+2 關" in acts[2]["why"] and "讀數沒翻過來" in acts[2]["why"] and m["acc"].get("item_layout_off"), acts)
+for name, scr, px, tg in (("真實 iPhone 7 房主", I7_HOST, I7_PX, MAOU), ("iPhone 8（重建）", I8_TEAM, I8_PX, ROA)):
+    m = mem(tgt=with_items(tg, False, True), pixel=px, item_layout=SMALL)
+    a = go(scr, m)
+    t = price_of(scr, "6000", 0.40)
+    check(f"小帳道具（{name}，HP−10% 要開）：點第三張（0.444 的 6000），不點愛心",
+          a["kind"] == "tap" and "HP−10%" in a["why"] and abs(a["x"] - t["x"]) < 0.01 and a["x"] > 0.40, a)
+    a = go(scr, mem(tgt=with_items(tg, False, False), pixel=px, item_layout=SMALL))
+    check(f"小帳道具（{name}，都要關、都是關）：不點，出擊開房並寫讀數",
+          a["kind"] == "tap" and "出擊開房" in a["why"] and "寶箱+2 關" in a["why"] and "敵人 HP−10% 關" in a["why"], a)
+    a = go(scr, mem(tgt=with_items(tg, True, True), pixel=lambda x, y: None, item_layout=SMALL))
+    check(f"小帳道具（{name}，讀不到顏色）：不點道具，直接出擊開房", a["kind"] == "tap" and "出擊開房" in a["why"] and "讀不到顏色" in a["why"], a)
+a = go(KYOKU, mem(tgt=with_items(KEMONO, False, True), pixel=KYOKU_PX, item_layout=SMALL))
+check("小帳道具（真實 iPhone 7 極：第三格是空的）：HP−10% 找不到，不點空格，直接出擊開房",
+      a["kind"] == "tap" and "出擊開房" in a["why"] and "敵人 HP−10% 找不到" in a["why"], a)
+# 已經開著（重建：沒有真實的已選畫面，用假的取色回橘色）：不點
+orange = lambda x, y: (200, 90, 20)
+a = go(I7_HOST, mem(tgt=with_items(MAOU, True, True), pixel=orange, item_layout=SMALL))
+check("小帳道具（重建取色：兩個都讀到開、都要開）：不點，出擊開房", a["kind"] == "tap" and "出擊開房" in a["why"] and "寶箱+2 開" in a["why"], a)
+a = go(I7_HOST, mem(tgt=with_items(MAOU, False, False), pixel=orange, item_layout=SMALL))
+check("小帳道具（重建取色：讀到開、要關）：點一次關掉寶箱", a["kind"] == "tap" and "關「寶箱+2」" in a["why"] and "點前讀到：開" in a["why"], a)
+
+
+# ---- 跨場次把關（審查 B1）：mem 每場重建，acc 整個工作階段共用。用同一個 acc 連跑兩場
+def two_rounds(scr, frames_px, want, acc_extra=None):
+    """frames_px：每張畫面的取色函式（畫面文字不變，只換顏色）。回 (每場的動作列表, acc)。"""
+    acc = dict(target=with_items(MAOU, *want), role="host", host_name="K2", no_open_tap=True, item_layout=SMALL, **(acc_extra or {}))
+    out = []
+    for px_list in frames_px:
+        m = {"acc": acc, "from_list": True}
+        acts = []
+        for px in px_list:
+            acc["pixel"] = px
+            acts.append(go(scr, m))
+        out.append(acts)
+    return out, acc
+
+
+# 「開」被讀成「關」（真實取色：點了畫面也一直讀成關）：第 1 場點 1 次後停用，第 2 場 0 次
+r, acc = two_rounds(I7_HOST, [[I7_PX] * 4, [I7_PX] * 4], (True, False))
+n1 = [x for x in r[0] if x["kind"] == "tap" and x["why"].startswith("出擊道具")]
+n2 = [x for x in r[1] if x["kind"] == "tap" and x["why"].startswith("出擊道具")]
+check("跨場次（真實 iPhone 7 房主，讀數點了不變）：第 1 場點 1 次、停用；第 2 場 0 次、直接出擊開房",
+      len(n1) == 1 and not n2 and acc.get("item_layout_off") and "出擊開房" in r[1][0]["why"], (r, acc.get("item_layout_off")))
+# 點後讀不到顏色：一樣停用
+r, acc = two_rounds(I7_HOST, [[I7_PX, I7_PX, lambda x, y: None], [I7_PX] * 3], (True, False))
+check("跨場次（點後讀不到顏色）：停用，第 2 場 0 次",
+      sum(x["why"].startswith("出擊道具") for x in r[0] + r[1] if x["kind"] == "tap") == 1 and "讀數沒翻過來" in acc.get("item_layout_off", ""), acc)
+chest_on = lambda x, y: (200, 90, 20) if x < 0.2 else I7_PX(x, y)    # 重建：只有寶箱卡左框回橘色，其他照真實取色
+# 點後讀數翻過來（重建：點後的取色回橘色）：驗證過、不停用；第 2 場讀到開、要開，不點
+r, acc = two_rounds(I7_HOST, [[I7_PX, chest_on, chest_on], [chest_on] * 3], (True, False))
+taps = [x for x in r[0] + r[1] if x["kind"] == "tap" and x["why"].startswith("出擊道具")]
+check("跨場次（重建：點後翻成開）：驗證過、不停用；第 2 場讀到開不點",
+      len(taps) == 1 and not acc.get("item_layout_off") and acc["item_sess"]["chest"]["verified"] and "寶箱+2 開" in r[1][0]["why"], (r, acc))
+# 上一場確定是開、這一場沒點卻讀成關（重建：第 2 場用真實「關」取色）→ 讀數不可信，停用、不點
+r, acc = two_rounds(I7_HOST, [[chest_on], [I7_PX] * 3], (True, False))
+check("跨場次（上一場讀到開、這場沒點卻讀成關）：停用、第 2 場 0 次",
+      not any(x["kind"] == "tap" and x["why"].startswith("出擊道具") for x in r[0] + r[1])
+      and "沒點卻從開變成關" in acc.get("item_layout_off", "") and "出擊開房" in r[1][0]["why"], (r, acc))
+# 停用只寫一次：停用那一場的出擊原因有寫，之後的場次不再重複
+r, acc = two_rounds(I7_HOST, [[I7_PX] * 4, [I7_PX], [I7_PX]], (True, False))
+check("跨場次：停用的原因只在停用那一場寫一次", sum("道具停用" in x["why"] for x in r[0] + r[1] + r[2]) == 1, r)
+# 主手機（沒有 item_layout）不受影響：同一個 acc 兩場，每場照舊最多 2 下
+acc = dict(target=with_items(ROA, True, False), role="host", host_name="K2", no_open_tap=True, pixel=MAIN_PX)
+cnt = []
+for _ in range(2):
+    m = {"acc": acc, "from_list": True}
+    cnt.append(sum(go(MAIN_TEAM, m)["why"].startswith("出擊道具") for _ in range(4)))
+check("主手機（沒有版面）：照單人原樣，每場最多 2 下、沒有跨場次停用", cnt == [2, 2] and "item_layout_off" not in acc and "item_sess" not in acc, cnt)
+
+# 有持有數的寶箱（真實：聖誕 32_king_team 寶箱標「8」、沒有價格字）：找不到就不動
+xk = load("event_xmas_1209/32_king_team.vision.json")
+m = {"acc": {"pixel": pixel_of("event_xmas_1209/32_king_team.jpg", ""), "item_layout": SMALL}}
+a = E.items_step(xk, m, {"items": {"chest": True, "hp10": False}}, next(i for i in xk if S.norm(i["text"]) == "出擊")["y"])
+check("小帳道具（真實聖誕：寶箱有持有數 8、沒有價格）：寶箱找不到、不點", a is None and m["item_seen"].get("寶箱+2") == "找不到", (a, m.get("item_seen")))
+# 加入者：有 pixel、有版面也只按出擊
+m = mem("join", tgt=with_items(ROA, True, True), pixel=I8_PX, item_layout=SMALL)
+m["room_tapped"] = True
+a = go(I8_TEAM, m)
+check("小帳加入者（有道具列、pixel、版面）：不點道具，只按出擊", a["kind"] == "tap" and a["why"].startswith("選擇隊伍：出擊（加入房間") and not m.get("item_taps"), a)
+
+# 寶珠／購買字樣蓋在隊伍頁上：當危險畫面停，不點道具也不出擊
+for word in ("寶珠不足，要購買寶珠嗎？", "購買"):
+    scr = IPAD_OFF + [{"text": word, "x": 0.5, "y": 0.5}, {"text": "購買", "x": 0.7, "y": 0.6}, {"text": "取消", "x": 0.3, "y": 0.6}]
+    a = go(scr, mem(tgt=with_items(ROA, True, False), pixel=IPAD_PX))
+    check(f"隊伍頁上有「{word}」（重建）：危險畫面，停、不點", C.classify(scr) == "danger" and a["kind"] == "stop", (C.classify(scr), a))
+
+
 # 房主從主選單到難度列：和單人周回同一套規則（真實畫面）
 for rel, word in (("event_main/01_home.json", "冒險"), ("event_main/04_roa_open.json", "")):
     m = mem()
@@ -1624,6 +1803,31 @@ P.GUARD_EXEMPT_WHY = _ex
 check("coop guard 對照：拿掉「重新搜尋」豁免，同樣的畫面第 5 次就會被擋（證明上一個測試真的有測到豁免）",
       "連點第 5 次" in r and "tap_loop" in d.kept, (r, d.taps))
 GUARD["hits"].clear()
+
+
+# farm_coop.play_all：只有「房主＋主手機」放 pixel（橘框只在主手機量過）；加入者、iPad／iPhone 房主都不放 → 不動道具
+_pr, SEEN_ACC = P.play_round, {}
+
+
+def _cap_round(dev, acc, key):
+    SEEN_ACC[(dev.name, acc["role"])] = ("pixel" in acc, acc.get("item_layout") is E.ITEM_LAYOUT.get(dev.name) if "item_layout" in acc else None)
+    return "dry"
+
+
+P.play_round = _cap_round
+
+
+class PixFake(Fake):
+    def pixel(self, gx, gy):
+        return None
+
+
+for nm, role in (("main16pm", "host"), ("main16pm", "join"), ("ipad", "host"), ("iphone8", "host"), ("iphone7", "host")):
+    _play(PixFake(nm, [home]), role, ["roa"], "device:items", "", {"host": nm if role == "host" else "ipad", "dry": True})   # _play＝原本的 play_all（上面的小帳測試換掉了 P.play_all）
+P.play_round = _pr
+check("farm_coop 道具：主手機房主放 pixel（不放版面，和單人同一套）；iPhone 7／8 房主放 pixel＋ITEM_LAYOUT；iPad 房主、加入者都不放",
+      SEEN_ACC == {("main16pm", "host"): (True, None), ("main16pm", "join"): (False, None), ("ipad", "host"): (False, None),
+                   ("iphone8", "host"): (True, True), ("iphone7", "host"): (True, True)}, SEEN_ACC)
 
 print(f"\n{'全部通過' if not FAILS else '失敗 ' + str(len(FAILS)) + ' 項：' + '、'.join(FAILS)}")
 sys.exit(1 if FAILS else 0)

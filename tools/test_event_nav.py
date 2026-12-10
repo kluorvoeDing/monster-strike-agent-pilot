@@ -26,6 +26,7 @@ _TMP = tempfile.mkdtemp()
 FE.STATUS = os.path.join(_TMP, "event_status.json")                  # 不寫正式狀態檔（2026-11-29：實測進行中跑了這支測試，
 FE.BOARD_DIR = os.path.join(_TMP, "boards")                          #  把正在等決定的狀態蓋掉，指揮艙看不到候選路線）
 FE.semi_decision_file = lambda dev_name: os.path.join(_TMP, f"semi_decision_{dev_name}.json")
+FE.STOPFILE, FE.PAUSEFILE = os.path.join(_TMP, "event.stop"), os.path.join(_TMP, "event.pause")   # 不讀正式的停止／暫停檔（指揮艙按停止留下的 event.stop 會讓 play_plan 直接「已停止」）
 EV = os.path.join(ROOT, "tools", "fixtures", "event")
 DEMO = os.path.join(ROOT, "tools", "fixtures", "training", "demo", "iphone8")
 FAILS = []

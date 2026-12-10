@@ -417,12 +417,86 @@ def item_selected(pixel: Any, t: Item) -> Optional[bool]:
     return n >= 2
 
 
+# 小帳（iPhone 7／8，750x1334）的道具列：同樣四張卡（寶箱、愛心、紫色 HP−10%、紅愛心），徽章價 3000／6000／6000／12000（沒打折）。
+# 愛心和 HP−10% 都是 6000，只能用位置分：價格字的 x 範圍（真實畫面 event/11_team、20_maou_team、24_maou_team_again（iPhone 8）、
+# coop/iphone7_host_team（iPhone 7 房主）：寶箱 0.155、愛心 0.299～0.300、HP−10% 0.444～0.445）。
+# 這幾張都沒選道具，橘框判斷讀到「關」（取色那一列完全沒有橘色）；沒有「已選上」的真實畫面，所以每個道具每場最多點 1 次，
+# 點完先等一張畫面再讀（點前／點後的讀數都寫進日誌，實測看點後那張確認）。
+# 有持有數的道具（聖誕 32_king_team 寶箱顯示「8」）沒有價格字：找不到就不動。
+ITEM_LAYOUT_SMALL = {"prices": {"chest": "3000", "hp10": "6000"}, "x": {"chest": (0.12, 0.19), "hp10": (0.41, 0.48)}, "max_taps": 1}
+ITEM_LAYOUT = {"iphone8": ITEM_LAYOUT_SMALL, "iphone7": ITEM_LAYOUT_SMALL}
+
+
+def items_step_layout(items: List[Item], mem: Dict[str, Any], tgt: Dict[str, Any], sortie_y: float,
+                      pixel: Any, lay: Dict[str, Any]) -> Optional[Action]:
+    """量過版面的裝置（ITEM_LAYOUT）：價格＋x 範圍找卡片，同一個價格只認範圍內那一張；每個道具每場最多 lay["max_taps"] 次。
+    沒有「已選上」的真實畫面，所以要整個工作階段（acc，跨場次）把關，免得「開」被讀成「關」時每一場都點一次：
+    - 點完要看到讀數真的翻過來才算數；沒翻、或點後讀不到顏色 → acc["item_layout_off"]，這台整個工作階段不再碰道具。
+    - 沒點卻讀到和上次不一樣（例如上一場是開、這場讀成關）→ 讀數不可信，一樣停用。
+    - 同一個道具要再點，前一次點擊必須已經驗證過（點後讀數翻過來）。"""
+    acc = mem["acc"]
+    if acc.get("item_layout_off"):
+        mem["item_seen"] = {}
+        return None
+    if mem.pop("item_settle", 0):
+        return wait("出擊道具：剛點過，等一張畫面再讀")
+    sess = acc.setdefault("item_sess", {})          # 道具 → {"last": 最後讀到的開關, "taps": 點過幾次, "verified": 最後一次點擊有沒有驗證}
+    pending = mem.pop("item_pending", None)          # (key, 點前讀數)：上一個動作是點這個道具
+    want = tgt.get("items") or {}
+    seen = mem["item_seen"] = {}
+
+    def off(reason: str) -> None:
+        acc["item_layout_off"] = reason
+        seen["道具停用"] = f"{reason}，這台之後的場次都不動道具"
+
+    for key, label, _ in ITEMS:
+        price, (x0, x1) = lay["prices"][key], lay["x"][key]
+        row = [i for i in items if sortie_y - 0.13 <= i["y"] <= sortie_y - 0.02 and x0 <= i["x"] <= x1]
+        t = [i for i in row if re.sub(r"\D", "", i["text"]).endswith(price) and len(re.sub(r"\D", "", i["text"])) <= len(price) + 1]
+        st = sess.setdefault(key, {"last": None, "taps": 0, "verified": True})
+        if len(t) != 1:
+            seen[label] = "找不到" if not t else "分不出"
+            if pending and pending[0] == key:
+                off(f"點了「{label}」之後找不到這張卡")
+                return None
+            continue
+        t = t[0]
+        on = item_selected(pixel, t)
+        seen[label] = "讀不到顏色" if on is None else ("開" if on else "關")
+        if pending and pending[0] == key:
+            if on is None or on == pending[1]:
+                off(f"點了「{label}」讀數沒翻過來（點前{'開' if pending[1] else '關'}、點後{seen[label]}）")
+                return None
+            st["verified"] = True                       # 點後讀數翻過來：這次點擊驗證過
+        elif on is not None and st["last"] is not None and on != st["last"]:
+            off(f"「{label}」沒點卻從{'開' if st['last'] else '關'}變成{seen[label]}，讀數不可信")
+            return None
+        if on is not None:
+            st["last"] = on
+        if on is None or on == bool(want.get(key)):
+            continue
+        n = mem.setdefault("item_taps", {})
+        if n.get(key, 0) >= lay["max_taps"] or not st["verified"]:
+            mem.setdefault("item_fail", set()).add(label)
+            continue
+        n[key] = n.get(key, 0) + 1
+        st["taps"] += 1
+        st["verified"] = False
+        mem["item_settle"] = 1
+        mem["item_pending"] = (key, on)
+        return tap((t["x"], t["y"] - 0.035), f"出擊道具：{'開' if want.get(key) else '關'}「{label}」（點前讀到：{seen[label]}）")
+    return None
+
+
 def items_step(items: List[Item], mem: Dict[str, Any], tgt: Dict[str, Any], sortie_y: float) -> Optional[Action]:
     """把出擊道具調成關卡設定的樣子（要開的開、不要的關）。都對了、或這台沒量過位置（沒有 pixel）回 None。
-    每個道具最多點 2 次，還是不對就不管它、照常出擊（日誌的出擊原因會寫）。"""
+    每個道具最多點 2 次，還是不對就不管它、照常出擊（日誌的出擊原因會寫）。
+    acc 有 item_layout（小帳 iPhone 7／8 連線房主，farm_coop 放）就走 items_step_layout；主手機沒有，照下面原本的做法。"""
     pixel = mem["acc"].get("pixel")
     if not pixel:
         return None
+    if mem["acc"].get("item_layout"):
+        return items_step_layout(items, mem, tgt, sortie_y, pixel, mem["acc"]["item_layout"])
     want = tgt.get("items") or {}
     seen = mem["item_seen"] = {}          # 這一張畫面上各道具的狀態（出擊那一行日誌會寫，才知道腳本看到了什麼）
     for key, label, price in ITEMS:

@@ -768,6 +768,63 @@ lp = ss_lamps(ss_items("coop/ipad_battle_ss_ready.vision.json", "ipad"), PROFILE
 check("真實 ipad_battle_ss_ready（rect 換算後）：四格 OK 都亮", lp == [True, True, True, True], lp)
 check("　沒換算（直接用 iPad 原始座標）時對不上（換算確實必要）", ss_lamps(ss_items("coop/ipad_battle_ss_ready.vision.json", "iphone8"), PROFILES["ipad"]["ss"]) != lp)
 
+# ---------------------------------------------------------------- 愛心板（land["hearts"] 的 kind＝"panel"，2026-12-10）
+# 真實截圖 bond/20261104-224806/iphone8/094.png（左邊有一顆愛心，同 test_board_v2 的殘血測試）；**合成**：把 ONNX 認到的那顆愛心
+# 標成 kind＝"panel"（terrain 認愛心板是另一個人在做，還沒有真實愛心板截圖）。HP 用 dict 指定（low 是 True／False＝這台驗證過）。
+a94 = V.load(os.path.join(FX, "bond", "20261104-224806", "iphone8", "094.png"), FULL)
+b94 = {n: (V.ball_x(n, x), y) for n, (x, y, _v) in V.find_labels(a94).items()}
+t94, l94 = SM.scene(a94, "", balls=b94)
+pad94 = dict(l94, hearts=[dict(h, kind="panel") for h in l94["hearts"]])
+A94 = 750 / 1334
+check("094：ONNX 認到 1 顆愛心（愛心板測試的底圖）", len(l94["hearts"]) == 1, l94["hearts"])
+
+
+def d94(land, hp, me=1, kind="bounce"):
+    return SM.decide(t94, land, kind, (), me, b94, FIELD, A94, hp=hp)
+
+
+for me in (1, 3):
+    base94, _ = d94(pad94, None, me)
+    pk, wk = d94(pad94, {"ratio": 0.40, "low": False, "at_least": False}, me)
+    results.append(pk)
+    check(f"094 第 {me} 顆：愛心板＋HP 0.40（確定、>= hp.LOW）→ heal_heart，只看愛心板、標稱線踩到板、target 是板",
+          pk is not None and pk["mode"] == "heal_heart" and pk["nominal"]["claim"] == "pad"
+          and all(v["heart"] >= 1 for v in pk["nominal"]["by_kind"].values()) and pk["heart"] >= SM.HEART_REACH_MIN
+          and pk["target"] == [round(l94["hearts"][0]["x"] / 750, 4), round(l94["hearts"][0]["y"] / 1334, 4)]
+          and "踩愛心板補血" in pk["why"] and "HP 約 40%＜45%" in pk["why"] and "碰 愛心板" in pk["why"],
+          (pk and (pk["mode"], pk["why"][:200]), wk[:200]))
+    same = {
+        "愛心板＋HP 0.50（>= HEAL_PANEL_LOW）": d94(pad94, {"ratio": 0.50, "low": False}, me)[0],
+        "愛心板＋HP 看不清楚（ratio None）": d94(pad94, {"ratio": None, "low": None}, me)[0],
+        "愛心板＋HP 0.40 但這台沒驗證（low None，例如 iPad）": d94(pad94, {"ratio": 0.40, "low": None}, me)[0],
+        "愛心板＋HP「至少」0.40（at_least）": d94(pad94, {"ratio": 0.40, "low": False, "at_least": True}, me)[0],
+        "愛心板＋HP ratio 不是有限數": d94(pad94, {"ratio": float("nan"), "low": False}, me)[0],
+    }
+    for name, r in same.items():
+        check(f"094 第 {me} 顆：{name} → 不補血，和沒給 hp 整份相同（{base94 and base94['mode']}）",
+              r is not None and r["mode"] != "heal_heart" and json.dumps(r, sort_keys=True) == json.dumps(base94, sort_keys=True),
+              r and (r["mode"], r["why"][:120]))
+    nb, _ = d94(l94, None, me)
+    nh40, _ = d94(l94, {"ratio": 0.40, "low": False}, me)
+    check(f"094 第 {me} 顆：一般愛心（不是板）＋HP 0.40 → 行為不變（和沒給 hp 整份相同，一般愛心照舊只看 hp.LOW）",
+          nh40 is not None and nh40["mode"] != "heal_heart" and json.dumps(nh40, sort_keys=True) == json.dumps(nb, sort_keys=True),
+          nh40 and nh40["mode"])
+    nlow, _ = d94(l94, {"ratio": 0.20, "low": True}, me)
+    plow, _ = d94(pad94, {"ratio": 0.20, "low": True}, me)
+    check(f"094 第 {me} 顆：殘血（low True）時一般愛心照舊 heal_heart（claim＝heart）；愛心板也照殘血規則吃，why 註明其中愛心板",
+          nlow and nlow["mode"] == "heal_heart" and nlow["nominal"]["claim"] == "heart" and "愛心板" not in nlow["why"]
+          and plow and plow["mode"] == "heal_heart" and plow["deg"] == nlow["deg"] and "其中愛心板 1 個" in plow["why"],
+          (nlow and nlow["why"][:120], plow and plow["why"][:120]))
+nh0, _ = d94(dict(l94, hearts=[]), {"ratio": 0.2, "low": True})
+check("殘血但沒有愛心：why 寫「沒看到愛心或愛心板」（12/10 實機 log 的「殘血但沒看到愛心」）",
+      nh0 is not None and nh0["mode"] != "heal_heart" and "沒看到愛心或愛心板" in nh0["why"], nh0 and nh0["why"][:160])
+check("hp_sure：只有有限數、非「至少」、low 是 True／False 才算確定",
+      SM.hp_sure({"ratio": 0.4, "low": False}) and SM.hp_sure({"ratio": 0.2, "low": True})
+      and not any(SM.hp_sure(h) for h in (None, {}, {"ratio": None, "low": None}, {"ratio": 0.4, "low": None},
+                                          {"ratio": 0.4, "low": False, "at_least": True}, {"ratio": True, "low": False},
+                                          {"ratio": float("inf"), "low": False}, {"ratio": "0.4", "low": False})))
+check("常數：HEAL_PANEL_LOW＝0.45（> hp.LOW）", SM.HEAL_PANEL_LOW == 0.45)
+
 # ---------------------------------------------------------------- 全部結果都能轉成嚴格 JSON
 check(f"{len(results)} 個決策結果都能 json.dumps(allow_nan=False)", all(jsonable(r) for r in results),
       [r for r in results if not jsonable(r)][:1])

@@ -271,10 +271,163 @@ def wall_segments(boxes: Any, w: float, h: float, field: Any) -> List[Dict[str, 
     return merged
 
 
+# ---------- 愛心板（方形發光愛心板，2026-12-10） ----------
+# 灰／紫色方框（約 90u 見方）裡一顆粉紅愛心、上方一道粉紅光柱；球經過會補血。xmas_santathese 全場只有這種（沒有浮空愛心），
+# 書庫 lib_notrap／lib_sweep 也有（例 20261205-200702、20261205-215232 白心黑框版、20261208-220459）。ONNX 沒有這一類，
+# 不重訓，改用樣板比對：assets/terrain/heart_panel_w750.npz（tools/build_heart_panel_template.py，來源
+# tools/fixtures/heart_panel_1210/ 的 3 塊：紫框 iPhone 8 (422, 246)、灰框 16PM (210, 424)、BOSS 戰 2×2 上排 iPhone 8 (516, 738)）。
+# 做法（座標和 find 一樣是寬 750 的像素；上下範圍＝那台 field 的 y 外擴 HPANEL_PAD，認不得裝置用 TOP／BOTTOM）：
+#   1. 每隔一格取樣找「粉白」（R>=220、B>=165、G>=100）佔 HPANEL_BOX² 方框 >= HPANEL_SEED 的地方當候選，最多 HPANEL_SEEDS 個；
+#   2. 候選附近先在 1/4 解析度粗找（±32u），再在 1/2 解析度細找（±4u），和 3 個樣板算 NCC（同 _match：三色一起去平均）；
+#   3. 分數 >= HEART_PANEL_MIN、而且愛心中間（板子中心往上 15u～往下 5u、左右 15u）粉白比例 >= HEART_PANEL_CORE 才算。
+# 門檻依據（2026-12-10，只讀硬碟截圖；.debug_captures/shots、tools/fixtures、ml_work/curated_pool、ml_work/dataset_v3/pool）：
+# - 今晚 xmas_santathese 四台出手前截圖 60 張：沒被擋住的板子 0.81～1.00；被球、特效擋住一半的 0.60～0.79（認不到，已知漏網）。
+# - 其他關卡 3976 個檔（像素去重 3562 張；聖夜之王 441、聖誕女王 442、書庫約 850、刷羈絆、訓練冒險…）：不是愛心板的最高分
+#   0.726（聖夜之王的白光 iphone7 20261210-002427_001_after），其次 0.724（A01 標題畫面）、0.716（聖誕女王 main16pm
+#   20261210-020156_001_after）；認到的 14 個檔 20 塊逐張看過，全是書庫 lib_notrap／lib_sweep 裡真的愛心板（0.84～0.97）。
+# 取 0.80：比假的最高分多 0.074；誤報 0（見 tools/test_heart_panel.py）。愛心中間粉白比例：真的板子（分數 >=0.80）最低 0.94。
+# 注意：門檻和樣板是看過這些圖才定的（同一批圖，不算獨立驗證）；沒拿來做樣板的書庫白心黑框版也認得到（0.84～0.86），算是一點外推證據。
+# 成本：每張平均約 6～7 ms、p95 約 15 ms（2026-12-10 本機負載 ~9 時量；同負載下 find() 約 300 ms）。輸出 {x, y, r＝HEART_PANEL_R, v, kind="panel"}，find_universal 併進 hearts。
+HEART_PANEL_FILE = os.path.join(HERE, "assets", "terrain", "heart_panel_w750.npz")
+HEART_PANEL_MIN = 0.80
+HEART_PANEL_CORE = 0.85
+HEART_PANEL_R = 45.0             # 板子半寬（u，實量板寬 89～90u）。planner 算吃到是「球心離板子中心 <= BALL_R(40)＋r」＝85u，
+                                 # 也就是球的圓碰到板子內切圓；方板四角離中心約 63u，斜向實際碰得到的距離更遠，所以 85u 偏保守
+                                 # （寧可少算吃到）。和 ONNX 愛心 r＝框半寬、半高平均同一個定義。沒有錄影校準。
+HPANEL_S = 80                    # 樣板邊長（全解析度 u；存檔是 2×2 平均後的 40×40）
+HPANEL_BOX = 20                  # 候選的粉白方框（1/2 取樣的格數，＝40u）
+HPANEL_SEED = 0.6
+HPANEL_SEEDS = 12
+HPANEL_RQ = 8                    # 粗找半徑（1/4 解析度格數，＝32u）
+HPANEL_RH = 2                    # 細找半徑（1/2 解析度格數，＝4u）
+HPANEL_PAD = 50.0
+HPANEL_SAME = 30.0               # 兩個結果相距這麼近算同一塊（三個樣板在同一塊上的峰值差 4～12u；相鄰兩塊差約 94u）
+_hpanel: Dict[str, Any] = {}
+_hpanel_warned = False
+
+
+def _pool2(x: Any) -> Any:
+    """2×2 平均（float32）。"""
+    import numpy as np
+    h, w = x.shape[0] // 2 * 2, x.shape[1] // 2 * 2
+    x = np.asarray(x[:h, :w], dtype="float32")
+    return (x[0::2, 0::2] + x[1::2, 0::2] + x[0::2, 1::2] + x[1::2, 1::2]) * 0.25
+
+
+def _pinkish(x: Any) -> Any:
+    return (x[..., 0] >= 220) & (x[..., 2] >= 165) & (x[..., 1] >= 100)
+
+
+def _hpanel_load() -> Dict[str, Any]:
+    """兩種解析度的樣板一起做好才放進快取（做到一半失敗不留半套）；失敗印一行警告（整個行程只印一次）再丟例外，
+    find_universal 那一回合當成沒有愛心板，下一回合會再試著載入。"""
+    global _hpanel_warned
+    import numpy as np
+    with _lock:
+        if not _hpanel:
+            try:
+                with np.load(HEART_PANEL_FILE) as z:
+                    t = z["tpl"].astype("float32")
+                built: Dict[str, Any] = {}
+                for key, v in (("half", t), ("quarter", np.stack([_pool2(x) for x in t]))):
+                    v0 = v - v.mean((1, 2, 3), keepdims=True)
+                    built[key] = (v0.reshape(len(v), -1), np.sqrt((v0 ** 2).sum((1, 2, 3))), v.shape[1:3])
+            except Exception as e:
+                if not _hpanel_warned:
+                    _hpanel_warned = True
+                    print(f"⚠️ 愛心板樣板載入失敗，這次不認愛心板（{HEART_PANEL_FILE}：{type(e).__name__}: {e}）", file=sys.stderr)
+                raise
+            _hpanel.update(built)
+    return _hpanel
+
+
+def _ncc_local(win: Any, pack: Any) -> Any:
+    """win：(高, 寬, 3)；pack：(去平均的樣板 (n, 長), 樣板範數 (n,), (樣板高, 寬))。回 (y, x, 第幾個樣板) 的相似度（左上角對齊）。
+    算法同 _match：三色一起去平均；幾乎一片平的（每格變異 <= 100）算 0。"""
+    import numpy as np
+    t0, tn, (th, tw) = pack
+    P = np.lib.stride_tricks.sliding_window_view(win, (th, tw, win.shape[2]))[:, :, 0]
+    ny, nx = P.shape[:2]
+    P = P.reshape(ny * nx, -1)
+    Pm = P - P.mean(1, keepdims=True)
+    var = (Pm * Pm).sum(1)
+    sc = (Pm @ t0.T) / (np.sqrt(np.maximum(var, 1.0))[:, None] * tn[None])
+    sc[var / P.shape[1] <= 100] = 0
+    return sc.reshape(ny, nx, -1)
+
+
+def _crop_pad(a: Any, x0: int, y0: int, w: int, h: int) -> Any:
+    """裁 (x0, y0) 起 w×h；超出畫面的地方補 0。"""
+    import numpy as np
+    H, W = a.shape[:2]
+    if x0 >= 0 and y0 >= 0 and x0 + w <= W and y0 + h <= H:
+        return a[y0:y0 + h, x0:x0 + w]
+    out = np.zeros((h, w, a.shape[2]), a.dtype)
+    xa, ya, xb, yb = max(0, x0), max(0, y0), min(W, x0 + w), min(H, y0 + h)
+    if xb > xa and yb > ya:
+        out[ya - y0:yb - y0, xa - x0:xb - x0] = a[ya:yb, xa:xb]
+    return out
+
+
+def find_heart_panels(a: Any, field: Any = None) -> List[Dict[str, Any]]:
+    """a：view.load 的圖（寬 750）。回愛心板 [{x, y, r, v, kind="panel"}]（像素，同 find）。field：那台的 field（沒給從圖高認）。
+    被球、特效擋住一半的常認不到（寧可漏、不可錯）。做法和門檻見上面的說明。"""
+    import numpy as np
+    pk = _hpanel_load()
+    h, w = int(a.shape[0]), int(a.shape[1])
+    f = field if field is not None else field_of(h)
+    lo, hi = (f[2] * h - HPANEL_PAD, f[3] * h + HPANEL_PAD) if f else (TOP * h, BOTTOM * h)
+    y0, y1 = max(0, int(lo)) // 2 * 2, min(h, int(hi))
+    B, S = HPANEL_BOX, HPANEL_S
+    m = _pinkish(a[y0:y1:2, 0:w:2]).astype("int32")
+    if m.shape[0] <= B or m.shape[1] <= B:
+        return []
+    ii = np.zeros((m.shape[0] + 1, m.shape[1] + 1), "int32")
+    ii[1:, 1:] = m.cumsum(0).cumsum(1)
+    d = (ii[B:, B:] - ii[:-B, B:] - ii[B:, :-B] + ii[:-B, :-B]) / float(B * B)
+    out: List[Dict[str, Any]] = []
+    for _ in range(HPANEL_SEEDS):
+        yy, xx = divmod(int(d.argmax()), d.shape[1])
+        if d[yy, xx] < HPANEL_SEED:
+            break
+        d[max(0, yy - B):yy + B + 1, max(0, xx - B):xx + B + 1] = -1
+        fx, fy = (xx + B // 2) * 2, y0 + (yy + B // 2) * 2 + 4          # 粉白中心在板子中心上方約 4u
+        m1 = S // 2 + 4 * HPANEL_RQ
+        sq = _ncc_local(_pool2(_pool2(_crop_pad(a, fx - m1, fy - m1, 2 * m1, 2 * m1))), pk["quarter"])
+        j = np.unravel_index(int(sq.argmax()), sq.shape)
+        cx, cy = fx - m1 + int(j[1]) * 4 + S // 2, fy - m1 + int(j[0]) * 4 + S // 2
+        m2 = S // 2 + 2 * HPANEL_RH
+        sc = _ncc_local(_pool2(_crop_pad(a, cx - m2, cy - m2, 2 * m2, 2 * m2)), pk["half"])
+        k = np.unravel_index(int(sc.argmax()), sc.shape)
+        v = float(sc[k])
+        if v < HEART_PANEL_MIN:
+            continue
+        px, py = cx - m2 + int(k[1]) * 2 + S // 2, cy - m2 + int(k[0]) * 2 + S // 2
+        core = a[max(0, py - 15):max(0, py + 5), max(0, px - 15):max(0, px + 15)]
+        if not core.size or float(_pinkish(core).mean()) < HEART_PANEL_CORE:
+            continue
+        hit = {"x": float(px), "y": float(py), "r": HEART_PANEL_R, "v": round(v, 3), "kind": "panel"}
+        same = [i for i, o in enumerate(out) if math.dist((o["x"], o["y"]), (px, py)) <= HPANEL_SAME]
+        if not same:
+            out.append(hit)
+        elif v > out[same[0]]["v"]:
+            out[same[0]] = hit
+    return out
+
+
+def _with_panels(out: Dict[str, Any], panels: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """把愛心板併進 hearts：中心落在某塊愛心板 HEART_PANEL_R 以內的 ONNX 愛心是同一塊板子，拿掉（只留 kind="panel" 那筆）。"""
+    if panels:
+        keep = [h for h in out.get("hearts", ()) if not any(math.dist((h["x"], h["y"]), (p["x"], p["y"])) <= HEART_PANEL_R
+                                                          for p in panels)]
+        out["hearts"] = keep + list(panels)
+    return out
+
+
 def find_universal(a: Any, stage: str = "", det: Any = None, balls: Any = None, field: Any = None) -> Dict[str, Any]:
     """complete(find(a), stage) ＋ ONNX 偵測到的通用地形。座標和 find 一樣是寬 750 的像素（＝planner 的 u）。
     - holes／blocks：沒認出固定盤面時，補上 ONNX 的 warp（>=ONNX_WARP_MIN）／block（>=ONNX_BLOCK_MIN）；離已有的洞／方塊
-      或任何弱點板（亮或灰）ONNX_DEDUP 以內的不加。新加的每筆 {x, y, v＝信心, src="onnx"}。認出固定盤面時不加（見上）。
+      或任何弱點板（亮或灰）、愛心板 ONNX_DEDUP 以內的不加。新加的每筆 {x, y, v＝信心, src="onnx"}。認出固定盤面時不加（見上）。
       balls（這一回合我方的球，遊戲座標 0～1，{第幾顆: (x, y, …)} 或串列）：離任一球心 < WARP_BALL_D 而且信心 < WARP_BALL_CONF 的
       ONNX warp 是球身上的特效，不加。沒給 balls（None）行為和以前一樣。
     - gravities：[{x, y, r, v}]，r＝框半寬、半高平均（u），r > GRAVITY_MAX_R 的丟掉（招式特效）；weakpoints：[{x, y, v}]（信心 >= ONNX_WEAKPOINT_MIN，而且中心落在某個
@@ -286,23 +439,30 @@ def find_universal(a: Any, stage: str = "", det: Any = None, balls: Any = None, 
     - mines：[{x, y, r, v}]（>= ONNX_MINE_MIN，r＝框半寬、半高平均；v1／v2 的 mine 是不可靠類別，平常是空的；不看 balls）。
     det：同一張圖的 view.detect_board(a, conf) 結果（沒給就自己用 ONNX_CONF 呼叫）。conf 每一類都要 <= ONNX_CONF
     （例如 smart.DET_CONF＝ONNX_CONF 加上 targets 要的 boss 門檻）：這裡每一類都會用自己的門檻事後篩選，結果和單獨呼叫一樣。
-    MS_USE_ONNX=0、ONNX 不能用或任何失敗：回傳統結果加上空的新鍵，不丟例外。"""
+    - 愛心板（find_heart_panels，不靠 ONNX）：{x, y, r, v, kind="panel"} 一律併進 hearts（每一條回傳路徑都有，含 MS_USE_ONNX=0、
+      ONNX 失敗）；中心落在愛心板 HEART_PANEL_R 以內的 ONNX 愛心是同一塊板子，拿掉。愛心板偵測出錯就當沒有。
+    MS_USE_ONNX=0、ONNX 不能用或任何失敗：回傳統結果加上空的新鍵（hearts 只有愛心板），不丟例外。"""
     land: Dict[str, Any] = complete(find(a), stage)
     out: Dict[str, Any] = dict(land, **{k: [] for k in NEW_KEYS})
+    try:
+        hpanels = find_heart_panels(a, field)
+    except Exception:
+        hpanels = []
     if not _onnx_on():
-        return out
+        return _with_panels(out, hpanels)
     try:
         if det is None:
             from ms.battle import view as V
             det = V.detect_board(a, dict(ONNX_CONF))
         if not getattr(det, "ok", False):
-            return out
+            return _with_panels(out, hpanels)
         h, w = float(a.shape[0]), float(a.shape[1])
         got = lambda cls, mn: [b for b in (det.by_class.get(cls) or []) if float(b["conf"]) >= mn]
         xy = lambda b: (float(b["x"]) * w, float(b["y"]) * h)
         add: Dict[str, List[Dict[str, Any]]] = {}
         if "board" not in land:
-            panels = [(p["x"], p["y"]) for p in land.get("panels", ())]
+            # 愛心板上也不加：board_v3 把 16PM 灰框愛心板認成 warp（0.55，heart_panel_1210/p_main16pm_grey (212, 428)）
+            panels = [(p["x"], p["y"]) for p in land.get("panels", ())] + [(p["x"], p["y"]) for p in hpanels]
             mine = _ball_px(balls, w, h) if balls is not None else []
             for key, cls, mn in (("holes", "warp", ONNX_WARP_MIN), ("blocks", "block", ONNX_BLOCK_MIN)):
                 have = [(o["x"], o["y"]) for o in land.get(key, ())] + panels
@@ -339,6 +499,6 @@ def find_universal(a: Any, stage: str = "", det: Any = None, balls: Any = None, 
                 "r": round((float(b["w"]) * w + float(b["h"]) * h) / 4, 1), "v": round(float(b["conf"]), 3)}
                for b in got("mine", ONNX_MINE_MIN)]
     except Exception:
-        return out
+        return _with_panels(out, hpanels)
     out.update(add, gravities=grav, weakpoints=wps, move_panels=mps, shields=shs, hearts=hts, damage_walls=dws, mines=mns)
-    return out
+    return _with_panels(out, hpanels)
