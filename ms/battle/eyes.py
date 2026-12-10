@@ -3,7 +3,11 @@
 單人（farm_training）、連線（farm_coop）、刷羈絆（farm_bond）都一場用一個 Eyes。
 
 球的位置依序用：球號樣板 → 文字辨識的 1st～4th → 球自己的樣子（ball_tracker，要看過開場）
-→ 單人、另外三顆都找到時，輪到的那顆用沒被擋住的部分找（連續兩張都在同一個地方才用，來源寫「部分球圖」）。
+→ 單人、另外三顆都找到時，輪到的那顆用沒被擋住的部分找（連續兩張都在同一個地方才用，來源寫「部分球圖」）
+→ 最後手段「ONNX消除法」（2026-12-10，單人／連線／刷羈絆共用，見 elim_candidates、Eyes._eliminate）：
+  輪到的那顆這一回合用上面所有方法（含呼叫端補的 1P～4P、放大文字）都沒找到、另外三顆這一回合都用看得到編號的方法確認過
+  （球號／文字／放大文字／1P～4P／編號樣板，球圖不算：ELIM_KNOWN_SRC），模型有 ally 類別而且這台可用，才看 ally 框；扣掉離另外三顆 80u 內的、場外的，只剩剛好一個高信心框、
+  而且連續兩張在同一處才用。0 個、2 個以上、已知不到三顆、沒有 ally 模型：照舊安全停下（不猜）。
 1P～4P 是玩家編號，分得出是第幾顆時才由呼叫端用 add() 補。每個位置都記下截圖時間和來源。
 
 不會用到舊位置，靠這幾條（2026-12-01 審查時都重現過出錯）：
@@ -15,6 +19,7 @@
 - 開場只在自己按了出擊之後到「第一次出手、輪到別顆、不是第 1 關、中斷」之前算（opening），關掉就不會再打開。
 - 第幾關用呼叫端換算過的波次（see 的 wave＝wave_read 的讀值）；沒給才用這張的 battle_no（連線、刷羈絆）。
 """
+import math
 import os
 import pickle
 import re
@@ -38,6 +43,25 @@ MOVED_S = 30.0           # 射出去之後輪次變過（單人是中斷過）�
 KEEP_S = 24 * 3600.0     # 記住的樣子最多留一天
 OLD_TRIES = 30           # 接回時，看這麼多張卡面還沒全部對上，就當成別隊的
 NEVER = float("inf")
+
+# ---------- ONNX消除法（2026-12-10；ALLY_MIN 用 board_v3 離線 eval 訂過，其餘門檻暫定；都還沒有實機實測） ----------
+# 起因：12/10 一晚 13 次「找不到自己的球」，多半是球號被最上排的 BOSS 血條蓋住，另外三顆都看得到。
+# 做法：只有「另外三顆這一回合都用看得到編號的方法（ELIM_KNOWN_SRC，球圖不算）確認過」時，把 ONNX 的 ally（我方球本體）框扣掉三顆已知的，剩剛好一個才是輪到的那顆。
+# 用的是 detector 的 ally 類別（board_v3 起才有；v1／v2 沒有就完全不做）。位置只給這一回合出手用，不餵給球的樣子（ball_tracker）。
+ELIM_SRC = "ONNX消除法"   # pos 的來源（不在 view.DX_SRC：框中心就是球心，不補左右偏差）
+# 「另外三顆這一回合確認過」只收看得到編號的來源（白名單：以後新增的來源預設不算）。球圖／部分球圖（ball_tracker）不算：
+# tracker 把第 j 顆誤配到第 k 顆半被蓋住的球身上時，消除法會把 k 的框當成 j 扣掉、再把 j 的球身挑給 k（2026-12-10 審查 M1）
+ELIM_KNOWN_SRC = frozenset({"球號", "文字", "放大文字", "玩家編號", "編號樣板"})
+ALLY = "ally"
+ALLY_MIN = 0.70           # 採用的那一個框最低信心。2026-12-10 用 tools/eval_ally_elim.py 在 board_v3 掃：0.60 時留一法單張有 1 次挑錯
+                          # （main16pm 20261209-211142_001_after 第 4 顆，信心 0.674，球被爆炸特效蓋住，選到 69u 外的框）；
+                          # 0.70 排除它，12 個歷史 fixture 救回的仍是同樣 7 張。還沒有實機驗證
+ALLY_FLOOR = 0.30         # 「還有別的候選」的信心底線：0.30～ALLY_MIN 的框也算競爭者（多一個就不用），避免只看高信心時 2 個變 1 個
+ELIM_NEAR_U = 80.0        # 離已知三顆的球心這麼近（u，寬 750 的像素）的框當成那幾顆，扣掉（兩顆球心最近 2×BALL_R＝80）
+ELIM_STILL_U = STILL * 750  # 兩張的框中心每軸差這麼多以內（9 u）才算同一處：和 still() 的 STILL 一樣，換成 u 各台通用
+ELIM_T_EPS = 1e-3        # 消除法的位置記在「這張截圖時間 − 1 ms」（見 Eyes._eliminate）
+ELIM_FIELD_PAD_U = 10.0   # 球心可到範圍（PROFILES field）往外放寬（u）。停在牆邊的球心剛好在 field 邊上，框中心抖幾 u 就會出界；
+                          # 這是相對規格「框中心在 field 內」的放寬（暫定，v3 出來後用 tools/eval_ally_elim.py 量框中心偏差再訂）
 
 
 def battle_no(items: List[Dict[str, Any]]) -> Optional[int]:
@@ -71,6 +95,56 @@ def wave_read(cur: Optional[int], seen: Optional[int], hold: bool = False) -> Tu
     （開場只讀錯一張 2 時，Eyes 照舊只算一張不像開場，不會把整場鎖在 2）。"""
     w, _ = wave_step(cur, seen)
     return (cur if hold else w), (None if seen is None else w)
+
+
+def ally_usable(dev: str) -> bool:
+    """這台現在能不能用 ONNX消除法：ONNX 開著（MS_USE_ONNX）、共用模型有 ally 類別、不在 unreliable（全域或這台）。
+    只讀說明檔，不載入模型。v1／v2 → False（完全不做）。"""
+    from ms.battle import detector as DT
+    return DT.enabled() and DT.class_usable(ALLY, dev)
+
+
+def ally_boxes(a: Any) -> Optional[List[Dict[str, float]]]:
+    """這張圖（view.load 的陣列）的 ally 框（信心 >= ALLY_FLOOR，高到低）；偵測不能用（ok=False）回 None。
+    門檻明確傳 ALLY_FLOOR，不吃 json 的 per_class（不然 json 的門檻會悄悄變成採用門檻）。測試會換掉這個函式。"""
+    from ms.battle import detector as DT
+    det = DT.detect(a, {ALLY: ALLY_FLOOR})
+    if not getattr(det, "ok", False):
+        return None
+    return list(det.by_class.get(ALLY) or [])
+
+
+def elim_candidates(boxes: List[Dict[str, float]], known: Dict[int, Tuple[float, float]], dev: str, h: int
+                    ) -> Tuple[List[Dict[str, float]], str]:
+    """ONNX消除法的一張：ally 框扣掉已知球、場外的，回（剩下的框, 說明）。純計算，eval 工具也用這個。
+    boxes：detector 的 ally 框（遊戲座標 0～1：x 除以 750、y 除以圖高 h）；known：另外三顆的球心 {第幾顆: (x, y)}（同樣的座標）；
+    dev：PROFILES 的裝置名（取 field）；h：這張遊戲圖的高（u）。都在遊戲座標比：x×750、y×h 換成 u（view.y_shift 認得的裝置才做）。
+    信心 < ALLY_FLOOR 的框不看；剩下的（含 ALLY_FLOOR～ALLY_MIN 的競爭者）都回傳，採不採用由呼叫端判斷（剛好一個且 >= ALLY_MIN）。"""
+    from ms.core.devices import PROFILES
+    fld = (PROFILES.get(dev) or {}).get("field")
+    if not fld:
+        return [], f"{dev} 沒有量過 field"
+    if V.y_shift(h) is None:
+        return [], f"圖高 {h} 認不出是哪一台"
+    want_h = 750 / PROFILES[dev]["aspect"]
+    if abs(h - want_h) > V.SHIFT_TOL:                # 別台的圖（認得出、但不是這台）：field 和 u 換算都會錯
+        return [], f"圖高 {h} 不是 {dev} 的（{want_h:.0f}）"
+    x0, x1, y0, y1 = fld[0] * 750, fld[1] * 750, fld[2] * h, fld[3] * h
+    pad = ELIM_FIELD_PAD_U
+    out, n_low, n_out, n_near = [], 0, 0, 0
+    for b in boxes:
+        if float(b["conf"]) < ALLY_FLOOR:
+            n_low += 1
+            continue
+        bx, by = float(b["x"]) * 750, float(b["y"]) * h
+        if not (x0 - pad <= bx <= x1 + pad and y0 - pad <= by <= y1 + pad):
+            n_out += 1
+            continue
+        if any(math.hypot(bx - kx * 750, by - ky * h) < ELIM_NEAR_U for kx, ky in known.values()):
+            n_near += 1
+            continue
+        out.append(b)
+    return out, f"ally 框 {len(boxes)} 個：離已知球 {ELIM_NEAR_U:.0f}u 內 {n_near}、場外 {n_out}、信心太低 {n_low}、剩 {len(out)}"
 
 
 class Eyes:
@@ -110,6 +184,13 @@ class Eyes:
         self.carry_d: Dict[int, Any] = {}        # 上一場同一隊確認過的樣子 {第幾顆: (卡面, 樣子)}，卡面對上才用（carry）
         self.carry_miss = 0
         self.carried: set = set()                # 已經沿用上一場樣子的格
+        # ONNX消除法（_eliminate）
+        self.real_t: Dict[int, float] = {}       # 每一顆最後一次被既有方法（不是消除法）看到的截圖時間
+        self.fired_id: Any = None                # 上一次拉弓：(第幾顆, turn_id)；同一回合拉過的那顆不再用消除法
+        self.elim: Any = None                    # 上一張消除法剛好剩一個框：(截圖時間, turn_id, 第幾顆, x, y, 信心)
+        self.elim_why = ""                       # 最近一次消除法沒用／用了的原因（查問題用）
+        self.elim_said: Any = None               # 這一回合（turn_id）已經寫過「不用」的日誌
+        self.log: Any = None                     # 呼叫端可以給日誌函式（log(str)）；沒給就 print
 
     def start(self, t: float) -> None:
         """自己按了出擊：接下來的第一場戰鬥是開場。"""
@@ -129,6 +210,7 @@ class Eyes:
         self.slot, self.how, self.n, self.turn_t, self.all_down = None, "", 0, NEVER, False
         self.turn_id += 1
         self.pos, self.prev, self.part, self.next_slot = {}, {}, None, None
+        self.real_t, self.elim = {}, None
 
     def away(self) -> None:
         """這張不是戰鬥畫面（載入、過場、彈窗…）：位置和輪次重新看。離開久了就不再是開場（下次 see() 看間隔）。"""
@@ -141,6 +223,7 @@ class Eyes:
         self.cut = self.left = False
         self.acted = True
         self.shot = (n, at[0], at[1], time.time(), self.turn_id) if n and at else None
+        self.fired_id = (n, self.turn_id)
 
     def own_shot(self) -> None:
         """使用者自己出手：球會動，也看不出從哪裡射出去。換人以前不能因為球停住就當成還沒射。"""
@@ -330,12 +413,110 @@ class Eyes:
         for src, got in (("球圖", found), ("文字", {n: v for n, v in text.items() if n not in labels}), ("球號", labels)):
             for n, v in got.items():
                 self.add(n, v[0], v[1], t, src, v[2])
+        if a is not None:
+            try:
+                self._eliminate(a, t)
+            except Exception as e:                   # 消除法出錯只是少一種方法：照舊找不到就不射
+                self.elim, self.elim_why = None, f"ONNX消除法出錯：{type(e).__name__}: {e}"
+                for d in (self.pos, self.prev):      # 這一張沒有再確認：之前採用的消除法位置也收回
+                    for n in [n for n, p in d.items() if p[3] == ELIM_SRC]:
+                        d.pop(n)
         return slot
+
+    def _say(self, msg: str) -> None:
+        try:
+            (self.log or print)(msg)
+        except Exception:
+            pass
+
+    def _real(self, n: int) -> Any:
+        """第 n 顆這一回合（turn_t 之後）看得到編號（ELIM_KNOWN_SRC）的最新位置；沒有回 None。
+        消除法、球圖、部分球圖都不算。最新一筆是球圖時退回上一筆（prev）：k 還沒拉，另外三顆這一回合不會動。"""
+        for p in (self.pos.get(n), self.prev.get(n)):
+            if p and p[3] in ELIM_KNOWN_SRC and p[2] >= self.turn_t:
+                return p
+        return None
+
+    def _eliminate(self, a: Any, t: float) -> None:
+        """ONNX消除法（see() 最後呼叫；a＝這張 view.load 的陣列，t＝這張的截圖時間）。全部成立才用：
+        1. 有輪到的那顆 k；k 這一回合（turn_t 之後）沒有被任何既有方法看到過（real_t；含上一張呼叫端補的 1P～4P、放大文字）；
+           k 這一回合還沒拉過（fired_id；拉過球可能在飛）。
+        2. 另外三顆這一回合都有看得到編號的位置（_real：只收 ELIM_KNOWN_SRC＝球號／文字／放大文字／1P～4P／編號樣板，
+           球圖、部分球圖不算；連線／刷羈絆的 1P～4P 也是用 add() 記在同一個球號下，
+           三顆都有＝場上四顆球都對上了；分不出的共用編號呼叫端不會 add，就不會湊滿三顆）。
+        3. 模型有 ally 類別、這台可用（ally_usable）；ONNX 只在 1、2 成立時才跑。
+        4. elim_candidates 剩剛好一個框、信心 >= ALLY_MIN（0.30 以上的別的框也算競爭者）。
+        5. 上一張（last_t，同一個 turn_id、同一顆）也剛好剩一個框，兩個框中心每軸差 <= ELIM_STILL_U。
+        成立：add(k, 框中心, t − ELIM_T_EPS, ELIM_SRC, 信心)，寫一行日誌。不成立：什麼都不加（呼叫端照舊「找不到就不射」），
+        而且之前採用過的消除法位置也收回（這一張推翻了它：每一張都要重新確認，出手延後時才不會用舊結論）。
+        記在 t − ELIM_T_EPS：這張之後呼叫端用 1P～4P／放大文字找到 k（時間是 t）一定蓋過它（add 不收比較舊的）；
+        呼叫端判斷「這張已經看到第 n 顆」（pos 時間 == t：刷羈絆 my_balls、連線 player_balls、loop 的 n_labels）也不會把它算進去；
+        still()（同一顆再拉）要 pos 時間 == seen_t，所以消除法的位置永遠不會拿來重拉。
+        不餵給球的樣子：tracker 的 learn／see／faint 只吃這一張的球號和文字（known），不讀 pos。"""
+        prev, self.elim = self.elim, None
+        k = self.slot
+        if k is None or self.turn_t == NEVER:
+            return
+        if self.real_t.get(k, -1.0) >= self.turn_t:
+            return                                   # 既有方法這一回合看到過：不用消除法
+        if self.fired_id == (k, self.turn_id):
+            return                                   # 這一回合已經拉過這一顆：球可能在飛
+        if not self._elim_step(a, t, k, prev):
+            # 這一張沒有再確認：之前採用的消除法位置收回（這一張剩 2 個、0 個、框動了、偵測失敗…都一樣），
+            # 不然出手延後時（連線 smart 的出手間隔、這一張沒有路線）會用被這一張推翻的位置。只收消除法的，既有方法的不動
+            for d in (self.pos, self.prev):
+                if d.get(k) and d[k][3] == ELIM_SRC:
+                    d.pop(k)
+
+    def _elim_step(self, a: Any, t: float, k: int, prev: Any) -> bool:
+        """_eliminate 的 2～5 步（k 這一回合沒被既有方法看到、還沒拉過）。這一張採用（含連續兩張確認）回 True。"""
+        known = {}
+        for n in range(1, 5):
+            p = self._real(n) if n != k else None
+            if p:
+                known[n] = (p[0], p[1])
+        if len(known) < 3:
+            self.elim_why = f"第 {k} 顆找不到；另外三顆這一回合只確認了 {len(known)} 顆（只算看得到編號的，球圖不算），不用消除法"
+            return False
+        if not ally_usable(self.dev):
+            self.elim_why = "模型沒有可用的 ally 類別（v1／v2，或這台不可靠），不用消除法"
+            return False
+        boxes = ally_boxes(a)
+        if boxes is None:
+            self.elim_why = "ONNX 偵測不能用，不用消除法"
+            return False
+        h = int(a.shape[0])
+        cands, note = elim_candidates(boxes, known, self.dev, h)
+        if len(cands) != 1 or float(cands[0]["conf"]) < ALLY_MIN:
+            why = (f"第 {k} 顆：{note}" + (f"，唯一的框信心 {float(cands[0]['conf']):.2f} < {ALLY_MIN}" if len(cands) == 1 else "")
+                   + "，不用消除法（要剛好一個高信心框）")
+            self.elim_why = why
+            if self.elim_said != self.turn_id:
+                self.elim_said = self.turn_id
+                self._say(f"[{self.dev}] {why}")
+            return False
+        b = cands[0]
+        x, y, conf = float(b["x"]), float(b["y"]), float(b["conf"])
+        self.elim = (t, self.turn_id, k, x, y, conf)
+        if not (prev and prev[0] == self.last_t and prev[1] == self.turn_id and prev[2] == k
+                and abs(x - prev[3]) * 750 <= ELIM_STILL_U and abs(y - prev[4]) * h <= ELIM_STILL_U):
+            self.elim_why = f"第 {k} 顆：{note}，等下一張也在同一處才用"
+            return False
+        self.add(k, x, y, t - ELIM_T_EPS, ELIM_SRC, conf)
+        self.elim_why = f"第 {k} 顆用 ONNX消除法 ({x:.3f}, {y:.3f})"
+        # 連線、刷羈絆的 1P～4P／放大文字在 see() 之後才補：同一張之後找到第 k 顆會蓋過它，所以這裡只說「暫用」；
+        # 真的拿它出手時，出手那一行會加 loop.ELIM_NOTE（三種模式都是）
+        self._say(f"[{self.dev}] 第 {k} 顆既有方法都找不到、另外三顆這一回合都確認過：暫用 ONNX消除法，球心 ({x:.3f}, {y:.3f})"
+                  f"（{note}；信心 {conf:.2f}；連續兩張同一處；同一張之後用 1P～4P／放大文字找到第 {k} 顆會蓋過它）")
+        return True
 
     def add(self, n: int, x: float, y: float, t: float, src: str, score: float = 1.0) -> None:
         """記下 t 那張截圖看到的第 n 顆。比已經記得的還舊就不收；同一張截圖只留最後一次。
         x 是比對到的位置，球號和球圖在這裡補上左右偏差（battle_view.LABEL_DX）：之後的 pos 都是球心。"""
         x = V.ball_x(n, x, src)
+        rt = getattr(self, "real_t", None)       # 測試裡借用 add 的假 Eyes（tools/test_bond_nav.py 的 _E）沒有這個欄位
+        if src != ELIM_SRC and rt is not None:   # 既有方法看到過（比較舊、下面不收的也算：消除法只會更保守）
+            rt[n] = max(rt.get(n, t), t)
         old = self.pos.get(n)
         if old and old[2] > t:
             return

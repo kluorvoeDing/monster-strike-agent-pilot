@@ -62,10 +62,25 @@ check("每個框座標都在 0～1、x0<=x<=x1、w=x1-x0，數值都是 float",
       and all(type(v) is float for b in boxes for v in b.values()), boxes[:3])
 check("信心高到低、都過了各類門檻", all(all(v[i]["conf"] >= v[i + 1]["conf"] for i in range(len(v) - 1))
                                 and all(b["conf"] >= DT.default().conf[c] - 1e-3 for b in v) for c, v in det.by_class.items()))
-check("地雷（mine）預設不輸出：模型失效（val R=0），json 有寫原因", "mine" not in det.by_class and det["mine"] == []
-      and "mine" in info.get("unreliable_classes", {}))
-det_m = DT.detect(a_val, include_unreliable=True)
-check("要看地雷得明講，而且放在 unreliable、不混進 by_class", "mine" not in det_m.by_class and isinstance(det_m.unreliable, dict))
+# 地雷（mine）不可靠是 v1／v2 的事實（v1 val R=0、v2 val 0 個框）：釘成 board_v2 的偵測器來驗（同 test_battle_rules.pin_v2 的做法）
+if os.path.exists(DT.MODEL_V2) and os.path.exists(DT.INFO_V2):
+    d2 = DT.BoardDetector(DT.MODEL_V2, DT.INFO_V2)
+    info2 = json.load(open(DT.INFO_V2, encoding="utf-8"))
+    det2 = d2.detect(a_val)
+    check("v2：地雷（mine）預設不輸出，json 有寫原因", det2.ok and "mine" not in det2.by_class and det2["mine"] == []
+          and "mine" in info2.get("unreliable_classes", {}), (det2, det2.why))
+    det2m = d2.detect(a_val, include_unreliable=True)
+    check("v2：要看地雷得明講，而且放在 unreliable、不混進 by_class", det2m.ok and "mine" not in det2m.by_class
+          and isinstance(det2m.unreliable, dict))
+# board_v3（2026-12-10 起預設）：mine、damage_wall 可靠、在 by_class；move_panel 照舊不可靠；iPad 上 warp 不可靠
+if os.path.basename(DT.default().model_path) == "board_v3.onnx":
+    check("v3：mine、damage_wall 不在 unreliable_classes，而且是 by_class 的類別",
+          all(c not in info.get("unreliable_classes", {}) and c in det.by_class for c in ("mine", "damage_wall")), (info.get("unreliable_classes"), list(det.by_class)))
+    check("v3：move_panel 照舊不可靠（不在 by_class）", "move_panel" in info.get("unreliable_classes", {}) and "move_panel" not in det.by_class,
+          list(det.by_class))
+    check("v3：iPad 上 warp 不可靠（unreliable_on_device），iPhone 8 可用",
+          not DT.usable_in(info, "warp", "ipad") and DT.usable_in(info, "warp", "iphone8") and DT.class_usable("warp", "iphone8")
+          and not DT.class_usable("warp", "ipad"), info.get("unreliable_on_device"))
 check("uint8 和 int16 的圖結果一樣", DT.detect(a_val.clip(0, 255).astype("uint8")).to_dict() == det.to_dict())
 
 # ---------- 延遲 ----------

@@ -61,8 +61,8 @@
   - 書庫「無陷阱」篩選不會排除它；`terrain` 認不出，路線經過它就算錯。
 - **一擊穿過小怪**：反射球撞到低血量小怪常一擊打死、直接穿過，不會彈開。
   - `bar_fill` 讀到的多在 0.8～0.94，分不出會不會被一擊打死；所以反射球不延長到長層，反彈層要 9 種變化都一致才用。
-- 其他還不會：轉送牆（沒有反轉送牆的球算到就停）、傳送洞出口不固定、減速壁／重力／地雷、停球位置（不能宣稱會走位）。
-- 兩顆球疊在最上排、球號都被 BOSS 血條蓋住；或同一隻角色兩顆疊在一起：分不出就安全停下（正確行為）。
+- 其他還不會：轉送牆（沒有反轉送牆的球算到就停）、傳送洞出口不固定、減速壁、重力（只扣路程）、停球位置（不能宣稱會走位）。地雷、傷害壁只扣分、不改路線（見 §6）。
+- 兩顆球疊在最上排、球號都被 BOSS 血條蓋住；或同一隻角色兩顆疊在一起：分不出就安全停下（正確行為）。只有單顆被蓋住、另外三顆都確認時，由 ONNX消除法補位（§4 球位）；疊球、已知 <3 顆照舊停。
 
 ## 4. 出手規則摘要（單人、連線、刷羈絆共用）
 
@@ -79,6 +79,12 @@
   - 用球號記到的要在兩個不同回合看過才用；同角色分不出就都不用；看不出輪到誰時不記。
   - 上一場的樣子（`Eyes.carry`，`_last.pkl`）卡面逐格對上才沿用；幫手格不帶；衝突就丟掉沿用的。
   - 部分球圖：單人、另外三顆都找到、離別顆 80 px 以上、連續兩張同一處才用。
+  - **ONNX消除法**（`eyes.Eyes._eliminate`／`_elim_step`，來源標籤 `ELIM_SRC`＝"ONNX消除法"；需 board_v3 的 `ally` 類且這台可用，`ally_usable`）：輪到的那顆 k 這一回合沒被任何既有方法（球號、球圖、文字、1P～4P）看到、也還沒拉過，另外三顆這一回合都確認過位置，才用 v3 的 `ally` 框扣掉已知三顆推出 k。
+    - 「另外三顆確認過」只算看得到編號的來源 `ELIM_KNOWN_SRC`＝球號／文字／放大文字／玩家編號／編號樣板；球圖、部分球圖不算（可能是 tracker 認錯顆）。某顆最新位置是球圖時（`_real`）改用同回合較早的編號位置（prev）。圖高要符合這一台（`elim_candidates` 檢查，別台的圖不用）。
+    - 條件全部成立才用：`elim_candidates` 剩剛好一個框、信心 ≥`ALLY_MIN` 0.70（0.30＝`ALLY_FLOOR` 以上的別的框都算競爭者，多一個就不用）；框中心在 field 內（外放 `ELIM_FIELD_PAD_U` 10u）、離已知三顆球心 ≥`ELIM_NEAR_U` 80u；上一張（同回合同一顆）也剩一個框、兩框中心每軸差 ≤`ELIM_STILL_U`（9u，同 `still()` 的 `STILL`）。
+    - 位置記在截圖時間 −`ELIM_T_EPS` 1 ms：之後任何標籤、放大文字找到 k 一律蓋過它；只補空位，永遠不拿來重拉（`still()` 要 pos 時間＝seen_t）、不餵 `ball_tracker`。下一張沒有再確認（剩 0、2 個、框動了、偵測失敗）就收回，每張重新確認。
+    - 連線：兩人房另一台這一回合真的看到的位置蓋過自己的消除法位置（`farm_coop`）。日誌（「暫用 ONNX消除法…」）寫進 event.log（連線、單人）／bond.log（刷羈絆）；這一發的 `why`／文字加「（位置：ONNX消除法）」（`loop.ELIM_NOTE`，`shots.jsonl` 的 `src` 也寫）。`shots.jsonl` 的 `seen` 不放消除法位置（`loop.real_seen`；`balls`／`src` 照寫），這些發不進 `score_route`、`compare_film` 這類乾淨樣本工具。
+    - 驗證（離線，**沒有實機驗證**）：12/10 停下的 13 次「找不到自己的球」中 12 次有截圖（`tools/fixtures/top_ball_1210/`），救回 6 次事件（7 張，離人工球心 ≤18u），其餘 5 次安全放棄（疊球、已知 <3 顆、離已知球 <80u），1 次無截圖。留一法（12/9 20:00 後 453 張中 381 張四顆都找得到，1524 例單張）：正確 1397、放棄 123、偏 20～29u 4 例（同一顆球）、認錯 0。兩張連續的離線樣本 0 對（兩張規則只有 03:43 iPad 一對驗證）。`tools/eval_ally_elim.py`、`tools/test_ally_elim.py`。
 - **選目標**（`tactics.choose`）：設定的目標 → 最近隊友 → 最近小怪或 BOSS，換目標要寫原因。`aim` 可選 `ally`／`slot`／`lucifer`／`route`／`combo`；`route`／`smart` 只在有 `field` 的裝置（iPhone 7／8、main16pm、ipad）。
 - **撞兩隊友**（`route_planner.combo`，出手前就規劃）：
   - 第一層 short：前 700u、球心 ≤55u、前後 1° 都碰到同一組 ≥2 顆；反射或不知道球型只算到第一隻看得到的敵人。
@@ -87,6 +93,7 @@
   - 都找不到就撞最近隊友，日誌寫 fallback。
 - **球型**：讀關卡檔 `ball_types`（看影片確認過的）；有寫 `team` 時鍵是「帳號/隊伍」（例 `A28/隊伍3`）。單人第 4 顆幫手讀 `training_screens.helper_kind`；讀不到當不知道。
   - `team` 是整個關卡檔一個值：A28 全反射＝隊伍3、A01 全反射＝隊伍1、兩帳號全貫通＝隊伍2，換帳號要跟著改。
+  - 能力鍵（`skills`，球帶這個就無視對應地形）：`gravity` 反重力、`warp`、`block`、`dw` 反傷害壁、`mine` 反地雷、`fly` 飛行（無視地雷，`planner.MINE_SKILLS`）。
 - **SS**：只在 BOSS 戰、該格 OK 亮、裝置量過位置（`PROFILES[*]["ss"]`）才放；連線不放。
   - 來源：main16pm 是 farm_373 實測值；iPhone 7／8、iPad 是 2026-12-07 由 fixture 的 OCR 量的（見 `devices.py` 註解）。iPhone 7 只有 1 張實圖，沿用 iPhone 8 的值。三台的點擊位置尚未實機驗證。
   - `x_tol`：OK 框中心離該格 x 的容許距離，預設 0.10；新三台取 0.035，擋掉 x≈0.50 的對話框 OK。
@@ -101,27 +108,33 @@
 - **收工檢討**（`battle_review`）：至少 10 發、敵人變多比例 ≤10% 才列效果；不能拿來說哪種打法比較好。
 - 換預設打法前，要同關、同隊、同台數交錯比較；有過關不代表比較好。
 
-## 5. ONNX 盤面偵測（`ms/battle/detector.py`；2026-12-07 v1、2026-12-08 v2）
+## 5. ONNX 盤面偵測（`ms/battle/detector.py`；2026-12-07 v1、2026-12-08 v2、2026-12-10 v3）
 
-- **模型**：預設 `assets/vision/board_v2.onnx`（YOLO11n，10.67 MB）＋`board_v2.json`（類別、門檻、`unreliable_classes`、`unreliable_on_device`、指標）；v2 不在才退回 `board_v1.onnx`（8 類）。執行期只用 onnxruntime、numpy、PIL。
-- **11 類（順序以 json 為準）**：`boss enemy weakpoint move_panel warp block mine gravity shield damage_wall heart`。輸出座標是 0～1 遊戲座標（x、w 除以 750 寬；y、h 除以圖高）。
+- **模型**：預設 `assets/vision/board_v3.onnx`（YOLO11n，10.67 MB）＋`board_v3.json`（類別、門檻、`unreliable_classes`、`unreliable_on_device`、指標）；`pick_model` 取兩個檔都在的最高版（v3→v2→v1），保留 `board_v2.*`、`board_v1.onnx`（8 類）。執行期只用 onnxruntime、numpy、PIL。
+- **12 類（順序以 json 為準）**：v2 的 11 類 `boss enemy weakpoint move_panel warp block mine gravity shield damage_wall heart`＋`ally`（我方球的圓形本體）。輸出座標是 0～1 遊戲座標（x、w 除以 750 寬；y、h 除以圖高）。
 - **前處理**：先 `view.load` 成寬 750 的遊戲圖，再 letterbox 到 640（長邊等比縮、灰 114 補邊），和訓練完全一樣，不能直接丟原始截圖；補邊每次推論都重設。
-- **開關**：`MS_USE_ONNX`（預設 1；`0` 全關，每次呼叫都重讀）；`MS_BOARD_MODEL=v1／v2`（預設 v2 優先，v1 強制退回舊模型）。`view.targets()` 只在「該關沒有 BOSS 樣板檔」時才加入 ONNX BOSS，有樣板的關卡行為不變。
+- **開關**：`MS_USE_ONNX`（預設 1；`0` 全關，每次呼叫都重讀）；`MS_BOARD_MODEL=v1／v2／v3`（預設最高可用版；指定的那版檔案不齊就照預設順序退回）。`view.targets()` 只在「該關沒有 BOSS 樣板檔」時才加入 ONNX BOSS，有樣板的關卡行為不變。
   - 採用：信心 ≥0.50 直接用；0.30～0.50 要有上方紫色大血條；框裡有小血條的不算。碰撞半寬 ＝ `ONNX_BOSS_K`（0.55）×（框半寬＋框半高）／2。
-- **耗時**：純 onnxruntime 單幀中位數約 16～18 ms；`detect()` 含前處理與 NMS 約 21 ms（M4、CPU 4 執行緒）。
-- **v2 基線**（資料集 729 張，train 583／val 146；全集 mAP50 0.934；完整數字看 `assets/vision/board_v2.json`、`ml_work/metrics_v2.json`）：六核心類 v1→v2 mAP50 boss 0.944→0.952、enemy 0.973→0.973、weakpoint 0.904→0.931、warp 0.792→0.850、block 0.793→0.859、gravity 0.815→0.944；新類 shield 0.989、heart 0.911。
-- **不可靠類別**（val 框數 <10，指標不可信）：全域 `move_panel`、`mine`、`damage_wall`；`unreliable_on_device`：iPad 的 `warp`（iPad val 子集召回 0.07）。不可靠類別預設不放進 `by_class`（`BoardDetections.unreliable` 要 `include_unreliable=True` 才有）。
+- **耗時**：v3 與 v2 同架構同輸入，推論耗時相同（12/10 高負載下兩者皆 33 ms 中位數；閒置基線 16～18 ms 見 v2：純 onnxruntime 單幀中位數，`detect()` 含前處理與 NMS 約 21 ms，M4、CPU 4 執行緒）。
+- **v3 基線**（資料集 959 張，train 739／val 220；iphone8 450、main16pm 182、ipad 150、iphone7 156；新圖 230 張來自 12/9–12/10 聖夜之王／聖誕女王四台與刷羈絆；Gemini 自動標註 prompt v6，10 張 main16pm 因 Gemini 月花費上限未標；12/10 的 13 次「找不到自己的球」所在的 12 個房間整組放 val，`ml_work/dataset_v3/holdout_groups.json`）：
+  - 同一工具同一標準答案（`tools/vision/eval_onnx_v3.py`）v2→v3 AP50：boss 0.969→0.966、enemy 0.968→0.984、weakpoint 0.922→0.947、warp 0.888→0.899、block 0.914→0.941、gravity 0.796→0.852、shield 0.881→0.924、heart 0.895→0.899；新可用 mine 0→0.995（255 框／5 場次／4 台）、damage_wall 0→0.976（118 框／10 場次／4 台）、ally ―→0.984（839 框，P 0.978、R 0.960）。ultralytics val mAP50 全類 0.938。
+  - 各裝置 mAP50（11 共同類）：ipad 0.863、iphone7 0.978、iphone8 0.960、main16pm 0.675（main16pm val 只有 28 張）。
+  - 完整數字看 `assets/vision/board_v3.json`、`ml_work/metrics_v3.json`。
+- **不可靠類別**：全域只剩 `move_panel`（val 3 框）；`unreliable_on_device`：iPad 的 `warp`（v3 iPad val 15 框、1 場次、AP50 0.38）。`damage_wall`、`mine` 在 v3 正式解除不可靠。不可靠類別預設不放進 `by_class`（`BoardDetections.unreliable` 要 `include_unreliable=True` 才有）；`usable_in`／`class_usable` 查這兩張表。
+- **v3 類別定義**：`mine`＝綠色齒輪獨眼（聖誕女王、部分羈絆關、訓練關的孤立深色尖刺球）；繞在我方球旁的灰色小刺球（已撿到的地雷）不標；`gravity` 含帶電火花的藍白外框圈；`damage_wall` 是沿牆的長條（火／光／黃白）。已知標註不一致：聖誕女王的灰色機器人有時標 shield 有時標 enemy。
 - **已知限制**：
-  - 標註是 Gemini 自動標註，沒有人工逐框校正；指標是對自動標註的一致度，不等於真實準度；val 是同場景切分，偏樂觀。
+  - 標註是 Gemini 自動標註，沒有人工逐框校正；指標是對自動標註的一致度，不等於真實準度。
+  - 新聖誕圖除 holdout 房間外都在 train，xmas 評測偏樂觀；`mine` 的 val 只有 5 個場次（多為聖誕女王）。
   - BOSS 框是整張立繪，碰撞半寬用係數 0.55 估，誤差約 29 u。
-  - 盾牌只有 iPhone 8 一張實圖（`tools/fixtures/smart_1207/200037_002_before.jpg`）驗證；傷害壁、move_panel、mine 沒有可信實測。
-  - 書庫陷阱關「極」難度友情技常 1 發清場，敵人來不及放陷阱，所以 12/8 另開收圖模式（`ms/battle/collect.py`，拖回合）。12/8 實際核驗：iPhone 7 收到地雷 7 張（2 個獨立盤面）、傷害壁 4 張確定＋3 張綠牆待確認（同一場）；iPad 傳送洞 0 張。張數少、盤面集中，`damage_wall`、`mine` 仍是不可靠類別，iPad `warp` 仍無可信實測。
-- **重訓**：`python3 tools/vision/build_dataset.py` → `python3 tools/vision/auto_label_gemini.py label`（花 API 費用）→ `python3 tools/vision/auto_label_gemini.py convert` → `.venv-ml/bin/python tools/vision/train_yolo.py`。`.venv-ml/`、`ml_work/`、`.env` 都不進版控。
+  - 盾牌只有 iPhone 8 一張實圖（`tools/fixtures/smart_1207/200037_002_before.jpg`）驗證；`move_panel` 沒有可信實測；傷害壁、地雷只有離線評估（§6），沒有實機驗證。
+  - **v3 門檻檢查**（一輪，v3 val、引擎門檻）：boss／enemy／weakpoint／warp／gravity／shield 在同門檻下 v3 ≥ v2；mine @0.45 P 0.992／R 0.988、damage_wall @0.45 P 0.924／R 0.932。**退步**：heart @0.45 R 0.947→0.711（P 0.692→0.900；iPad 10/10→5/10，降門檻也補不回，最多 0.842）、block @0.50 R 0.885→0.769（只 26 框，樣本少）。門檻沒改；殘血吃愛心（§6）在 v3 下較少觸發，要補愛心資料重訓。
+  - 書庫陷阱關「極」難度友情技常 1 發清場，敵人來不及放陷阱，所以另開收圖模式（`ms/battle/collect.py`，拖回合）。iPad `warp` 仍無可信實測。
+- **重訓（v3）**：`python3 tools/vision/build_dataset.py --version v3`（會重選圖，平常只跑 convert）→ `python3 tools/vision/auto_label_gemini.py label --version v3`（花 API 費用）→ `python3 tools/vision/auto_label_gemini.py convert --version v3` → `.venv-ml/bin/python tools/vision/train_yolo.py --version v3` → `python3 tools/vision/eval_onnx_v3.py --onnx A B --by-device`；QA 工具 `tools/vision/ally_qa_v3.py`、`tools/vision/audit_v3.py`。`.venv-ml/`、`ml_work/`、`.env` 都不進版控。
 
 ## 6. 智慧戰術 `aim="smart"`（2026-12-07，`ms/battle/smart.py`）
 
 每發看當下那張截圖決定打法，純計算、不碰手機；`tactics.AIMS` 含 `smart`（`AIM_NAME`＝智慧戰術），指揮艙 `/api/stage_aim` 接受（`validate_stage_aim`）。只用在量過牆的裝置，只接在單人主迴圈（`loop.py`）。
-- **盤面來源**：`terrain.find_universal`＝固定盤面（洞、方塊）＋ONNX 通用地形（重力護罩、弱點；沒認出固定盤面時才補 ONNX 的洞、方塊）。v2 新鍵 `shields`（盾牌，反射球的障礙物）、`hearts`（愛心）、`damage_walls`（傷害壁）；`move_panels` 在 v2 下一律是空的（不可靠類別）。
+- **盤面來源**：`terrain.find_universal`＝固定盤面（洞、方塊）＋ONNX 通用地形（重力護罩、弱點；沒認出固定盤面時才補 ONNX 的洞、方塊）。v2／v3 新鍵 `shields`（盾牌，反射球的障礙物）、`hearts`（愛心）、`damage_walls`（傷害壁，v3 起可信；同一面牆重疊或相距 ≤`DW_MERGE_U` 10u 的框合成一段）、`mines`（地雷，v3 新；`ONNX_MINE_MIN` 0.45，r＝框半寬、半高平均，不看離我方球多近）；`move_panels` 在 v2／v3 下一律是空的（不可靠類別）。
   - 重力護罩半徑上限 `GRAVITY_MAX_R`＝310 u（`terrain.py`，r＝框半寬、半高平均）：超過的 gravity 框丟掉。依據：真實圈 v2 最大 267.6、v1 最大 280.7；BOSS 招式特效的白色大圓（`bond/20261104-224806/iphone8/162.png`）v2 信心 0.849、r 336.9。r≈283 的特效圓（信心 0.749）和真實圈分不開，不擋；大圈只來自訓練冒險 BOSS 與 kemono 等少數關。
   - 弱點門檻依模型（`ONNX_WEAKPOINT_MIN_BY_MODEL`）：v1 0.30（`ONNX_WEAKPOINT_MIN`，12/7 由 0.45 下調：val 93 張 R 0.819→0.875、P 1.000→0.955）、v2 0.50。
     另要中心落在 ONNX boss／enemy 框（信心 ≥`WP_HOST_MIN` 0.30）外擴 `WP_HOST_PAD` 20u 內；現有資料擋掉 0 個，是新關卡的保險。
@@ -129,8 +142,14 @@
 - **反射球的弱點側命中**：反射球撞 BOSS 框的瞬間，球心離弱點 ≤ `WP_R`＋`BALL_R`（85 u）算一次 `wp_hits`（和「球心進 `WP_R`」同一段只算一次）；貫通球仍是球心進 `WP_R` 才算；球只從弱點附近路過、沒撞 BOSS 不算。
 - **v2 戰術（2026-12-08）**：
   - 盾牌（信心 ≥`ONNX_SHIELD_MIN` 0.45）：`planner` 算進反射球的反彈（貫通穿過），`why` 註明；框沒校準、盾被打掉也當成還在。主手機／iPad 的 `smart.targets_in` 會用 ONNX 補血條找不全的小怪，但盾牌框裡的不算小怪。
-  - 殘血吃愛心 `heal_heart`（`hp.read` 讀 HP 條，`hp.LOW`＝0.35；愛心 ≥`ONNX_HEART_MIN` 0.45、`HEART_W`＝4、吃到機率 ≥`HEART_REACH_MIN` 0.6、標稱線要吃到）：HP 確定 <35% 且看得到愛心才最先試，`why` 寫「殘血優先吃愛心補血」；HP 看不清楚（None）時完全照舊。HP 條只在 iPhone 7／8、main16pm 驗證過。
-  - **預設關閉／未驗證**：傷害壁扣分（`damage_wall` 是不可靠類別，`damage_walls` 平常是空的，要自己把 `unreliable` 放進 `by_class` 才啟用，只用合成輸入測過）；iPad 的殘血判斷（硬碟上沒有 iPad 半血以下的戰鬥截圖，一律未知、不觸發）；v2 下的 `move_panel`。盾牌、愛心路線只有離線截圖與合成輸入測過，**沒有實機驗證**；main16pm 的 `plan_smart` 同樣只離線；iPad 2026-12-08 書庫 `lib_warp`（極）實機 1 場過關（過關不代表路線準）。
+  - 殘血吃愛心 `heal_heart`（`hp.read` 讀 HP 條，`hp.LOW`＝0.35；愛心 ≥`ONNX_HEART_MIN` 0.45、`HEART_W`＝4、吃到機率 ≥`HEART_REACH_MIN` 0.6、標稱線要吃到）：HP 確定 <35% 且看得到愛心才最先試，`why` 寫「殘血優先吃愛心補血」；HP 看不清楚（None）時完全照舊。HP 條只在 iPhone 7／8、main16pm 驗證過。v3 的愛心召回率退步（R 0.947→0.711，見 §5 已知限制），這條在 v3 下較少觸發。
+  - **未驗證**：iPad 的殘血判斷（硬碟上沒有 iPad 半血以下的戰鬥截圖，一律未知、不觸發）；v2／v3 下的 `move_panel`。盾牌、愛心路線只有離線截圖與合成輸入測過，**沒有實機驗證**；main16pm 的 `plan_smart` 同樣只離線；iPad 2026-12-08 書庫 `lib_warp`（極）實機 1 場過關（過關不代表路線準）。
+- **傷害壁／地雷扣分（2026-12-10，v3；只軟扣分、不改路線、不擋線）**：
+  - 傷害壁：沒有 `dw` 的球每撞一次扣 `DW_PENALTY` 3.0；地雷：球心離地雷中心 ≤`BALL_R`＋地雷半徑算踩到，每條路每個地雷最多一次，沒有 `mine`／`fly` 的球每踩一個扣 `MINE_PENALTY` 1.0、一條路最多算 `MINE_CAP` 4 個；起點就碰到的地雷不算。結果多 `dw_hits`、`mine_hits`、`gain`（扣分前分數）。
+  - 過濾 `v <= 0` 看 `gain`，所以滿場地雷／傷害壁不會讓有解變無解。
+  - smart 退路（`smart.layer`）：扣分後 `PLAN_TOP` 內沒有任何候選過門檻，就拿掉 `damage_walls`、`mines` 再找一次，`why` 寫「…扣分後沒有能用的線，這一層改用不扣分的選線」；沒有要扣分的傷害壁／地雷時不多跑。
+  - 撞兩隊友那層（`planner.combo`）不看地雷／傷害壁，`why` 註明。
+  - 離線評估（`tools/eval_trap_plan.py`，279 張 12/9–12/10 xmas、v3，非獨立）：無解率 4.3%→3.2%、平均撞傷害壁 0.98→0.77（−21%）、踩雷 1.01→0.94（queen 2.22→2.06，−7%，未達 10% KPI）、有解變無解 0；`decide` 耗時 queen 平均 405→585 ms。**沒有實機驗證**，`MINE_PENALTY`／`MINE_CAP`／`DW_PENALTY` 都是暫定值。
 - **每發單次 ONNX**：`smart.scene()` 只呼叫一次 `view.detect_board(a, smart.det_conf())`，同一份結果給 `view.targets(..., det=)`（BOSS）和 `terrain.find_universal(..., det=)`；`MS_USE_ONNX=0` 為 0 次。
 - **四種情境（mode）**
   - 小怪波（沒 BOSS）：`combo`（撞 ≥2 隊友）→ `clear_balance`（清怪＋帶隊友）→ 無解。

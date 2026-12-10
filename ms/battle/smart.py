@@ -232,8 +232,11 @@ def _r(v: Any, n: int = 2) -> float:
     return round(float(v), n)
 
 
-def _land_note(land: Dict[str, Any], skills: Sequence[str]) -> str:
-    """模擬有算進去／沒算進去的地形，寫進 why。"""
+def _land_note(land: Dict[str, Any], skills: Sequence[str], mode: str = "", applied: bool = True) -> str:
+    """模擬有算進去／沒算進去的地形，寫進 why。mode：這一發採用的模式；combo（撞兩個隊友）那層不看傷害壁、地雷，
+    所以那時傷害壁／地雷寫「撞兩個隊友那層不看」，不寫已算進扣分。applied：這條線的 plan 有沒有真的扣分（planner.plan 有扣分時
+    結果帶 gain；沒有＝扣分後沒有能用的線、改用不扣分的選線，或地雷都在起點就碰到），沒有時寫「這條線沒有扣分」。"""
+    from ms.battle import planner as RP
     out: List[str] = []
     g = len(land.get("gravities") or ())
     if g:
@@ -245,8 +248,19 @@ def _land_note(land: Dict[str, Any], skills: Sequence[str]) -> str:
     if sh:
         out.append(f"盾 {sh} 個已算進反射球的反彈（貫通穿過；框沒有校準、盾被打掉也還當成在）")
     dw = len(land.get("damage_walls") or ())
+    mn = len(land.get("mines") or ())
+    no_mine = [s for s in RP.MINE_SKILLS if s in skills]
+    if mode == "combo" or not applied:
+        trap = ([f"傷害壁 {dw} 段" + ("（有反傷害壁）" if "dw" in skills else "")] if dw else []) + \
+               ([f"地雷 {mn} 個" + (f"（有{'反地雷' if 'mine' in no_mine else '飛行'}）" if no_mine else "")] if mn else [])
+        if trap:
+            out.append("、".join(trap) + ("：撞兩個隊友那層不看（沒有扣分）" if mode == "combo" else "：這條線沒有扣分（不扣分的選線或地雷都在起點）"))
+        return "；".join(out)
     if dw:
         out.append(f"傷害壁 {dw} 段" + ("（有反傷害壁，不算）" if "dw" in skills else f"已算進扣分（每撞一次 −{_dw_pen():g}）"))
+    if mn:
+        out.append(f"地雷 {mn} 個" + (f"（有{'反地雷' if 'mine' in no_mine else '飛行'}，不算）" if no_mine else
+                                      f"已算進扣分（每踩一個 −{RP.MINE_PENALTY:g}、一條路最多算 {RP.MINE_CAP} 個；起點就碰到的不算）"))
     return "；".join(out)
 
 
@@ -292,9 +306,9 @@ def nominal(start: Tuple[float, float], deg: float, targets: List[Dict[str, Any]
     所以只算畫面上那條線上的碰撞（trace 最多 6 段，模擬不會算到畫出的線之後）。kind：pierce／bounce（球型未知時兩種各呼叫一次）。
     重力護罩**不再傳**：它只影響路程怎麼扣、不改方向，畫出的線已經停在重力扣完的地方；路程給的是幾何長度，再扣一次重力會比畫的線
     先停（kemono_boss1 第 3 顆 61°：畫的線離弱點 35u，帶重力重跑卻算 0 下）。
-    盾（反射球才彈開）、傷害壁、愛心（land 的 hearts）也和 plan 一樣算。
+    盾（反射球才彈開）、傷害壁、愛心（land 的 hearts）、地雷（land 的 mines；反地雷／飛行不算、起點就碰到的不算）也和 plan 一樣算。
     回 {hits（碰敵人次數）, boss（碰 BOSS 次數）, wp（弱點命中次數）, per（每隻敵人的碰撞次數，和 targets 同順序）,
-    dw（撞傷害壁次數）, heart（吃到幾個愛心）}，全是 Python 數字。"""
+    dw（撞傷害壁次數）, heart（吃到幾個愛心）, mine（踩到幾個地雷）}，全是 Python 數字。"""
     import numpy as np
     from ms.battle import planner as RP
     box = RP.bounds(aspect, field)
@@ -305,12 +319,13 @@ def nominal(start: Tuple[float, float], deg: float, targets: List[Dict[str, Any]
     blocks, holes, panels = RP.land_of(land, skills)
     wv = RP.land_extra(land, skills)[1]
     hv = RP._circles(land.get("hearts", ()), None)
+    mns = [m for m in RP.mines_of(land, skills) if math.dist(st, m[:2]) > m[2] + RP.BALL_R]      # 同 plan：起點就碰到的不算
     r = RP._simulate(st, np.array([float(deg)]), 1, boxes, kind, box, path_len(path, aspect) + NOMINAL_SLACK_U,
                      np.random.default_rng(0), dict(deg=0.0, pos=0.0, r=0.0), [], blocks + RP.shields_of(land, kind), holes, panels,
-                     RP.gates_of(land, skills), (), wv, isb, (), RP.dwalls_of(land, skills), hv)
+                     RP.gates_of(land, skills), (), wv, isb, (), RP.dwalls_of(land, skills), hv, mns)
     per = [int(round(float(h))) for h in r[0][0]]
     return {"hits": int(sum(per)), "boss": int(sum(h for h, b in zip(per, isb) if b)), "wp": int(round(float(r[7][0]))), "per": per,
-            "dw": int(round(float(r[8][0]))), "heart": int(r[9][0].sum())}
+            "dw": int(round(float(r[8][0]))), "heart": int(r[9][0].sum()), "mine": int(r[10][0].sum())}
 
 
 CLAIM_ZH = {"boss": "BOSS", "pin": "卡點的那隻 BOSS", "wp": "弱點", "enemy": "敵人", "mob": "小怪", "heart": "愛心"}
@@ -341,7 +356,8 @@ def _plan(start, allies, targets, kind, aspect, focus, field, land, skills, hear
     from ms.battle import planner as RP
     kw = dict(hearts=hearts, heart_w=HEART_W) if hearts else {}
     got = RP.plan(start, allies, targets, kind, aspect, focus, field=field, land=land, skills=skills, robust=True, top=PLAN_TOP, **kw)
-    return [g for g in got if all(math.isfinite(g[k]) for k in ("deg", "score")) and g["score"] > 0]
+    # 有傷害壁／地雷扣分時看扣分前的 gain（planner.plan 同）：扣分只影響排序、不擋線；沒有時 gain 鍵不存在，和以前一樣看 score
+    return [g for g in got if all(math.isfinite(g[k]) for k in ("deg", "score")) and g.get("gain", g["score"]) > 0]
 
 
 def _combo(start, allies_d, targets, kind, aspect, field, land, skills) -> Optional[Dict[str, Any]]:
@@ -370,6 +386,8 @@ def _stats(p: Dict[str, Any]) -> str:
         s += f"、吃到愛心機率 {p['heart']:.0%}"
     if p.get("dw_hits", 0) >= 0.05:
         s += f"、平均撞傷害壁 {p['dw_hits']:.1f} 次"
+    if p.get("mine_hits", 0) >= 0.05:
+        s += f"、平均踩地雷 {p['mine_hits']:.1f} 個"
     bk = p.get("by_kind")
     if bk:
         s += "、" + "／".join(f"{KIND_ZH[k]}時碰敵人 {v['hits']:.1f}（BOSS {v['boss']:.1f}、機率 {v['reach']:.0%}）" for k, v in bk.items())
@@ -402,7 +420,6 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
     boss = any(e.get("boss") for e in targets)
     wps = land.get("weakpoints") or []
     tried: List[str] = []           # 沒採用的層和原因，寫進 why
-    note = _land_note(land, skills)
     head = f"{'BOSS 戰' if boss else '小怪波'}（{KIND_ZH[kind]}）"
     # 關卡優先序：這一發適不適用（不適用＝照 auto 走，why 寫明）
     pri = priority if priority in PRIORITIES else "auto"
@@ -435,6 +452,7 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
 
     def done(mode: str, p: Dict[str, Any], why: str, path: List[Tuple[float, float]], target: Any = None,
              others: Sequence[Dict[str, Any]] = ()) -> Tuple[Optional[Dict[str, Any]], str]:
+        note = _land_note(land, skills, mode, applied="gain" in p or not (RP.mines_of(land, skills) or RP.dwalls_of(land, skills)))
         text = f"{head}：{'；'.join(tried) + '；' if tried else ''}{why}{nom_text(p)}{threat_text(mode, p)}" + (f"（{note}）" if note else "")
         out = dict(p, mode=mode, why=text, path=path, kind=kind or "unknown", me=me, targets=targets, target=target,
                    others=list(others), wps=list(wps), hits=p.get("hits", 0.0), boss=p.get("boss", 0.0))
@@ -506,23 +524,36 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
     def layer(kd: str, focus: str, gate: Any, claim: str, tg: Optional[List[Dict[str, Any]]] = None, hearts: Sequence[Any] = ()):
         """plan 來的一層：planner.plan（敵人用 tg，預設 pt）→ 門檻 gate → first_ok(claim)。回 (p, path, others, ps, ok)。
         有倒數 1 威脅怪加權、但加權後沒有任何線能用時，拿掉威脅怪的 weight 再找一次（加權只用來排先後，不能讓原本有的穩健線消失：
-        小怪加權會把打 BOSS 的候選擠出 PLAN_TOP）；找到時 why 寫明。沒有加權時只跑一次，和原本一樣。"""
+        小怪加權會把打 BOSS 的候選擠出 PLAN_TOP）；找到時 why 寫明。沒有加權時只跑一次，和原本一樣。
+        傷害壁／地雷扣分（2026-12-10）同理：扣分後沒有任何線能用時，改用不扣分的盤面（land 拿掉 damage_walls、mines）再找一次
+        （扣分會把過門檻的候選擠出 PLAN_TOP；扣分只能排先後，不能讓本來有的線消失），找到時 why 寫明。沒有要扣分的傷害壁／地雷時不多跑。"""
         tg = pt if tg is None else tg
-        ps = _plan(start, allies, tg, kd, aspect, focus, field, land, skills, hearts) if (targets or hearts) else []
-        ok = [q for q in ps if gate(q)]
-        p, path, others = first_ok(ok, claim)
-        if p or not targets or hearts:
-            return p, path, others, ps, ok
+
+        def attempt(tg_: List[Dict[str, Any]], land_: Dict[str, Any]):
+            ps_ = _plan(start, allies, tg_, kd, aspect, focus, field, land_, skills, hearts) if (targets or hearts) else []
+            ok_ = [q for q in ps_ if gate(q)]
+            return (*first_ok(ok_, claim), ps_, ok_)
+
+        first = attempt(tg, land)
+        if first[0] or not targets:
+            return first
+        retry: List[Tuple[List[Dict[str, Any]], Dict[str, Any], str]] = []
         tg0 = [{k: v for k, v in e.items() if k != "weight"} if (e.get("urgent") is True and not e.get("boss") and "weight" in e) else e for e in tg]
-        if all(a is b for a, b in zip(tg, tg0)):
-            return p, path, others, ps, ok
-        ps0 = _plan(start, allies, tg0, kd, aspect, focus, field, land, skills, hearts)
-        ok0 = [q for q in ps0 if gate(q)]
-        p0, path0, others0 = first_ok(ok0, claim)
-        if p0:
-            tried.append("倒數 1 威脅怪加權後沒有能用的線，這一層改用不加權的選線")
-            return p0, path0, others0, ps0, ok0
-        return p, path, others, ps, ok
+        weighted = not hearts and not all(a is b for a, b in zip(tg, tg0))
+        if weighted:
+            retry.append((tg0, land, "倒數 1 威脅怪加權後沒有能用的線，這一層改用不加權的選線"))
+        if RP.mines_of(land, skills) or RP.dwalls_of(land, skills):
+            nt = {k: v for k, v in land.items() if k not in ("mines", "damage_walls")}
+            msg = "傷害壁／地雷扣分後沒有能用的線，這一層改用不扣分的選線（線上的傷害壁／地雷照樣會碰到）"
+            retry.append((tg, nt, msg))
+            if weighted:
+                retry.append((tg0, nt, msg + "，也不加威脅怪權重"))
+        for tg_, land_, msg in retry:
+            got = attempt(tg_, land_)
+            if got[0]:
+                tried.append(msg)
+                return got
+        return first
 
     unknown_note = "（球型未知：貫通、反射各自都過門檻，兩種的標稱線也都要碰到目標；畫的是反射的路線）" if not kind else ""
 

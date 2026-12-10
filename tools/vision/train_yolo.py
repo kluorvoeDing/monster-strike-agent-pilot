@@ -18,6 +18,13 @@ v2（11 類；先 python3 tools/vision/auto_label_gemini.py convert --version v2
   board_v1 比較：v2 驗證集（沿用 v1 的 val）濾成只剩 0～7 類的 8 類視圖（ml_work/dataset_v2/_views/v1cmp），v1、v2 各比一次；
   v2 的 0～7 類指標取自它自己 11 類驗證的同類別 AP（逐類別，不受新增類別影響），平均只算 val 有樣本的類別。
   裝置子集：依 split.json 的 dev 欄寫 val_main16pm.txt／val_ipad.txt 影像清單與 yaml，各出一份指標。
+
+v3（12 類＝v2＋ally；先 python3 tools/vision/auto_label_gemini.py convert --version v3 產生 ml_work/dataset_v3）：
+    .venv-ml/bin/python tools/vision/train_yolo.py --version v3                 訓練（同 v2 參數）＋驗證＋匯出
+    .venv-ml/bin/python tools/vision/train_yolo.py --version v3 --eval-only     只驗證
+  輸出：ml_work/runs/board_v3/、ml_work/metrics_v3.json、ml_work/board_v3.onnx、ml_work/board_v3.json（不寫 assets/）。
+  開訓前會檢查：12 類、每張圖都有 label、holdout_groups.json 的房間全部在 val。
+  v2 vs v3 同一份 v3 val 比較：python3 tools/vision/eval_onnx_v3.py --onnx assets/vision/board_v2.onnx ml_work/board_v3.onnx
 """
 import argparse
 import datetime
@@ -493,14 +500,150 @@ def _mean_first8(m, key):
     return round(sum(vals) / len(vals), 4) if vals else None
 
 
+# =====================================================================================================================
+# v3（12 類＝v2＋ally，2026-12-10）。上面 v1／v2 的流程不動。輸出只寫 ml_work/（不寫 assets/：要上線由人工審過再複製）。
+# =====================================================================================================================
+CLASSES_V3 = CLASSES_V2 + ["ally"]
+NAME_V3 = "board_v3"
+DATASET_V3 = os.path.join(WORK, "dataset_v3")
+RAW_V3 = os.path.join(WORK, "labels_raw_v3")
+OUT_V3 = WORK                       # ml_work/board_v3.onnx、ml_work/board_v3.json
+
+
+def check_dataset_v3():
+    for sp in ("train", "val"):
+        di, dl = os.path.join(DATASET_V3, "images", sp), os.path.join(DATASET_V3, "labels", sp)
+        if not os.path.isdir(di) or not os.path.isdir(dl):
+            sys.exit(f"找不到 {di}：先跑 python3 tools/vision/auto_label_gemini.py convert --version v3")
+        ni = len([f for f in os.listdir(di) if f.lower().endswith((".jpg", ".png"))])
+        nl = len([f for f in os.listdir(dl) if f.endswith(".txt")])
+        if nl < ni:
+            sys.exit(f"{sp}：圖 {ni} 張但 label 檔只有 {nl} 個（有圖沒標註）")
+    with open(os.path.join(DATASET_V3, "data.yaml"), encoding="utf-8") as fh:
+        if "nc: 12" not in fh.read():
+            sys.exit("data.yaml 不是 12 類")
+    hp = os.path.join(DATASET_V3, "holdout_groups.json")
+    with open(hp, encoding="utf-8") as fh:
+        hold = set(json.load(fh)["groups"])
+    with open(os.path.join(DATASET_V3, "split.json"), encoding="utf-8") as fh:
+        sp = json.load(fh)["images"]
+    bad = [k for k, v in sp.items() if v["group"] in hold and v["split"] != "val"]
+    if bad:
+        sys.exit(f"保留房間的圖在 train（洩漏）：{bad[:5]}")
+
+
+def _unreliable_v3(per):
+    """同 unreliable_rule，但 v3 的 mine 有實際標註（聖誕女王關綠色地雷），不再無條件列入；只照樣本數／召回／mAP50 判斷。"""
+    out = unreliable_rule(per)
+    if out.get("mine", "").startswith("board_v1"):
+        del out["mine"]
+    return out
+
+
+def main_v3(args):
+    """v3 訓練＋驗證＋匯出到 ml_work/（不碰 assets/）。v2 vs v3 同一份 val 比較用 tools/vision/eval_onnx_v3.py。"""
+    os.makedirs(WORK, exist_ok=True)
+    os.chdir(WORK)
+    check_dataset_v3()
+    from ultralytics import YOLO
+    import torch
+
+    best = os.path.join(RUNS, NAME_V3, "weights", "best.pt")
+    info_path = os.path.join(WORK, "train_info_v3.json")
+    t0 = datetime.datetime.now()
+    info = {"base": "yolo11n.pt", "device": None, "epochs_planned": args.epochs}
+    if not (args.skip_train or args.eval_only):
+        device = "mps" if torch.backends.mps.is_available() else "cpu"
+        epochs = args.epochs if device == "mps" else min(args.epochs, 40)
+        for dev_try in (device, "cpu"):
+            try:
+                model = YOLO("yolo11n.pt")
+                model.train(data=os.path.join(DATASET_V3, "data.yaml"), imgsz=IMGSZ, epochs=epochs, patience=15, batch=16,
+                            device=dev_try, project=RUNS, name=NAME_V3, exist_ok=True, seed=SEED, deterministic=True,
+                            workers=2, fliplr=0.0, flipud=0.0, degrees=0.0, mosaic=1.0, plots=False, verbose=True)
+                device = dev_try
+                break
+            except Exception as e:
+                if dev_try == "cpu":
+                    raise
+                print(f"!! MPS 訓練失敗（{type(e).__name__}: {e}），退回 cpu", flush=True)
+                epochs = min(epochs, 40)
+        info.update(device=device, epochs_planned=epochs,
+                    train_seconds=round((datetime.datetime.now() - t0).total_seconds(), 1))
+        jdump(info_path, info)
+    elif os.path.exists(info_path):
+        with open(info_path, encoding="utf-8") as fh:
+            info = json.load(fh)
+    if not os.path.exists(best):
+        sys.exit(f"找不到 {best}")
+    vdev = info.get("device") or "cpu"
+    full = evaluate(YOLO, best, os.path.join(DATASET_V3, "data.yaml"),
+                    [os.path.join(DATASET_V3, "images", "val", f) for f in sorted(os.listdir(os.path.join(DATASET_V3, "images", "val")))],
+                    CLASSES_V3, vdev)
+    print(f"[v3 full] images={full['images']} mAP50={full['mAP50']}", flush=True)
+    jdump(os.path.join(WORK, "metrics_v3.json"), {"v3": {"full": full}})
+    if args.eval_only:
+        print("（--eval-only：不匯出）", flush=True)
+        return
+    model = YOLO(best)
+    onnx_path = model.export(format="onnx", imgsz=IMGSZ, opset=ONNX_OPSET, simplify=True, dynamic=False,
+                             nms=False, half=False, device="cpu")
+    shutil.copyfile(onnx_path, os.path.join(OUT_V3, NAME_V3 + ".onnx"))
+    with open(os.path.join(DATASET_V3, "manifest.json"), encoding="utf-8") as fh:
+        man = json.load(fh)
+    models, pv = {}, None
+    if os.path.isdir(RAW_V3):
+        for f in os.listdir(RAW_V3):
+            if f.endswith(".json"):
+                try:
+                    with open(os.path.join(RAW_V3, f), encoding="utf-8") as fh:
+                        r = json.load(fh)
+                except ValueError:
+                    continue
+                models[r.get("model")] = models.get(r.get("model"), 0) + 1
+                pv = r.get("prompt_version", pv)
+    nimg = {sp: len(os.listdir(os.path.join(DATASET_V3, "images", sp))) for sp in ("train", "val")}
+    nc = len(CLASSES_V3)
+    crop_spec = dict(man["crop_spec"])
+    crop_spec["letterbox"] = ("等比縮放（長邊到 640）後以灰 114 置中補邊成 640x640；"
+                              "輸出框座標為 640 letterbox 像素，回原圖要先扣補邊再除縮放比")
+    doc = {
+        "name": NAME_V3, "classes": CLASSES_V3, "imgsz": IMGSZ, "crop_spec": crop_spec,
+        "input": {"name": "images", "shape": [1, 3, IMGSZ, IMGSZ], "dtype": "float32", "color": "RGB",
+                  "scale": "/255（0～1）", "layout": "NCHW"},
+        "output": {"name": "output0", "shape": [1, 4 + nc, 8400], "format":
+                   f"(1, 4+nc, 8400)：前 4 列是 cx, cy, w, h（640 letterbox 像素），後 {nc} 列是各類別分數（已 sigmoid，沒有 objectness）；"
+                   "未做 NMS，推論端自行 conf 篩選＋NMS"},
+        "conf_threshold": {"default": full["conf_all"], "per_class": full["conf"],
+                           "note": "取自 val 的 F1 最佳點；val 沒有樣本的類別用 0.25"},
+        "iou_nms": IOU_NMS, "trained": t0.strftime("%Y-%m-%d"), "base_model": info.get("base"), "device": info.get("device"),
+        "epochs_planned": info.get("epochs_planned"), "train_seconds": info.get("train_seconds"), "onnx_opset": ONNX_OPSET,
+        "dataset": {"train_images": nimg["train"], "val_images": nimg["val"], "manifest_split_rule": man.get("split_rule"),
+                    "holdout_groups": "ml_work/dataset_v3/holdout_groups.json（全部在 val）"},
+        "metrics": {"mAP50": full["mAP50"], "mAP50-95": full["mAP50-95"], "val_images": full["images"],
+                    "classes_with_val_samples": full["classes_with_val"], "per_class": full["per_class"]},
+        "unreliable_classes": _unreliable_v3(full["per_class"]),
+        "label_source": {"tool": "Gemini 自動標註（tools/vision/auto_label_gemini.py --version v3）",
+                         "model": sorted(m for m in models if m) if models else None, "images_per_model": models,
+                         "prompt_version": pv, "note": "標註未經人工逐框校正，指標是對自動標註的一致度"},
+        "note": "只輸出到 ml_work/；上線（複製到 assets/vision/、改 detector 預設）要另外審",
+    }
+    jdump(os.path.join(OUT_V3, NAME_V3 + ".json"), doc)
+    print("完成：", os.path.join(OUT_V3, NAME_V3 + ".onnx"), flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--version", choices=["v1", "v2"], default="v1", help="v2＝11 類（見檔頭說明）；預設 v1，行為不變")
+    ap.add_argument("--version", choices=["v1", "v2", "v3"], default="v1",
+                    help="v2＝11 類；v3＝12 類（ally，輸出只到 ml_work/）（見檔頭說明）；預設 v1，行為不變")
     ap.add_argument("--epochs", type=int, default=None, help="預設 v1 60、v2 65")
     ap.add_argument("--skip-train", action="store_true", help="只重做驗證／匯出（用現有 best.pt）")
     ap.add_argument("--eval-only", action="store_true", help="v2：只評估 v2 與 board_v1（含裝置子集），不匯出")
     args = ap.parse_args()
-    if args.version == "v2":
+    if args.version == "v3":
+        args.epochs = args.epochs or 65
+        main_v3(args)
+    elif args.version == "v2":
         args.epochs = args.epochs or 65
         main_v2(args)
     else:

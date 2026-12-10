@@ -157,7 +157,8 @@ ONNX_DEDUP = 46.0                   # 和已有的洞／方塊（或弱點板）
 # 取 0.50：v2 val 146 張（Gemini 標註、IoU≥0.5）0.40 時 P 0.958／R 0.938、0.50 時 P 0.968／R 0.928（0.45～0.55 一樣）；
 # 12/7 實機 10 張 BOSS／中頭目畫面真弱點 v2 信心 0.578～0.898（10 張全中，v1 0.30 只中 8 張）、誤報最高 0.479。
 # 注意：0.50 是看過這 19 張實機圖才定的（val 的 P≥0.95 最低門檻是 0.40），實機圖不算獨立驗證。
-ONNX_WEAKPOINT_MIN_BY_MODEL = {"board_v1.onnx": ONNX_WEAKPOINT_MIN, "board_v2.onnx": 0.50}
+# board_v3（2026-12-10，v2 的 11 類＋ally）：暫定沿用 v2 的 0.50，等 v3 的指標出來再看（沒有獨立驗證）。
+ONNX_WEAKPOINT_MIN_BY_MODEL = {"board_v1.onnx": ONNX_WEAKPOINT_MIN, "board_v2.onnx": 0.50, "board_v3.onnx": 0.50}
 # ---------- board_v2 新類別（2026-12-08） ----------
 # 盾（shield）：有翅膀、底下有影子的盾牌（BOSS／敵人身旁浮著，上面常有數字）。2026-12-08 抽 24 個 v2 標註框逐一看圖，都是這種
 # 會擋球的盾，沒有平貼地面的盾徽道具。反射球碰到會彈開、貫通球穿過（planner.shields_of）；碰撞框＝ONNX 框（半寬、半高，u），
@@ -170,15 +171,28 @@ ONNX_SHIELD_MIN = 0.45
 # lo／hi 是沿著牆的範圍（u，左右牆是 y、上下牆是 x）。認不得裝置（沒有 field）就不輸出。
 ONNX_DAMAGE_WALL_MIN = 0.45
 DW_EDGE_U = 80.0
+# 傷害壁同一面牆的區段：YOLO 常把一條長火牆切成好幾個重疊的框，每段各算一次會讓一次撞牆扣好幾次分。
+# 同一面牆、沿牆範圍重疊或相距 <= DW_MERGE_U 的區段合併成一段（信心取最高）；順序照那面牆第一次出現的順序。
+# 一個框同時跨兩面牆（L 形角落的大框）中心離兩面牆都遠，不算（已知漏掉）。
+DW_MERGE_U = 10.0
+# 地雷（mine，board_v3 起才可信）：v3 標的是場上綠色、中間有眼睛的齒輪（機甲的聖誕女王全程、部分羈絆關），框半徑 31～43u（含齒輪的刺）；
+# 不含繞著我方球轉的灰色小刺球（已經撿到的地雷，沒有標）。{x, y, r, v}，r＝框半寬、半高平均（u），同 hearts。
+# 門檻 0.45 是暫定值（和 shield／heart／damage_wall 一樣的起點；v2 val 0 框、v3 指標還沒出來），等 v3 的 P／R 再調。
+# v2 把 mine 列為不可靠類別：by_class 沒有 mine，mines 平常是空的。
+ONNX_MINE_MIN = 0.45
+# 不依「離我方球多近」過濾（2026-12-10 用 board_v3 看 xmas 出手前截圖：v3 的 mine 框都是綠色齒輪、沒有框到繞著球轉的灰色小刺球；
+# 真的綠色地雷常常就貼在停下來的球旁邊，框中心離球心 58～78u、信心 0.7～0.9，例 iphone8/20261209-211143_002、
+# main16pm/20261210-024418_001、iphone7/20261210-015457_002）。v3 的地雷框半徑（框半寬、半高平均）31～43u、中位數 38u（含齒輪的刺）。
+# 自己的球起點就碰到的地雷，planner.plan 另外不算。
 # 愛心（heart）：補血道具。{x, y, r, v}，r＝框半寬、半高平均（u）。門檻 0.45：v2 val（41 框）0.45 時 P 0.897／R 0.854。
 ONNX_HEART_MIN = 0.45
-NEW_KEYS = ("gravities", "weakpoints", "move_panels", "shields", "damage_walls", "hearts")
+NEW_KEYS = ("gravities", "weakpoints", "move_panels", "shields", "damage_walls", "hearts", "mines")
 # 呼叫 detect_board 用的門檻。自己傳 det 給 find_universal 時要用 view.detect_board(a, ONNX_CONF) 產生，
 # 不然實際生效的是模型較嚴的預設門檻（事後篩選只能更嚴、不能放寬）。boss／enemy 是弱點幾何驗證的宿主框。
 # 模型沒有的類別（v1 沒有 shield／damage_wall／heart）detector 會略過，不影響 v1。
 ONNX_CONF = {"warp": ONNX_WARP_MIN, "block": ONNX_BLOCK_MIN, "gravity": ONNX_GRAVITY_MIN,
              "weakpoint": ONNX_WEAKPOINT_MIN, "move_panel": ONNX_MOVE_PANEL_MIN, "boss": WP_HOST_MIN, "enemy": WP_HOST_MIN,
-             "shield": ONNX_SHIELD_MIN, "damage_wall": ONNX_DAMAGE_WALL_MIN, "heart": ONNX_HEART_MIN}
+             "shield": ONNX_SHIELD_MIN, "damage_wall": ONNX_DAMAGE_WALL_MIN, "heart": ONNX_HEART_MIN, "mine": ONNX_MINE_MIN}
 # 認得固定盤面（complete 回 board）時，洞和方塊只用固定盤面、不加 ONNX 的：固定盤面已經把被擋住的都補齊了。
 # 依據：tools/fixtures/terrain/panel_grey.jpg（盤面「三隻龍」沒有方塊）ONNX 把灰色弱點板認成 block（0.656、0.587），
 # 加進去就會多出會反彈的假方塊；roa_house 的 ONNX 洞、方塊和固定盤面差約 10 px。
@@ -213,7 +227,9 @@ def field_of(h: int) -> Any:
 def wall_segments(boxes: Any, w: float, h: float, field: Any) -> List[Dict[str, Any]]:
     """ONNX 傷害壁框（遊戲座標 0～1）→ 四面牆的區段 [{side, lo, hi, v}]（u）。field：那台的球心可到範圍（devices 的 field）。
     牆面＝球心可到範圍外擴 BALL_R。框中心離某一面牆面 <= DW_EDGE_U、框沿著那面牆比較長（左右牆：框高 >= 框寬；上下牆：框寬 >= 框高）
-    才算；離兩面都近（角落）取比較近的。lo／hi 夾在那面牆的長度內。"""
+    才算；離兩面都近（角落）取比較近的。lo／hi 夾在那面牆的長度內。
+    同一面牆重疊或相距 <= DW_MERGE_U 的區段合併成一段（v 取最高；同一條火牆被切成幾個框時只算一段），
+    輸出順序照每面牆第一次出現的順序（同一面牆內照 lo 由小到大）。"""
     from ms.battle import planner as RP
     if not field:
         return []
@@ -244,7 +260,15 @@ def wall_segments(boxes: Any, w: float, h: float, field: Any) -> List[Dict[str, 
             lo, hi = max(bx0, walls["left"]), min(bx1, walls["right"])
         if hi > lo:
             out.append({"side": side, "lo": round(lo, 1), "hi": round(hi, 1), "v": round(v, 3)})
-    return out
+    merged: List[Dict[str, Any]] = []
+    for side in dict.fromkeys(s["side"] for s in out):          # 每面牆第一次出現的順序
+        for s in sorted((s for s in out if s["side"] == side), key=lambda s: (s["lo"], s["hi"])):
+            last = merged[-1] if merged and merged[-1]["side"] == side else None
+            if last and s["lo"] <= last["hi"] + DW_MERGE_U:
+                last["hi"], last["v"] = max(last["hi"], s["hi"]), max(last["v"], s["v"])
+            else:
+                merged.append(dict(s))
+    return merged
 
 
 def find_universal(a: Any, stage: str = "", det: Any = None, balls: Any = None, field: Any = None) -> Dict[str, Any]:
@@ -259,6 +283,7 @@ def find_universal(a: Any, stage: str = "", det: Any = None, balls: Any = None, 
     - board_v2 新類別：shields：[{x, y, hw, hh, v}]（>= ONNX_SHIELD_MIN；反射球的障礙物）；hearts：[{x, y, r, v}]（>= ONNX_HEART_MIN）；
       damage_walls：[{side, lo, hi, v}]（>= ONNX_DAMAGE_WALL_MIN，wall_segments；damage_wall 是不可靠類別，平常是空的）。
       field：那台的 field（傷害壁對牆用；沒給就從圖高認 field_of）。v1 模型沒有這些類別，一律是空的。
+    - mines：[{x, y, r, v}]（>= ONNX_MINE_MIN，r＝框半寬、半高平均；v1／v2 的 mine 是不可靠類別，平常是空的；不看 balls）。
     det：同一張圖的 view.detect_board(a, conf) 結果（沒給就自己用 ONNX_CONF 呼叫）。conf 每一類都要 <= ONNX_CONF
     （例如 smart.DET_CONF＝ONNX_CONF 加上 targets 要的 boss 門檻）：這裡每一類都會用自己的門檻事後篩選，結果和單獨呼叫一樣。
     MS_USE_ONNX=0、ONNX 不能用或任何失敗：回傳統結果加上空的新鍵，不丟例外。"""
@@ -310,7 +335,10 @@ def find_universal(a: Any, stage: str = "", det: Any = None, balls: Any = None, 
                 "r": round((float(b["w"]) * w + float(b["h"]) * h) / 4, 1), "v": round(float(b["conf"]), 3)}
                for b in got("heart", ONNX_HEART_MIN)]
         dws = wall_segments(got("damage_wall", ONNX_DAMAGE_WALL_MIN), w, h, field if field is not None else field_of(int(h)))
+        mns = [{"x": round(xy(b)[0], 1), "y": round(xy(b)[1], 1),
+                "r": round((float(b["w"]) * w + float(b["h"]) * h) / 4, 1), "v": round(float(b["conf"]), 3)}
+               for b in got("mine", ONNX_MINE_MIN)]
     except Exception:
         return out
-    out.update(add, gravities=grav, weakpoints=wps, move_panels=mps, shields=shs, hearts=hts, damage_walls=dws)
+    out.update(add, gravities=grav, weakpoints=wps, move_panels=mps, shields=shs, hearts=hts, damage_walls=dws, mines=mns)
     return out

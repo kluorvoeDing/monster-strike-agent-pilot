@@ -1,0 +1,260 @@
+{
+ "name": "board_v3",
+ "classes": [
+  "boss",
+  "enemy",
+  "weakpoint",
+  "move_panel",
+  "warp",
+  "block",
+  "mine",
+  "gravity",
+  "shield",
+  "damage_wall",
+  "heart",
+  "ally"
+ ],
+ "imgsz": 640,
+ "crop_spec": {
+  "out_width": 750,
+  "method": "ms.battle.view.load：PIL 開圖 convert('RGB') → crop(round(x0*W), round(y0*H), round(x1*W), round(y1*H)) → 寬不是 750 才 resize((750, round(h*750/w)), LANCZOS)；view.load 回傳 int16，存檔前 clip 0～255 轉 uint8",
+  "saved_as": "JPEG quality 95（RGB）",
+  "train": {
+   "imgsz": 640,
+   "letterbox": true,
+   "pad_value": 114,
+   "note": "長邊縮到 640、等比、短邊補灰 114（ultralytics 預設）；推論端同樣先 view.load 再 letterbox"
+  },
+  "box_coords": "YOLO 標註以 750 寬輸出圖為準（0～1 正規化）；要回遊戲座標直接用 0～1 值（遊戲座標＝裁切後畫面）",
+  "sizes": {
+   "750x1334": {
+    "profile": "iphone8/iphone7",
+    "rect": [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ],
+    "crop_px": [
+     0,
+     0,
+     750,
+     1334
+    ],
+    "out_size": [
+     750,
+     1334
+    ]
+   },
+   "552x1200": {
+    "profile": "main16pm",
+    "rect": [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ],
+    "crop_px": [
+     0,
+     0,
+     552,
+     1200
+    ],
+    "out_size": [
+     750,
+     1630
+    ]
+   },
+   "1200x838": {
+    "profile": "ipad",
+    "rect": [
+     0.3025,
+     0.0334,
+     0.6975,
+     1.0
+    ],
+    "crop_px": [
+     363,
+     28,
+     837,
+     838
+    ],
+    "out_size": [
+     750,
+     1282
+    ]
+   }
+  },
+  "other_sizes": "略過（計數在 stats.skipped_size）",
+  "letterbox": "等比縮放（長邊到 640）後以灰 114 置中補邊成 640x640；輸出框座標為 640 letterbox 像素，回原圖要先扣補邊再除縮放比"
+ },
+ "input": {
+  "name": "images",
+  "shape": [
+   1,
+   3,
+   640,
+   640
+  ],
+  "dtype": "float32",
+  "color": "RGB",
+  "scale": "/255（0～1）",
+  "layout": "NCHW"
+ },
+ "output": {
+  "name": "output0",
+  "shape": [
+   1,
+   16,
+   8400
+  ],
+  "format": "(1, 4+nc, 8400)：前 4 列是 cx, cy, w, h（640 letterbox 像素），後 12 列是各類別分數（已 sigmoid，沒有 objectness）；未做 NMS，推論端自行 conf 篩選＋NMS"
+ },
+ "conf_threshold": {
+  "default": 0.518,
+  "per_class": {
+   "boss": 0.475,
+   "enemy": 0.658,
+   "weakpoint": 0.653,
+   "move_panel": 0.922,
+   "warp": 0.662,
+   "block": 0.69,
+   "mine": 0.532,
+   "gravity": 0.379,
+   "shield": 0.377,
+   "damage_wall": 0.518,
+   "heart": 0.226,
+   "ally": 0.625
+  },
+  "note": "取自 val 的 F1 最佳點；val 沒有樣本的類別用 0.25"
+ },
+ "iou_nms": 0.5,
+ "trained": "2026-12-10",
+ "base_model": "yolo11n.pt",
+ "device": "mps",
+ "epochs_planned": 65,
+ "train_seconds": 2357.2,
+ "onnx_opset": 17,
+ "dataset": {
+  "train_images": 739,
+  "val_images": 220,
+  "manifest_split_rule": "v2 的 729 張沿用 v2 manifest 的 train/val；新圖（聖誕活動四台連線、bond 保留場次）以連線房間為 split_group，holdout_groups.json 的房間一律 val，其餘 train",
+  "holdout_groups": "ml_work/dataset_v3/holdout_groups.json（全部在 val）"
+ },
+ "metrics": {
+  "mAP50": 0.9379,
+  "mAP50-95": 0.7606,
+  "val_images": 220,
+  "classes_with_val_samples": 12,
+  "per_class": {
+   "boss": {
+    "instances": 151,
+    "precision": 0.9474,
+    "recall": 0.9547,
+    "mAP50": 0.9603,
+    "mAP50-95": 0.815
+   },
+   "enemy": {
+    "instances": 650,
+    "precision": 0.9635,
+    "recall": 0.9569,
+    "mAP50": 0.9783,
+    "mAP50-95": 0.8104
+   },
+   "weakpoint": {
+    "instances": 152,
+    "precision": 0.9549,
+    "recall": 0.9145,
+    "mAP50": 0.9403,
+    "mAP50-95": 0.6166
+   },
+   "move_panel": {
+    "instances": 3,
+    "precision": 0.8767,
+    "recall": 1.0,
+    "mAP50": 1.0,
+    "mAP50-95": 0.9663
+   },
+   "warp": {
+    "instances": 66,
+    "precision": 0.9763,
+    "recall": 0.7879,
+    "mAP50": 0.8569,
+    "mAP50-95": 0.7467
+   },
+   "block": {
+    "instances": 26,
+    "precision": 0.9172,
+    "recall": 0.8528,
+    "mAP50": 0.9439,
+    "mAP50-95": 0.8396
+   },
+   "mine": {
+    "instances": 255,
+    "precision": 0.9921,
+    "recall": 0.9961,
+    "mAP50": 0.9958,
+    "mAP50-95": 0.8339
+   },
+   "gravity": {
+    "instances": 90,
+    "precision": 0.9286,
+    "recall": 0.7225,
+    "mAP50": 0.8234,
+    "mAP50-95": 0.6136
+   },
+   "shield": {
+    "instances": 43,
+    "precision": 0.926,
+    "recall": 0.8737,
+    "mAP50": 0.9024,
+    "mAP50-95": 0.7256
+   },
+   "damage_wall": {
+    "instances": 118,
+    "precision": 0.9549,
+    "recall": 0.8976,
+    "mAP50": 0.9721,
+    "mAP50-95": 0.6866
+   },
+   "heart": {
+    "instances": 38,
+    "precision": 0.9059,
+    "recall": 0.7604,
+    "mAP50": 0.9067,
+    "mAP50-95": 0.7495
+   },
+   "ally": {
+    "instances": 839,
+    "precision": 0.9742,
+    "recall": 0.9571,
+    "mAP50": 0.9747,
+    "mAP50-95": 0.7238
+   }
+  }
+ },
+ "unreliable_classes": {
+  "move_panel": "val 只有 3 個框（< 10），指標不可信"
+ },
+ "label_source": {
+  "tool": "Gemini 自動標註（tools/vision/auto_label_gemini.py --version v3）",
+  "model": [
+   "gemini-3.8-flash"
+  ],
+  "images_per_model": {
+   "gemini-3.8-flash": 959
+  },
+  "prompt_version": 6,
+  "note": "標註未經人工逐框校正，指標是對自動標註的一致度"
+ },
+ "note": "只輸出到 ml_work/；上線（複製到 assets/vision/、改 detector 預設）要另外審",
+ "unreliable_on_device": {
+  "ipad": {
+   "warp": "v3 val iPad 子集 warp 15 框、只 1 個場次、AP50 0.38／R 0.60；iPad 上不要依賴 warp（沿用 v2 結論）"
+  }
+ },
+ "unlocked_vs_v2": {
+  "damage_wall": "v3 val 118 框／10 場次／4 台，AP50 0.976、P 0.964、R 0.915",
+  "mine": "v3 val 255 框／5 場次／4 台，AP50 0.995（集中在聖誕女王保留場次；定義＝綠色齒輪獨眼）"
+ }
+}

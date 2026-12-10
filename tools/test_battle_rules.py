@@ -379,17 +379,54 @@ ln = {n: (v[0], v[1]) for n, v in V.find_labels(PIM["normal"]).items()}
 got_ = {n: tk.faint(PIM["normal"], n, {k: v for k, v in ln.items() if k != n}) for n in ln}
 check("看得到球號的真實盤面：部分比對找到的位置和球號一樣", len(ln) == 4 and got_[1] is not None
       and all(g is None or math.hypot((g[0] - ln[n][0]) * 750, (g[1] - ln[n][1]) * 1334) < 14 for n, g in got_.items()), (ln, got_))
-r28 = play28(eyes28(), ["stop1", "stop1", "stop2"])
-check("連續兩張都在同一個地方才用，而且寫明是部分球圖", 1 not in r28[0] and 1 not in r28[1] and 1 in r28[2] and r28[2][1][3] == "部分球圖", r28)
-check("只看到一張 → 不用", all(1 not in x for x in play28(eyes28(), ["stop1", "stop2"])))
+from ms.battle import detector as DT  # noqa: E402
+
+
+class pin_v2:
+    """這一段釘成 board_v2（沒有 ally 類別 → ONNX消除法完全不做）：換掉共用偵測器（ally_usable 讀它的說明檔），離開時換回。
+    只讀說明檔、不載入模型。2026-12-10 起預設是 board_v3（有 ally），下面「部分球圖」這一串原本的期望是在沒有消除法時寫的。"""
+    def __enter__(self):
+        self.saved = DT._default
+        DT._default = DT.BoardDetector(DT.MODEL_V2, DT.INFO_V2)
+
+    def __exit__(self, *a):
+        DT._default = self.saved
+
+
+HAS_V2_ = os.path.exists(DT.MODEL_V2) and os.path.exists(DT.INFO_V2)
+if HAS_V2_:
+    with pin_v2():
+        check("釘成 v2：ally 不可用（ONNX消除法不做）", not BE.ally_usable("iphone7"))
+        r28 = play28(eyes28(), ["stop1", "stop1", "stop2"])
+        check("v2：連續兩張都在同一個地方才用，而且寫明是部分球圖", 1 not in r28[0] and 1 not in r28[1] and 1 in r28[2] and r28[2][1][3] == "部分球圖", r28)
+        check("v2：只看到一張 → 不用", all(1 not in x for x in play28(eyes28(), ["stop1", "stop2"])))
+        check("v2：連線、刷羈絆不用部分比對", all(1 not in x for x in play28(eyes28(False), ["stop1", "stop1", "stop2"])))
+# 預設模型（v3 有 ally）：stop1 的第 1 顆球號被血條蓋住、另外三顆球號都在 → 照規格 ONNX消除法在「第二張 stop1」就採用
+# （ally 框扣掉三顆已知的剛好剩一個、信心 0.80 >= ALLY_MIN、連續兩張同一處；框中心 (558, 198)，和部分比對找到的 (554, 184) 差 15u＝同一顆）。
+# stop2 那一個框信心 0.57 < ALLY_MIN → 不用、收回。部分比對（單人才有）找到時記在這張的時間，蓋過消除法。
+DEF_V3_ = os.path.basename(DT.default().model_path) == "board_v3.onnx"      # 共用偵測器實際用的（MS_BOARD_MODEL=v2 時就不是 v3）
+if DEF_V3_ and BE.ally_usable("iphone7"):
+    r3 = play28(eyes28(), ["stop1", "stop1", "stop2"])
+    p3 = r3[1].get(1)
+    check("v3：第一張 stop1 不用（消除法要連續兩張）；第二張用 ONNX消除法，位置就是那顆球（離部分比對的球心 < 20u）",
+          1 not in r3[0] and p3 is not None and p3[3] == BE.ELIM_SRC and math.hypot(p3[0] * 750 - 554, p3[1] * 1334 - 184) < 20, r3)
+    check("v3：第三張（stop2）部分球圖蓋過消除法（既有方法優先）", r3[2].get(1, [0] * 4)[3] == "部分球圖", r3)
+    check("v3：只看到一張 → 不用", all(1 not in x for x in play28(eyes28(), ["stop1", "stop2"])))
+    c3 = play28(eyes28(False), ["stop1", "stop1", "stop2"])
+    check("v3：連線、刷羈絆照樣不用部分比對；ONNX消除法照規格三種模式共用（第二張 stop1 採用、stop2 信心不夠就收回）",
+          all(x.get(1, [0] * 4)[3] != "部分球圖" for x in c3) and 1 not in c3[0] and c3[1].get(1, [0] * 4)[3] == BE.ELIM_SRC
+          and 1 not in c3[2], c3)
+else:
+    check("預設模型不是 v3（v3 不在或 MS_BOARD_MODEL 指定別版）：沒有可用的 ally，和 v2 一樣不用消除法",
+          not DEF_V3_ and not BE.ally_usable("iphone7"), (os.path.basename(DT.default().model_path), BE.ally_usable("iphone7")))
 mid28 = play28(eyes28(), ["stop1", "stop2", "cutin", "stop1", "stop2", "stop2"])
-check("中間插了別的畫面 → 重新算連續兩張（插播畫面本身看得到球號，但看不出輪到誰）", all(x.get(1, [0] * 4)[3] != "部分球圖" for x in mid28[:5])
+check("中間插了別的畫面 → 重新算連續兩張（插播畫面本身看得到球號，但看不出輪到誰；預設模型，消除法也一樣不會用）",
+      all(x.get(1, [0] * 4)[3] not in ("部分球圖", BE.ELIM_SRC) for x in mid28[:5])
       and mid28[2][1][3] == "球號" and 1 not in mid28[4] and mid28[5][1][3] == "部分球圖", mid28)
 e_ = eyes28()
 play28(e_, ["stop1", "stop1"])
 e_.interrupt()
 check("暫停過 → 之前那一張不能算", 1 not in play28(e_, ["stop1"], t0=1010.0)[0] and 1 not in play28(e_, ["stop2"], t0=1011.5)[0])
-check("連線、刷羈絆不用部分比對", all(1 not in x for x in play28(eyes28(False), ["stop1", "stop1", "stop2"])))
 e_ = BE.Eyes("iphone7", (0, 0, 1, 1))
 e_.solo, e_.turns.art = True, dict(mem28["art"])
 play28(e_, ["cutin", "cutin", "cutin"])

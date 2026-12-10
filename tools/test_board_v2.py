@@ -21,7 +21,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [ROOT, os.path.join(ROOT, "tools")]
 os.environ.setdefault("MS_SHOTS_DIR", tempfile.mkdtemp(prefix="ms_shots_"))
 os.environ["MS_USE_ONNX"] = "1"
-os.environ.pop("MS_BOARD_MODEL", None)
+# 2026-12-10 board_v3 進來後預設模型改成 v3；本檔驗的是 v2 的行為（類別、不可靠類別、門檻前提），所以固定 v2。v3 的選模型另外測。
+os.environ["MS_BOARD_MODEL"] = "v2"
 import numpy as np  # noqa: E402
 from ms.battle import detector as DT  # noqa: E402
 from ms.battle import hp as HP  # noqa: E402
@@ -57,22 +58,23 @@ info1 = json.load(open(DT.INFO_V1, encoding="utf-8"))
 
 # ================================================================ 1. detector：v2 優先、v1 退回、類別從 json 讀
 check("board_v1.onnx／board_v1.json 都還在（退回用）", os.path.exists(DT.MODEL_V1) and os.path.exists(DT.INFO_V1))
-check("v2 在時預設用 board_v2（pick_model、MODEL_PATH）", not HAS_V2 or (DT.pick_model() == (DT.MODEL_V2, DT.INFO_V2) and DT.MODEL_PATH == DT.MODEL_V2),
+check("MS_BOARD_MODEL=v2：用 board_v2（pick_model、MODEL_PATH）", not HAS_V2 or (DT.pick_model() == (DT.MODEL_V2, DT.INFO_V2) and DT.MODEL_PATH == DT.MODEL_V2),
       (DT.pick_model(), DT.MODEL_PATH))
 check("模組的 CLASSES／UNRELIABLE／UNRELIABLE_ON_DEVICE 都是從預設 json 讀的",
       DT.CLASSES == tuple(info2.get("classes") or info1["classes"])
       and DT.UNRELIABLE == frozenset(info2.get("unreliable_classes") or info1["unreliable_classes"])
       and DT.UNRELIABLE_ON_DEVICE == {d: frozenset(v) for d, v in (info2.get("unreliable_on_device") or {}).items()},
       (DT.CLASSES, DT.UNRELIABLE, DT.UNRELIABLE_ON_DEVICE))
-_m2 = DT.MODEL_V2
+_m2, _m3 = DT.MODEL_V2, DT.MODEL_V3
 DT.MODEL_V2 = os.path.join(FX, "沒有這個_v2.onnx")
+DT.MODEL_V3 = os.path.join(FX, "沒有這個_v3.onnx")      # v3 也藏起來：只驗「v2 不在就退回 v1」
 try:
-    check("v2 不在：pick_model 退回 v1", DT.pick_model() == (DT.MODEL_V1, DT.INFO_V1), DT.pick_model())
+    check("v2（和 v3）不在：pick_model 退回 v1", DT.pick_model() == (DT.MODEL_V1, DT.INFO_V1), DT.pick_model())
 finally:
-    DT.MODEL_V2 = _m2
+    DT.MODEL_V2, DT.MODEL_V3 = _m2, _m3
 os.environ["MS_BOARD_MODEL"] = "v1"
 check("MS_BOARD_MODEL=v1：強制 v1", DT.pick_model() == (DT.MODEL_V1, DT.INFO_V1))
-os.environ.pop("MS_BOARD_MODEL")
+os.environ["MS_BOARD_MODEL"] = "v2"
 check("BoardDetector(只給 v1 模型檔)：說明檔照檔名配對", DT.BoardDetector(DT.MODEL_V1).info_path == DT.INFO_V1)
 
 a8 = sync("iphone8", "094")
@@ -349,7 +351,10 @@ check("殘血但沒有愛心：照原本的情境，why 寫明", nh is not None 
       nh and (nh["mode"], nh["why"][:120]))
 dwl = dict(l8, damage_walls=[{"side": "top", "lo": x0u, "hi": x1u, "v": 0.9}])
 bd, _ = SM.decide(t8, dwl, "pierce", (), 1, b8, F8, 750 / 1334)
-check("why 寫明傷害壁已算進扣分", bd is not None and "傷害壁 1 段已算進扣分" in bd["why"], bd and bd["why"][-80:])
+# 2026-12-10：撞兩個隊友（combo）那層不看傷害壁，why 要照實寫「撞兩個隊友那層不看」；plan 來的層才寫「已算進扣分」
+check("why 寫明傷害壁（combo：那層不看；其他模式：已算進扣分）",
+      bd is not None and (("傷害壁 1 段：撞兩個隊友那層不看" in bd["why"] and "已算進扣分" not in bd["why"]) if bd["mode"] == "combo"
+                          else "傷害壁 1 段已算進扣分" in bd["why"]), bd and (bd["mode"], bd["why"][-80:]))
 if HAS_V2:
     rows = {r["key"]: r for r in json.load(open(os.path.join(FX, "smart_1207", "shots.json"), encoding="utf-8"))}
     r02 = rows["200037_002"]

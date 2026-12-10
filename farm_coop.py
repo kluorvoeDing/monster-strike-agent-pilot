@@ -223,9 +223,33 @@ def player_balls(items: List[Dict[str, Any]], seen: Dict[int, Any], h: int = V.R
 
 
 def turn_balls(dev_name: str, eyes: Any, seen_now: Dict[int, Any], t_cap: float) -> Dict[int, Any]:
-    """這一回合看得到的球 {第幾顆: (x, y, 截圖時間, 哪一台)}。"""
-    own = {n: (b[0], b[1], b[2], dev_name) for n, b in eyes.balls().items()}
-    return {**board_balls(dev_name, seen_now, t_cap, eyes.turn_t), **own}
+    """這一回合看得到的球 {第幾顆: (x, y, 截圖時間, 哪一台)}。自己 eyes 記的優先；
+    但 ONNX消除法（BE.ELIM_SRC，推出來的、不是看到的）只補空位：兩人房另一台這一回合真的看到（球號／文字）的那顆不蓋掉。
+    消除法的位置記在截圖時間 − 1 ms，不在 seen_now（== t_cap），所以也不會寫進共用的 BOARD。"""
+    board = board_balls(dev_name, seen_now, t_cap, eyes.turn_t)
+    own = {n: (b[0], b[1], b[2], dev_name) for n, b in eyes.balls().items()
+           if not (n in board and len(b) > 3 and b[3] == BE.ELIM_SRC)}
+    return {**board, **own}
+
+
+def ball_srcs(dev_name: str, eyes: Any, balls: Dict[int, Any]) -> Dict[str, str]:
+    """balls（turn_balls 合併後）每一顆的位置從哪來（shots.jsonl 的 src）：是自己 eyes 記的那一筆才用它的來源
+    （球號／文字／ONNX消除法…）；兩人房另一台看到的寫「另一台（裝置）」，不會把被蓋掉的消除法寫成來源。"""
+    out: Dict[str, str] = {}
+    for n, b in balls.items():
+        p = eyes.pos.get(n)
+        if b[3] != dev_name:
+            out[str(n)] = f"另一台（{b[3]}）"
+        elif p and (p[2] == b[2] or p[3] != BE.ELIM_SRC):   # 消除法只有真的是這一筆才寫（防萬一被共用位置蓋掉時誤記）
+            out[str(n)] = p[3]
+    return out
+
+
+def new_eyes(dev: Any) -> Any:
+    """這一場的 Eyes：ONNX消除法的日誌（訊息自己帶 [裝置]）寫進 event.log（log 晚綁定：測試換掉 log 也收得到）。"""
+    eyes = BE.Eyes(dev.name, dev.rect if hasattr(dev, "rect") else D.GAME_RECTS[dev.name])
+    eyes.log = lambda m: log(m)
+    return eyes
 
 
 route_shot = TC.plan_route
@@ -286,7 +310,7 @@ def _play_round(dev: Any, acc: Dict[str, Any], key: str, mem: Dict[str, Any], re
     last_tap, same_tap, last_tap_t, looks = None, 0, 0.0, 0
     last_shot = 0.0
     shot_slot: Optional[int] = None       # 上一發是哪一顆；確定輪到別顆就清掉
-    eyes = BE.Eyes(dev.name, dev.rect if hasattr(dev, "rect") else D.GAME_RECTS[dev.name])
+    eyes = new_eyes(dev)
     guard = TG.TapGuard()                 # 同一點第 5 次、兩點交替第 5 輪（screen 沒換）就停，那一下不送出
     kept: set = set()
     prev = time.time()
@@ -541,8 +565,9 @@ def _play_round(dev: Any, acc: Dict[str, Any], key: str, mem: Dict[str, Any], re
                 if not dev.cheap_look:
                     time.sleep(0.4)              # 等球停的時候也要留間隔：主手機、iPad 截圖太密會發燙
                 continue
-            if turn not in balls and now - mem.get("zoom_t", 0.0) > 2.5:
-                # 自己的球標籤被特效蓋住：戰場放大 2 倍再辨識一次（同刷羈絆；同一張截圖，不多拍）
+            if (turn not in balls or ball_srcs(dev.name, eyes, balls).get(str(turn)) == BE.ELIM_SRC) and now - mem.get("zoom_t", 0.0) > 2.5:
+                # 自己的球標籤被特效蓋住：戰場放大 2 倍再辨識一次（同刷羈絆；同一張截圖，不多拍）。
+                # 位置是 ONNX消除法 推的也再放大一次：讀到 1st～4th／1P～4P 就蓋過它（消除法記在這張 − 1 ms）
                 mem["zoom_t"] = now
                 try:
                     z = drop_shared_labels(D.zoom_items(dev.last_png, dev.rect))
@@ -572,10 +597,14 @@ def _play_round(dev: Any, acc: Dict[str, Any], key: str, mem: Dict[str, Any], re
                 route = pick["route"]
                 p_, q_ = F.pull_deg(pick["deg"], dev.aspect())
                 text = pick["why"] + (f" {RP.describe(route)}" if route and pick["kind"] != "smart" else "") + (f"（{pick['fallback']}）" if pick["fallback"] else "")   # smart 的 why 已含說明，它的 route 格式 describe 讀不了
-                rec.fire(turn, p_, q_, int(tgt["shot_ms"]), text, balls, turn, balls, True,
+                srcs = ball_srcs(dev.name, eyes, balls)
+                if F.elim_used(srcs.get(str(turn))):
+                    text += F.ELIM_NOTE          # 這一發的球位置是 ONNX消除法 推的：why、src 都查得到
+                # seen 只放真的看到的球（消除法推的拿掉；出手用的位置照樣在 balls，來源在 src）
+                rec.fire(turn, p_, q_, int(tgt["shot_ms"]), text, balls, turn, F.real_seen(balls, srcs), True,
                          {"battle": battle_no(items), "aim": tgt["aim"], "kind": pick["kind"], "target": pick["target"],
                           "fallback": pick["fallback"], "route": route, "turn_how": eyes.how,
-                          "src": {str(n): b[3] for n, b in eyes.pos.items() if n in balls}})
+                          "src": srcs})
                 dev.drag(p_, q_, int(tgt["shot_ms"]), f"發射：{text}")
                 last_shot, shot_slot = time.time(), turn
                 eyes.fired(turn, balls.get(turn))

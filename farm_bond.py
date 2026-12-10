@@ -39,7 +39,7 @@ import shot_log  # noqa: E402
 import tactics as TC  # noqa: E402
 import orb_ledger  # noqa: E402
 from bond_devices import open_device, Device, MSCTL_DIR, TEAM_NAME_Y  # noqa: E402
-from ms.battle.loop import AIM_FRESH_S, deck_slot  # noqa: E402
+from ms.battle.loop import AIM_FRESH_S, ELIM_NOTE, deck_slot, elim_used, real_seen  # noqa: E402
 if MSCTL_DIR not in sys.path:
     sys.path.insert(0, MSCTL_DIR)   # msctl.Phone（兩台小帳各一個）
 
@@ -439,7 +439,8 @@ def shoot(dev: Device, items: List[Dict[str, Any]], mem: Dict[str, Any], slots: 
     balls = eyes.ready(shot_t, AIM_FRESH_S, again)
     if again and me not in balls:
         return False                     # 上一發之後還沒有連續兩張看到球停住：可能還在飛
-    if me not in balls and dev.last_png and time.time() - mem.get("zoom_t", 0) > 2.5:
+    # 位置是 ONNX消除法 推的也再放大一次：讀到 1st～4th／1P～4P 就蓋過它（消除法記在 seen_t − 1 ms，my_balls／add_text 都收比它新的）
+    if (me not in balls or elim_used(balls[me][3])) and dev.last_png and time.time() - mem.get("zoom_t", 0) > 2.5:
         mem["zoom_t"] = time.time()      # 球號被特效蓋住：戰場放大 2 倍再辨識一次（同一張截圖，不多拍）
         try:
             extra = [i for i in D.zoom_items(dev.last_png, dev.rect)
@@ -472,11 +473,12 @@ def shoot(dev: Device, items: List[Dict[str, Any]], mem: Dict[str, Any], slots: 
     ex, ey = ax - ux * pull / asp, ay - uy * pull
     ex, ey = min(max(ex, 0.06), 0.94), min(max(ey, 0.06), 0.94)
     luc = pick["target"] in (mem.get("lucifers") or ())
-    text = f"{me}P -> {pick['target']}P{'（路西法）' if luc else '（隊友）'}"
+    text = f"{me}P -> {pick['target']}P{'（路西法）' if luc else '（隊友）'}" + (ELIM_NOTE if me in balls and elim_used(balls[me][3]) else "")
     rec = mem.get("rec")
     if rec:
         seen = {n: (b[0], b[1], b[2], dev.name) for n, b in balls.items()}
-        rec.fire(me, (ax, ay), (ex, ey), int(c["shot_ms"]), text, seen, me, seen, True,
+        # seen 只放真的看到的球（消除法推的拿掉；出手用的位置照樣在 balls，來源在 src）
+        rec.fire(me, (ax, ay), (ex, ey), int(c["shot_ms"]), text, seen, me, real_seen(seen, {str(n): b[3] for n, b in balls.items()}), True,
                  {"aim": "lucifer", "kind": pick["kind"], "target": pick["target"], "fallback": pick["fallback"], "route": None,
                   "turn_how": eyes.how, "src": {str(n): b[3] for n, b in balls.items()}})
     dev.drag((ax, ay), (ex, ey), int(c["shot_ms"]), f"發射：{text}")
@@ -488,9 +490,17 @@ def shoot(dev: Device, items: List[Dict[str, Any]], mem: Dict[str, Any], slots: 
     return True
 
 
+def new_eyes(dev_name: str) -> Any:
+    """這一場的 Eyes：ONNX消除法的日誌（訊息自己帶 [裝置]）寫進 bond.log（log 晚綁定：測試換掉 log 也收得到）。
+    刷羈絆沒有跨裝置合併球位置：自己的 1P～4P／樣板（my_balls）記在 seen_t，一定蓋過記在 seen_t − 1 ms 的消除法。"""
+    eyes = BE.Eyes(dev_name, D.GAME_RECTS[dev_name])
+    eyes.log = lambda m: log(m)
+    return eyes
+
+
 def play_round(dev: Device, role: str, slots: List[int], expected_joiners: int = 0, my_name: str = "") -> Dict[str, Any]:
     """從目前畫面一路走到「打完回主選單」。回傳這一場的摘要。失敗丟 RoundFailed。"""
-    mem: Dict[str, Any] = {"eyes": BE.Eyes(dev.name, D.GAME_RECTS[dev.name]), "rec": shot_log.Recorder(dev, "bond", 4, log, images=False)}
+    mem: Dict[str, Any] = {"eyes": new_eyes(dev.name), "rec": shot_log.Recorder(dev, "bond", 4, log, images=False)}
     try:
         return _play_round(dev, role, slots, expected_joiners, my_name, mem)
     finally:

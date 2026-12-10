@@ -1,11 +1,13 @@
 """
-戰鬥盤面物件偵測（2026-12-07 board_v1.onnx：YOLO11n 8 類；2026-12-08 起優先用 board_v2.onnx：11 類）。只讀圖，不碰手機。
+戰鬥盤面物件偵測（2026-12-07 board_v1.onnx：YOLO11n 8 類；2026-12-08 起優先用 board_v2.onnx：11 類；
+2026-12-10 起 board_v3.onnx＋board_v3.json 都在時優先用 v3：v2 的 11 類照順序＋第 12 類 ally＝我方球的圓形本體）。只讀圖，不碰手機。
 
 執行期只用 onnxruntime、numpy、PIL（不 import torch／ultralytics）。模型、說明檔不存在或 onnxruntime 載入失敗時
 一律回空結果（BoardDetections.ok=False），不丟例外——呼叫端照舊走手做的判斷。
 
-模型選擇（pick_model）：assets/vision/board_v2.onnx＋board_v2.json 都在就用 v2，否則退回 board_v1。
-環境變數 MS_BOARD_MODEL＝v1／v2 可以強制指定（A/B 用；指定的那一版檔案不在就照預設順序退回）。board_v1.onnx 保留不刪。
+模型選擇（pick_model）：預設用「兩個檔都在」的最高版（v3 → v2 → v1）；v3 不在時和以前一樣是 v2 優先、退回 v1。
+環境變數 MS_BOARD_MODEL＝v1／v2／v3 可以強制指定（A/B 用；指定的那一版檔案不在就照預設順序退回）。board_v1.onnx 保留不刪。
+某一類能不能在某台用：class_usable(類別, 裝置)（json 的 unreliable_classes、unreliable_on_device；iPhone 7 當 iPhone 8 查）。
 
 輸入：`ms.battle.view.load(png, rect)` 的陣列（寬 750 的遊戲畫面，int16 或 uint8，RGB）。訓練圖就是這個陣列存成
 JPEG，再 letterbox（等比縮到長邊 640、灰 114 置中補邊）。這裡的前處理必須和訓練一模一樣（board_v*.json
@@ -40,19 +42,24 @@ MODEL_V1 = os.path.join(VISION, "board_v1.onnx")
 INFO_V1 = os.path.join(VISION, "board_v1.json")
 MODEL_V2 = os.path.join(VISION, "board_v2.onnx")
 INFO_V2 = os.path.join(VISION, "board_v2.json")
+MODEL_V3 = os.path.join(VISION, "board_v3.onnx")      # 2026-12-10：v2 的 11 類＋ally（還在訓練，檔案不在時照舊用 v2）
+INFO_V3 = os.path.join(VISION, "board_v3.json")
 V1_CLASSES = ("boss", "enemy", "weakpoint", "move_panel", "warp", "block", "mine", "gravity")   # 讀不到 json 時的保底
 
 
 def pick_model() -> Tuple[str, str]:
-    """(模型檔, 說明檔)：v2 兩個檔都在就用 v2，否則 v1。MS_BOARD_MODEL＝v1／v2 強制（那一版不齊就照預設順序）。"""
+    """(模型檔, 說明檔)：預設用兩個檔都在的最高版（v3 → v2 → v1）。MS_BOARD_MODEL＝v1／v2／v3 強制
+    （那一版不齊就照預設順序退回）。v3 不在時結果和以前一樣（v2 優先、MS_BOARD_MODEL=v1 用 v1）。"""
     want = os.environ.get("MS_BOARD_MODEL", "").strip().lower()
-    order = [(MODEL_V2, INFO_V2), (MODEL_V1, INFO_V1)]
-    if want == "v1":
-        order.reverse()
+    ver = {"v3": (MODEL_V3, INFO_V3), "v2": (MODEL_V2, INFO_V2), "v1": (MODEL_V1, INFO_V1)}
+    order = [ver["v3"], ver["v2"], ver["v1"]]
+    if want in ver:
+        order.remove(ver[want])
+        order.insert(0, ver[want])
     for m, i in order:
         if os.path.exists(m) and os.path.exists(i):
             return m, i
-    return order[-1]
+    return order[-1]                 # 都不齊：和以前一樣回順序最後一個（載入時失敗、回空結果）
 
 
 def _read_info(path: str) -> Dict[str, Any]:
@@ -93,6 +100,28 @@ def device_of(h: int) -> str:
         if a and abs(h - 750 / a) <= DEVICE_TOL:
             return "iphone8" if name == "iphone7" else name
     return ""
+
+
+def _dev_keys(device: Optional[str]) -> Tuple[str, ...]:
+    """unreliable_on_device 要查的鍵：裝置本身＋iPhone 7 當成 iPhone 8（device_of 也把 7 認成 8，兩種寫法都要擋）。"""
+    d = (device or "").strip()
+    return tuple(k for k in {d, "iphone8" if d == "iphone7" else ""} if k)
+
+
+def usable_in(info: Dict[str, Any], cls: str, device: Optional[str] = None) -> bool:
+    """說明檔 info（board_v*.json 的內容）有這一類，而且不在 unreliable_classes、也不在 unreliable_on_device[這台]。
+    device 給 PROFILES 的名字（iphone7／iphone8／main16pm／ipad）；空字串或 None＝只看全域的不可靠類別。"""
+    classes = tuple(str(c) for c in (info.get("classes") or ()))
+    if cls not in classes or cls in set(info.get("unreliable_classes") or ()):
+        return False
+    on_dev = info.get("unreliable_on_device") or {}
+    return not any(cls in set(on_dev.get(k) or ()) for k in _dev_keys(device))
+
+
+def class_usable(cls: str, device: Optional[str] = None) -> bool:
+    """共用偵測器（default()，也就是 detect() 用的那一個模型）的 json 裡，這一類能不能在這台用（usable_in）。
+    只讀說明檔，不載入 onnxruntime；說明檔讀不到就是 False。v1／v2 沒有 ally：class_usable("ally", …) 一律 False。"""
+    return default().usable(cls, device)
 
 
 def enabled() -> bool:
@@ -185,6 +214,17 @@ class BoardDetector:
         self._why = ""              # 載入失敗的原因（失敗一次就不再試，免得每一幀都重讀檔）
         self.conf: Dict[str, float] = {}
         self.iou = 0.5
+        self._info: Optional[Dict[str, Any]] = None
+
+    def info(self) -> Dict[str, Any]:
+        """這個偵測器的說明檔內容（只讀一次；讀不到是 {}）。不載入模型。"""
+        if self._info is None:
+            self._info = _read_info(self.info_path)
+        return self._info
+
+    def usable(self, cls: str, device: Optional[str] = None) -> bool:
+        """這個模型的這一類能不能在這台用（usable_in；只看說明檔）。"""
+        return usable_in(self.info(), cls, device)
 
     # ---------- 載入 ----------
     def _load(self) -> bool:

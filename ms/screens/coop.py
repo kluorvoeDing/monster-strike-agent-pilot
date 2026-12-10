@@ -280,6 +280,10 @@ def host_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Optional[A
 
 def join_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Optional[Action]:
     acc, tgt = mem["acc"], mem["acc"]["target"]
+    if screen != "room_list":
+        # 離開募集名單（房間、隊伍頁、房主關房…這些畫面不經過 joiner_step）：暗語連續錯誤、滑入的張數重算
+        mem.pop("pw_bad_n", None)
+        mem.pop("pw_slide_n", None)
     if screen in ("home", "room_list", "team", "lobby", "mp_filter"):
         mem["seen_home"] = True
     if screen in ("home", "mp_filter"):
@@ -295,11 +299,18 @@ def join_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Optional[A
         if acc.get("hold"):
             return wait("等下一步（不加入房間）")
         if "請設定3位數號碼" not in "".join(norm(i["text"]) for i in items):
-            if S.pw_box(items) and mem.get("pw_lock_on") is not False:
+            # 一直像在滑入（沒量過的版面）：joiner_step 等滿 PW_SLIDE_MAX 張（pw_slide_n）後會回到原本的判斷，
+            # 但這裡的「點房間」永遠要停穩才點、沒有自己的上限：等滿就停（安全），不往下走到別的點擊
+            if S.room_list_sliding(items) and mem.get("pw_slide_n", 0) >= S.PW_SLIDE_MAX:
+                return stop(f"募集名單：連續 {S.PW_SLIDE_MAX} 張以上都像還在滑入（版面沒量過？），不點房間，停止")
+            # 還在滑入：222、房間的位置都是偏的，不點房間（交給下面的 joiner_step 等停穩）
+            if S.pw_box(items) and mem.get("pw_lock_on") is not False and not S.room_list_sliding(items):
                 r = find_room(items, acc["host_name"], tgt, acc.get("host_full", ""))
                 if r["room"]:
                     mem["room_tapped"] = True
                     mem.pop("other_quest", None)
+                    mem.pop("pw_bad_n", None)
+                    mem.pop("pw_slide_n", None)
                     return tap(r["room"], f"募集名單：點 {acc['host_name']} 開的「{tgt['name']}」房間")
                 if r["host"]:
                     n = mem["other_quest"] = mem.get("other_quest", 0) + 1

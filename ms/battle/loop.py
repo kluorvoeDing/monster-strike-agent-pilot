@@ -153,11 +153,31 @@ NO_BASIS_S = 40.0          # 確定輪到自己，卻這麼久都找不到有依
 NO_TURN_S = 90.0           # 戰鬥中這麼久都認不出輪到誰（或出手後一直確定不了球停了沒）：停下來。友情技、SS 動畫可能要三、四十秒，所以留長一點
 LOOK_MAX_S = 5.0           # 兩張戰鬥畫面之間最多算這麼多秒到上面兩個時間（中間可能在處理別的事）
 ZOOM_S = 2.5               # 讀不到自己的球時，隔多久放大再辨識一次
+ELIM_NOTE = f"（位置：{BE.ELIM_SRC}）"   # 出手的球位置是 ONNX消除法 推的：why 加這段（shots.jsonl 的 why／src 都查得到；連線、刷羈絆共用）
 ROUND_TIMEOUT_S = 600
 # 每一發打什麼由 tactics.choose 決定：一定要有畫面上看得到的目標。2026-12-01 移除輪流角度和盲射
 # （training.log 共 22,348 次拉弓：22,013 次照輪流角度，另外 335 次是認不出輪到誰就拉；裡面包含重拉，不等於實際發射數）。
 
 STOP = threading.Event()
+
+
+def solo_eyes(dev_name: str, log_fn: Any) -> Any:
+    """單人用的 Eyes：ONNX消除法的日誌（Eyes._say，訊息自己帶 [裝置]）寫進這個流程的日誌 log_fn，不是 print。"""
+    e = BE.Eyes(dev_name, GAME_RECTS[dev_name])
+    e.solo = True
+    e.log = log_fn
+    return e
+
+
+def elim_used(src: Any) -> bool:
+    """這顆球的位置來源是 ONNX消除法（只補空位的最後手段）：出手要在 why 註明，也要再放大辨識一次看能不能蓋過它。"""
+    return src == BE.ELIM_SRC
+
+
+def real_seen(balls: Dict[Any, Any], srcs: Dict[str, Any]) -> Dict[Any, Any]:
+    """shots.jsonl 的 seen／after.balls 只放真的看到的球：拿掉 ONNX消除法推出來的（srcs：{"第幾顆": 來源}）。
+    出手用的位置照樣寫在 balls，來源寫在 src（單人、連線、刷羈絆共用）。"""
+    return {n: v for n, v in balls.items() if not elim_used(srcs.get(str(n)))}
 
 
 # ---------- 一關 ----------
@@ -221,8 +241,7 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
     last_tap, same_tap, last_tap_t = None, 0, 0.0
     guard = TG.TapGuard()               # 連點沒進展即停：同一點第 5 次、兩點交替第 5 輪（screen 沒換）就停（ms/battle/tap_guard.py）
     fired_slot, fired_t = None, 0.0
-    eyes = BE.Eyes(dev.name, GAME_RECTS[dev.name])
-    eyes.solo = True
+    eyes = solo_eyes(dev.name, log_)
     # 「在戰鬥中、可以出手卻沒出手」累計了幾秒：認不出輪到誰（lost_s）、找不到有依據的目標（stuck_s）。
     # 真的出手或確定換人才歸零，偶爾認不出一張不會歸零；暫停、載入、過場、等使用者選擇都不算（2026-12-01 審查）。
     lost_s = stuck_s = zoom_t = battle_prev = 0.0
@@ -401,7 +420,8 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
                 if FT.KEY in mem:
                     FT.on_end(dev, mem, rec, wave, log_)  # 弱關 BOSS 友情試打：這一刻量停球後的 BOSS 血條（只量一次）
             other = slot if slot and slot != fired_slot else None
-            rec.observe({n: (p[0], p[1], p[2], dev.name) for n, p in eyes.balls().items()} if other else {}, other, battle)
+            rec.observe({n: (p[0], p[1], p[2], dev.name) for n, p in eyes.balls().items() if not elim_used(p[3])} if other else {},
+                        other, battle)          # 停球位置只記真的看到的（消除法推的不算）
             if slot is None:
                 lost_s += waited
                 if lost_s >= NO_TURN_S:               # 半自動的 waited 一直是 0，不會停
@@ -430,7 +450,8 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
                     dev.keep("no_turn")
                     raise RoundFailed(f"第 {slot} 顆出手後累計 {NO_TURN_S:.0f} 秒都確定不了球停了沒，不亂射，停下來")
                 continue
-            if slot not in balls and now - zoom_t > ZOOM_S and dev.last_png:
+            # 消除法的位置也再放大辨識一次：讀到 1st～4th 就蓋過它（add_text 只收比它新的，消除法記在這張 − 1 ms）
+            if (slot not in balls or elim_used(balls[slot][3])) and now - zoom_t > ZOOM_S and dev.last_png:
                 zoom_t = now
                 try:
                     if eyes.add_text(D.zoom_items(dev.last_png, GAME_RECTS[dev.name]), t_cap):
@@ -524,6 +545,8 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
             lost_s = stuck_s = 0.0
             mem.pop("no_basis_why", None)
             src = balls[slot][3] if slot in balls else ""
+            if elim_used(src):
+                how += ELIM_NOTE             # 離線檢討找得到這一發（src 也寫 ONNX消除法）
             ss_done = False
             # 半自動：只有使用者這一發勾了 SS 才放（不看關卡的自動 SS 設定）；全自動：關卡開了 ss 而且是 BOSS 戰（ss_boss）
             # 友情試打那一發（friend.phase＝trial）也不放 SS：要量的是友情本身的傷害
@@ -548,7 +571,7 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
             fr = {"friend": pick["friend"]} if pick.get("friend") else {}       # 友情試打的紀錄（範圍外沒有這個鍵，紀錄和以前一樣）
             if fr:
                 fr["friend"]["ss"] = ss_done
-            rec.fire(slot, a, b, shot_ms, how, seen, slot, seen, True,
+            rec.fire(slot, a, b, shot_ms, how, seen, slot, real_seen(seen, {str(n): p[3] for n, p in balls.items()}), True,
                      {"battle": battle, "aim": aim, "kind": pick["kind"], "target": pick["target"], "fallback": pick["fallback"],
                       "route": pick["route"], "turn_how": eyes.how, "src": {str(n): p[3] for n, p in balls.items()}, "ss": ss_done, **fr})
             eyes.opening = eyes.fresh = False

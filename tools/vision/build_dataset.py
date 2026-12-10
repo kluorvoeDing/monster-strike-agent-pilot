@@ -22,6 +22,13 @@ v2（2026-12-08，11 類跨機混合資料集；v1 流程與輸出完全不動�
   python3 tools/vision/build_dataset.py --version v2                建 ml_work/dataset_v2/pool/*.jpg ＋ manifest.json
   python3 tools/vision/build_dataset.py --version v2 --pilot 12     另寫 ml_work/dataset_v2/pilot.json（先導 12 張）
   （只動 ml_work/dataset_v2/；不碰 ml_work/images、meta.json、dataset/、labels_raw/。）
+
+v3（2026-12-10，12 類＝v2＋ally；v1／v2 流程與輸出完全不動）：
+  python3 tools/vision/build_dataset.py --version v3 --dry-run      只統計
+  python3 tools/vision/build_dataset.py --version v3 --pilot 12     建 ml_work/dataset_v3/pool＋manifest.json＋holdout_groups.json＋pilot.json，
+                                                                    並把新選的原圖追加進 ml_work/curated_pool（manifest 同格式）
+  v3 = v2 的 729 張（pool 逐位元組複製、沿用 v2 train/val）＋ 12/9 20:00 起聖誕活動四台連線的新圖（每台 --quota-per-dev，預設 60）
+     ＋ bond 保留房間的圖。split_group＝連線房間；13 個「找不到自己的球」所在房間一律 val。
   v2 = v1 的 560 張（沿用 v1 的 train/val）＋ 新抽的 main16pm／ipad／補挑稀有類戰鬥圖；所有圖一律用該裝置 rect 重新裁成寬 750。
   還沒標註的圖放在 pool/，不放進 images/{train,val}（沒標註的圖會被 ultralytics 當背景）；images/labels 由 convert 產生。
 """
@@ -918,6 +925,438 @@ def atomic_write(path: str, obj: Any) -> None:
     os.replace(tmp, path)
 
 
+# =====================================================================================================================
+# v3（2026-12-10，12 類＝v2 的 11 類＋ally）。只新增，不動上面 v1／v2 的函式與輸出。
+# v3 = v2 的 729 張（pool jpg 逐位元組複製、沿用 v2 的 train/val）＋ 12/9 20:00 起聖誕活動（xmas_king／xmas_queen）四台連線的新圖
+#      ＋ 2 個 bond 保留場次的圖。新圖照 v2 同一條路（view.load、各裝置 rect、寬 750、JPEG 95）裁切。
+# 防洩漏：四台連線同一場的 run id 不同（開始時間差最多約 80 秒），所以 split_group 以「連線房間」為單位（開始時間相距 >COOP_GAP_S 才算下一場）；
+#        13 個「找不到自己的球」失敗所在的房間一律進 val（holdout_groups.json），convert v3 也會再檢查一次。
+# =====================================================================================================================
+CLASSES_V3 = CLASSES_V2 + ["ally"]                                   # 0～10 與 v2 相同，11 新增
+V3_DIR = os.path.join(WORK, "dataset_v3")
+V3_POOL = os.path.join(V3_DIR, "pool")
+V3_MANIFEST = os.path.join(V3_DIR, "manifest.json")
+V3_PILOT = os.path.join(V3_DIR, "pilot.json")
+V3_HOLDOUT = os.path.join(V3_DIR, "holdout_groups.json")
+V2_DIR_POOL = V2_POOL
+CURATED = os.path.join(WORK, "curated_pool")
+V3_SINCE = "20261209-200000"
+V3_UNTIL = "20261210-060000"   # 上限：聖誕活動到 12/18 還會繼續跑，重建 v3 時不能把之後的 run 也收進來（選圖會變）
+V3_STAGES = ("xmas_king", "xmas_queen")
+V3_QUOTA_PER_DEV = 60
+COOP_GAP_S = 120          # 秒：連線開始時間（ev:start）和前一筆相距超過這個，算下一個房間（同房四台最多差約 80 秒，房間之間 3～4 分鐘）
+BOND_V3_TAGS = re.compile(r"^(battle4p|unknown|noaim.*|no_target.*)$")
+BOND_SESSION_LEAD_S = 15   # 秒：bond 保留房間的圖＝[該房最早 run id 時間－15 秒, 下一房最早 run id 時間－15 秒)（run id 約在進大廳時，四台差 <20 秒）
+TOP_BALL_U = 60.0          # 球心離 field 上緣（球心可到的最高處）這麼近（u）算「貼著上牆／BOSS 血條下」
+BOARD_V2_ONNX = os.path.join(HERE, "assets", "vision", "board_v2.onnx")
+PRESCORE_CONF = 0.30
+# 13 個「找不到自己的球」失敗（2026-12-10，event.log／bond.log）。之後要拿來驗證引擎功能，所在房間一律進 val。
+V3_HOLDOUTS = [("event.log", "2026-12-10 00:15:59", "iphone7"), ("event.log", "2026-12-10 00:28:57", "iphone7"),
+               ("event.log", "2026-12-10 00:56:32", "main16pm"), ("event.log", "2026-12-10 01:03:17", "main16pm"),
+               ("event.log", "2026-12-10 01:08:01", "ipad"), ("event.log", "2026-12-10 01:17:52", "ipad"),
+               ("event.log", "2026-12-10 01:46:45", "ipad"), ("event.log", "2026-12-10 01:57:09", "iphone8"),
+               ("event.log", "2026-12-10 02:04:35", "iphone8"), ("event.log", "2026-12-10 02:05:10", "ipad"),
+               ("event.log", "2026-12-10 02:09:05", "iphone8"),
+               ("bond.log", "2026-12-10 03:43:11", "ipad"), ("bond.log", "2026-12-10 05:08:14", "iphone8")]
+
+
+def _jsonl(path: str) -> List[Dict[str, Any]]:
+    out = []
+    if os.path.exists(path):
+        for line in open(path, encoding="utf-8"):
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                continue
+    return out
+
+
+def _run_epoch(run: str) -> float:
+    import time
+    return time.mktime(time.strptime(run, "%Y%m%d-%H%M%S"))
+
+
+def _cluster(items: List[Tuple[float, str, str]], gap: float) -> Dict[str, str]:
+    """[(時間, run, 裝置)] → {run: 房間名（最早的 run）}。依時間排序，和前一筆相距 > gap 就開新房間。"""
+    rooms: Dict[str, str] = {}
+    cur: Optional[str] = None
+    last = -1e18
+    members: Dict[str, List[Tuple[str, str]]] = defaultdict(list)
+    for t, run, dev in sorted(items):
+        if cur is None or t - last > gap:
+            cur = run
+        last = t
+        rooms[run] = cur
+        members[cur].append((run, dev))
+    for room, mem in members.items():
+        devs = Counter(d for _r, d in mem)
+        if any(n > 1 for n in devs.values()):
+            # 同一台在一個房間出現兩次：分群太寬（保守：仍合成一組，不會洩漏，只是組比較大）
+            print(f"!! 房間 {room} 同一台出現多次：{dict(devs)}（仍視為同一組）")
+    return rooms
+
+
+def v3_event_rooms() -> Tuple[Dict[Tuple[str, str], Dict[str, Any]], Dict[str, str]]:
+    """runs.jsonl → ({(run, 裝置): {stage, start, end}}, {run: 房間})；只收 V3_SINCE 之後、聖誕兩關。"""
+    runs: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for r in _jsonl(os.path.join(SHOTS, "runs.jsonl")):
+        run, dev = r.get("run") or "", r.get("dev")
+        if run < V3_SINCE or run >= V3_UNTIL or r.get("stage") not in V3_STAGES or dev not in DEV_SIZE:
+            continue
+        d = runs.setdefault((run, dev), {"stage": r["stage"], "start": None, "end": None, "result": None})
+        if r.get("ev") == "start":
+            d["start"] = r["t"] if d["start"] is None else min(d["start"], r["t"])
+        elif r.get("ev") == "end":
+            d["end"] = r["t"] if d["end"] is None else max(d["end"], r["t"])
+            d["result"] = r.get("result")
+    items = [(d["start"] if d["start"] is not None else _run_epoch(run), run, dev) for (run, dev), d in runs.items()]
+    return runs, _cluster(items, COOP_GAP_S)
+
+
+def v3_bond_rooms() -> Tuple[Dict[Tuple[str, str], Dict[str, Any]], Dict[str, str]]:
+    """bond 的 run 只在 shots.jsonl（每發一筆）→ ({(run, 裝置): {first, last}}, {run: 房間})；只收 12/10。"""
+    runs: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for r in _jsonl(os.path.join(SHOTS, "shots.jsonl")):
+        run, dev = r.get("run") or "", r.get("dev")
+        if r.get("stage") != "bond" or not run.startswith("20261210") or dev not in DEV_SIZE:
+            continue
+        d = runs.setdefault((run, dev), {"first": r["t"], "last": r.get("t_end") or r["t"]})
+        d["first"] = min(d["first"], r["t"])
+        d["last"] = max(d["last"], r.get("t_end") or r["t"])
+    items = [(_run_epoch(run), run, dev) for (run, dev) in runs]
+    return runs, _cluster(items, COOP_GAP_S)
+
+
+def v3_holdouts(ev_runs: Dict[Tuple[str, str], Dict[str, Any]], ev_rooms: Dict[str, str],
+                bd_runs: Dict[Tuple[str, str], Dict[str, Any]], bd_rooms: Dict[str, str]) -> List[Dict[str, Any]]:
+    """每個失敗時間＋裝置 → 所在 run 與房間（split_group）。event：該台 start ≤ t ≤ end+5 秒、run 在 12/10；
+    bond：該台 shots.jsonl 裡 run id 時間 ≤ t 的最後一場（10 分鐘內）。對不上就停。"""
+    import time
+    out = []
+    for log, ts, dev in V3_HOLDOUTS:
+        t = time.mktime(time.strptime(ts, "%Y-%m-%d %H:%M:%S"))
+        hit = None
+        if log == "event.log":
+            for (run, d), v in ev_runs.items():
+                if d == dev and run.startswith("20261210") and v["start"] is not None and v["start"] <= t \
+                        and (v["end"] is None or t <= v["end"] + 5):
+                    hit = (run, v["stage"], "coop:" + ev_rooms[run])
+        else:
+            best = None                      # 該台 run id 時間（開場）≤ t 的最後一場，且 10 分鐘內
+            for (run, d), v in bd_runs.items():
+                t0 = _run_epoch(run)
+                if d == dev and t0 <= t and t - t0 <= 600:
+                    if best is None or t0 > best[1]:
+                        best = (run, t0)
+            if best:
+                hit = (best[0], "bond", "bond:" + bd_rooms[best[0]])
+        if not hit:
+            sys.exit(f"保留場次對不上：{log} {ts} {dev}")
+        out.append({"log": log, "time": ts, "dev": dev, "run": hit[0], "stage": hit[1], "split_group": hit[2]})
+    return out
+
+
+def v3_candidates(ev_runs: Dict[Tuple[str, str], Dict[str, Any]], ev_rooms: Dict[str, str],
+                  bd_rooms: Dict[str, str], hold: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """新圖候選：聖誕兩關的 shots before／after（四台）＋ bond 保留房間的戰鬥圖（四台）。"""
+    out: List[Dict[str, Any]] = []
+    hold_runs = {(h["run"], h["dev"]) for h in hold}
+    for dev in ("main16pm", "ipad", "iphone8", "iphone7"):
+        for p in sorted(glob.glob(os.path.join(SHOTS, dev, "*.jpg"))):
+            m = re.match(r"(\d{8}-\d{6})_(\d+)_(before|after)\.jpg$", os.path.basename(p))
+            if not m or (m.group(1), dev) not in ev_runs:
+                continue
+            run, nnn, kind = m.groups()
+            stage = ev_runs[(run, dev)]["stage"]
+            grp = f"{stage}__{dev}-{run}"
+            out.append({"path": p, "src": os.path.relpath(p, HERE), "source": "shots_" + stage, "stratum": dev, "dev": dev,
+                        "group": grp, "stem": f"{grp}__{nnn}" + ("" if kind == "before" else "-after"), "run": run,
+                        "kind": kind, "stage": stage, "split_group": "coop:" + ev_rooms[run],
+                        "forced": (run, dev) in hold_runs})
+    # bond 保留房間：該房間最早 run id 時間往前 BOND_SESSION_LEAD_S 秒，到下一個房間最早 run id 往前同樣秒數為止
+    rooms = sorted({(_run_epoch(r), r) for r in set(bd_rooms.values())})
+    hold_bond = {h["split_group"][5:]: h for h in hold if h["split_group"].startswith("bond:")}
+    for i, (t0, room) in enumerate(rooms):
+        if room not in hold_bond:
+            continue
+        lo = t0 - BOND_SESSION_LEAD_S
+        hi = rooms[i + 1][0] - BOND_SESSION_LEAD_S if i + 1 < len(rooms) else t0 + 600
+        for dev in ("main16pm", "ipad", "iphone8", "iphone7"):
+            for p in sorted(glob.glob(os.path.join(BOND, dev, "1210-*"))):
+                fn = os.path.basename(p)
+                ts = _ts_from_name(fn)
+                if not ts or not fn.lower().endswith(EXTS) or not BOND_V3_TAGS.match(_bond_tag(fn)):
+                    continue
+                if lo <= ts.timestamp() < hi:
+                    out.append({"path": p, "src": os.path.relpath(p, HERE), "source": "bond_" + dev, "stratum": dev, "dev": dev,
+                                "group": "bond__" + dev, "stem": f"bond__{dev}__{gid_safe(os.path.splitext(fn)[0])}",
+                                "run": room, "kind": "bond", "stage": "bond", "split_group": "bond:" + room, "forced": True})
+    dup = [s for s, n in Counter(c["stem"] for c in out).items() if n > 1]
+    assert not dup, f"stem 撞名：{dup[:5]}"
+    return out
+
+
+_PRESCORE: Dict[str, Any] = {}
+
+
+def v3_feature(c: Dict[str, Any]) -> Dict[str, Any]:
+    """v2_feature（戰鬥判斷、空盤面、縮圖）＋ 球號（找到幾顆、有沒有貼著上牆）＋ board_v2.onnx 預掃（只拿來排序挑圖，不是標註）。"""
+    res = v2_feature(c)
+    if res.get("err") or not res.get("ok"):
+        return res
+    a = V.load(c["path"], tuple(res["rect"]))
+    h = a.shape[0]
+    try:
+        labs = V.find_labels(a)
+    except Exception as e:  # noqa: BLE001
+        labs = {}
+        res["label_err"] = f"{type(e).__name__}"
+    fy0 = PROFILES[res["profile"]]["field"][2] * h
+    res["n_balls"] = len(labs)
+    res["top_ball"] = any(v[1] * h < fy0 + TOP_BALL_U for v in labs.values())
+    pre: Dict[str, int] = {}
+    if os.path.exists(BOARD_V2_ONNX):
+        if "m" not in _PRESCORE:
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            from onnx_board import OnnxBoard
+            _PRESCORE["m"] = OnnxBoard(BOARD_V2_ONNX, threads=1)
+        for d in _PRESCORE["m"].detect(a, PRESCORE_CONF):
+            pre[d["cls"]] = pre.get(d["cls"], 0) + 1
+    res["prescore"] = pre
+    return res
+
+
+def v3_priority(c: Dict[str, Any]) -> float:
+    """挑圖優先分數：傷害壁／地雷／盾牌（board_v2 預掃）、球貼著上牆或四顆沒找齊（球號被 BOSS 血條蓋住）。"""
+    p = c.get("prescore") or {}
+    s = 1.5 * min(2, p.get("damage_wall", 0)) + 1.0 * min(3, p.get("mine", 0)) + 1.0 * min(2, p.get("shield", 0))
+    s += 0.3 * min(2, p.get("gravity", 0)) + 0.3 * min(2, p.get("heart", 0))
+    s += 1.5 if c.get("top_ball") else 0.0
+    s += 1.0 if c.get("n_balls", 4) < 4 else 0.0
+    return s
+
+
+def v3_save(c: Dict[str, Any]) -> str:
+    a = V.load(c["path"], tuple(c["rect"]))
+    Image.fromarray(np.clip(a, 0, 255).astype(np.uint8)).save(os.path.join(V3_POOL, c["stem"] + ".jpg"), quality=JPEG_Q)
+    return c["stem"]
+
+
+def _sha1(p: str) -> str:
+    import hashlib
+    h = hashlib.sha1()
+    with open(p, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def v3_curated_copy(new: List[Dict[str, Any]]) -> Tuple[int, int]:
+    """新選的原圖複製到 ml_work/curated_pool/<裝置>/<類別>/（shots → event_xmas/shots_<檔名>；bond → battle/bond_<檔名>），
+    manifest.json 用現有格式追加（entries 同欄位；summary.by_device_category／total_files／total_bytes 重算；note 保留）。
+    不重跑 ml_work/curate_pool.py（它會改寫 manifest 格式、把 12/8 手動刪掉的 22 張 main16pm _end 加回來）。"""
+    mp = os.path.join(CURATED, "manifest.json")
+    man = json.load(open(mp, encoding="utf-8")) if os.path.exists(mp) else {"summary": {}, "entries": []}
+    ent = {e["dst"]: e for e in man.get("entries", [])}
+    copied = skipped = 0
+    for c in new:
+        fn = os.path.basename(c["path"])
+        if c["kind"] == "bond":
+            cat, name, kind = "battle", "bond_" + re.sub(r"\[(\d+)\]", r"_\1", fn), "bond"
+        else:
+            cat, name, kind = "event_xmas", "shots_" + fn, "shots"
+        dst_abs = os.path.join(CURATED, c["dev"], cat, name)
+        dst = os.path.relpath(dst_abs, HERE)
+        sha = _sha1(c["path"])
+        if os.path.isfile(dst_abs) and _sha1(dst_abs) == sha:
+            skipped += 1
+        else:
+            os.makedirs(os.path.dirname(dst_abs), exist_ok=True)
+            shutil.copyfile(c["path"], dst_abs + ".part")
+            os.replace(dst_abs + ".part", dst_abs)
+            copied += 1
+        W, H = c["src_size"]
+        ent[dst] = {"dst": dst, "src": c["src"], "sha1": sha, "device": c["dev"], "category": cat, "classes": [],
+                    "source_kind": kind, "width": W, "height": H, "v3_stem": c["stem"], "stage": c["stage"]}
+    out = sorted((e for e in ent.values() if os.path.isfile(os.path.join(HERE, e["dst"]))), key=lambda e: e["dst"])
+    summ: Dict[str, Dict[str, int]] = defaultdict(lambda: {"files": 0, "bytes": 0})
+    for e in out:
+        k = f"{e['device']}/{e['category']}"
+        summ[k]["files"] += 1
+        summ[k]["bytes"] += os.path.getsize(os.path.join(HERE, e["dst"]))
+    s = dict(man.get("summary") or {})
+    s["by_device_category"] = dict(sorted(summ.items()))
+    s["total_files"] = len(out)
+    s["total_bytes"] = sum(v["bytes"] for v in summ.values())
+    s["note_v3"] = "2026-12-10: build_dataset.py --version v3 追加聖誕活動（event_xmas）與 bond 保留場次（battle/bond_1210-*）原圖"
+    man.update(generated=datetime.datetime.now().isoformat(timespec="seconds"), count=len(out), summary=s, entries=out)
+    atomic_write(mp, man)
+    return copied, skipped
+
+
+def v3_pick_pilot(n: int, images: List[Dict[str, Any]]) -> None:
+    """先導：亮色／火傷害壁、地雷多、球貼上牆、盾牌、舊圖 2 張、髒標 bond__20261104-224806__iphone8-162。各挑不同房間。"""
+    sel: List[Dict[str, Any]] = []
+    used = set()
+    new = sorted([i for i in images if i["origin"] == "new"], key=lambda i: i["stem"])
+    rng = random.Random(7)
+    rng.shuffle(new)
+
+    def grab(cands: List[Dict[str, Any]], m: int, tag: str) -> None:
+        got = 0
+        for i in cands:
+            if got >= m:
+                break
+            if i in sel or (i["split_group"], i["dev"]) in used:
+                continue
+            sel.append(dict(i, pilot_why=tag))
+            used.add((i["split_group"], i["dev"]))
+            got += 1
+    pre = lambda i, k: (i.get("prescore") or {}).get(k, 0)   # noqa: E731
+    grab([i for i in new if i.get("stage") == "xmas_queen" and pre(i, "damage_wall")] +
+         [i for i in new if i.get("stage") == "xmas_queen"], 3, "亮色傷害壁（queen）")
+    grab([i for i in new if i["dev"] == "ipad" and i.get("stage") == "xmas_king"], 2, "iPad king（火牆／重力）")
+    grab(sorted(new, key=lambda i: -pre(i, "mine")), 2, "地雷多")
+    grab([i for i in new if i.get("top_ball")] + [i for i in new if i.get("n_balls", 4) < 4], 2, "球貼上牆")
+    grab(sorted(new, key=lambda i: -pre(i, "shield")), 1, "盾牌")
+    old = sorted([i for i in images if i["origin"] != "new"], key=lambda i: i["stem"])
+    dirty = [i for i in old if i["stem"] == "bond__20261104-224806__iphone8-162"]
+    grab(dirty, 1, "髒標 gravity r≈335")
+    grab([i for i in old if "warp" in i["stem"] or i.get("v1_category") == "reizetsu"], 1, "舊圖 warp")
+    grab([i for i in old if i.get("dev") == "main16pm"], max(0, n - len(sel)), "舊圖 main16pm")
+    atomic_write(V3_PILOT, {"n": len(sel), "stems": [i["stem"] for i in sel],
+                            "detail": [{"stem": i["stem"], "why": i["pilot_why"], "dev": i["dev"]} for i in sel]})
+    print(f"先導 {len(sel)} 張 → {V3_PILOT}：", [i["pilot_why"] for i in sel])
+
+
+def build_v3(args: Any) -> None:
+    if not os.path.exists(V2_MANIFEST):
+        sys.exit("找不到 ml_work/dataset_v2/manifest.json：v3 要沿用 v2 的 729 張與 train/val")
+    ref = json.load(open(os.path.join(HERE, "assets", "vision", "board_v2.json"), encoding="utf-8"))["crop_spec"]["sizes"]
+    if crop_spec()["sizes"] != ref:
+        sys.exit("crop_spec 和 assets/vision/board_v2.json 不一致，停止")
+    v2m = json.load(open(V2_MANIFEST, encoding="utf-8"))
+    base = []
+    for i in v2m["images"]:
+        p = os.path.join(V2_DIR, i["file"])
+        if not os.path.exists(p):
+            sys.exit(f"v2 pool 缺圖：{p}")
+        base.append(dict(i, origin="v2" if i["origin"] == "new" else i["origin"], v2_origin=i["origin"], pool_src=p))
+    ev_runs, ev_rooms = v3_event_rooms()
+    bd_runs, bd_rooms = v3_bond_rooms()
+    hold = v3_holdouts(ev_runs, ev_rooms, bd_runs, bd_rooms)
+    hold_groups = sorted({h["split_group"] for h in hold})
+    new = v3_candidates(ev_runs, ev_rooms, bd_rooms, hold)
+    print(f"聖誕 run {len(ev_runs)}（房間 {len(set(ev_rooms.values()))}）　bond 12/10 run {len(bd_runs)}（房間 {len(set(bd_rooms.values()))}）"
+          f"　保留失敗 {len(hold)} 個 → 房間 {len(hold_groups)} 個　新候選 {len(new)}")
+    with ProcessPoolExecutor(args.workers) as ex:
+        feats = list(ex.map(v3_feature, new, chunksize=4))
+    by = {c["stem"]: c for c in new}
+    for f in feats:
+        by[f["stem"]].update({k: v for k, v in f.items() if k != "stem"})
+    stat: Dict[str, Counter] = defaultdict(Counter)
+    ok = []
+    for c in new:
+        st = stat[c["dev"]]
+        st["cand"] += 1
+        if c.get("err"):
+            st["err"] += 1
+        elif not c["ok"]:
+            st["not_battle_" + c["why"]] += 1
+        else:
+            st["battle"] += 1
+            ok.append(c)
+    T_v2 = np.array([thumb(np.asarray(Image.open(c["pool_src"]).convert("RGB"), dtype=np.int16)).ravel() for c in base],
+                    dtype=np.float32)
+    # 去重（對 v2、對已留的新圖；保留失敗那台那一場的圖一律留，不去重）
+    forced = [c for c in ok if c["forced"]]          # 失敗那台那一場的 shots 圖、bond 保留房間的圖
+    rest = sorted([c for c in ok if c not in forced], key=lambda c: c["stem"])
+    kept = list(forced)
+    if rest:
+        T_rest = thumbs_mat(rest)
+        d_v2 = mse_to(T_rest, T_v2).min(1)
+        kept_T = [np.asarray(c["thumb"], dtype=np.float32).ravel() for c in kept]
+        for i, c in enumerate(rest):
+            if d_v2[i] < args.dedup_mse:
+                stat[c["dev"]]["dup_v2"] += 1
+                continue
+            t = T_rest[i]
+            if kept_T and float(mse_to(t[None], np.array(kept_T)).min()) < args.dedup_mse:
+                stat[c["dev"]]["dup_new"] += 1
+                continue
+            kept.append(c)
+            kept_T.append(t)
+    chosen: List[Dict[str, Any]] = []
+    for dev in ("main16pm", "ipad", "iphone8", "iphone7"):
+        f_dev = [c for c in kept if c["dev"] == dev and c in forced]
+        chosen += f_dev
+        need = args.quota_per_dev - len(f_dev)
+        pool = [c for c in kept if c["dev"] == dev and c not in forced]
+        if need > 0 and pool:
+            refT = np.vstack([T_v2] + ([thumbs_mat(chosen)] if chosen else []))
+            pick = fps_select(pool, thumbs_mat(pool), refT, need, [v3_priority(c) for c in pool])
+            chosen += [pool[i] for i in pick]
+    # 同一個保留房間的其他台、其他圖：照常挑，但 split 一律 val
+    for c in chosen:
+        c["split"] = "val" if c["split_group"] in hold_groups else "train"
+        c["origin"] = "new"
+        stat[c["dev"]]["selected"] += 1
+    final = base + chosen
+    clash = {c["split_group"] for c in final if c["split"] == "train"} & {c["split_group"] for c in final if c["split"] == "val"}
+    if clash:
+        sys.exit(f"同一個 split_group 同時在 train 和 val：{sorted(clash)[:5]}")
+    print(f"{'裝置':<10}{'候選':>6}{'戰鬥':>6}{'對v2重':>7}{'對新重':>7}{'選':>5}")
+    for dev, v in sorted(stat.items()):
+        print(f"{dev:<10}{v['cand']:>6}{v['battle']:>6}{v['dup_v2']:>7}{v['dup_new']:>7}{v['selected']:>5}  "
+              + str({k: n for k, n in v.items() if k.startswith("not_battle") or k == "err"}))
+    print("新選：", dict(Counter(c["dev"] for c in chosen)), " stage：", dict(Counter(c["stage"] for c in chosen)),
+          " before/after/bond：", dict(Counter(c["kind"] for c in chosen)))
+    print("新選 train/val：", dict(Counter(c["split"] for c in chosen)), " 房間數：", len({c["split_group"] for c in chosen}),
+          " 保留房間有圖：", sorted({c["split_group"] for c in chosen if c["split_group"] in hold_groups}))
+    print("新選 球貼上牆：", sum(1 for c in chosen if c.get("top_ball")), " 四顆沒找齊：", sum(1 for c in chosen if c.get("n_balls", 4) < 4),
+          " 預掃：", dict(sum((Counter(c.get("prescore") or {}) for c in chosen), Counter())))
+    print("v3 合計", len(final), "train/val：", dict(Counter(c["split"] for c in final)), " by dev：", dict(Counter(c["dev"] for c in final)))
+    if args.dry_run:
+        print("（dry-run：沒寫任何檔）")
+        return
+    os.makedirs(V3_DIR, exist_ok=True)
+    if os.path.isdir(V3_POOL):
+        shutil.rmtree(V3_POOL)
+    os.makedirs(V3_POOL)
+    for c in base:                                   # 舊圖：v2 pool 逐位元組複製（不重新裁切）
+        shutil.copyfile(c["pool_src"], os.path.join(V3_POOL, c["stem"] + ".jpg"))
+    with ProcessPoolExecutor(args.workers) as ex:
+        list(ex.map(v3_save, chosen, chunksize=4))
+    images = []
+    keep_keys = ("stem", "src", "origin", "stratum", "source", "dev", "profile", "group", "split_group", "split", "src_size",
+                 "rect", "out_size", "gold", "popup", "bars", "rare", "session", "linked_v1_group", "v1_category", "v2_origin",
+                 "stage", "run", "kind", "n_balls", "top_ball", "prescore")
+    for c in sorted(final, key=lambda c: c["stem"]):
+        d = {k: c[k] for k in keep_keys if k in c and c[k] is not None}
+        d["file"] = f"pool/{c['stem']}.jpg"
+        if "rare" in d:
+            d["rare"] = {k: round(float(v), 4) for k, v in d["rare"].items()}
+        images.append(d)
+    man = {"version": 3, "classes": CLASSES_V3, "crop_spec": crop_spec(), "seed": args.seed,
+           "split_rule": "v2 的 729 張沿用 v2 manifest 的 train/val；新圖（聖誕活動四台連線、bond 保留場次）以連線房間為 split_group，"
+                         "holdout_groups.json 的房間一律 val，其餘 train",
+           "coop_gap_s": COOP_GAP_S, "quota_per_dev": args.quota_per_dev,
+           "dedup": {"field_y": FIELD_Y, "thumb": THUMB, "mse_max": args.dedup_mse},
+           "stats": {"per_dev": {k: dict(v) for k, v in sorted(stat.items())}, "by_dev": dict(Counter(c["dev"] for c in final)),
+                     "split": dict(Counter(c["split"] for c in final)), "new_split": dict(Counter(c["split"] for c in chosen))},
+           "images": images}
+    atomic_write(V3_MANIFEST, man)
+    atomic_write(V3_HOLDOUT, {"note": "2026-12-10「找不到自己的球」13 次失敗所在的房間（split_group）；之後拿來驗證引擎功能，"
+                                      "這些房間的圖一律只能在 val，convert --version v3 會檢查",
+                              "groups": hold_groups, "failures": hold,
+                              "stems_in_dataset": {g: sorted(c["stem"] for c in chosen if c["split_group"] == g) for g in hold_groups}})
+    print(f"輸出 {len(images)} 張 → {V3_POOL}／manifest：{V3_MANIFEST}／保留：{V3_HOLDOUT}")
+    cp, sk = v3_curated_copy(chosen)
+    print(f"curated_pool：複製 {cp}、已存在 {sk}")
+    if args.pilot:
+        v3_pick_pilot(args.pilot, images)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--target", type=int, default=560, help="總張數（450～600）")
@@ -926,14 +1365,19 @@ def main() -> None:
     ap.add_argument("--with-extra", action="store_true", help="另外收 " + "、".join(EXTRA))
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--audit", type=int, default=0, help="各抽 N 張收／丟的圖做聯絡表（看過濾準不準）")
-    ap.add_argument("--version", choices=["v1", "v2"], default="v1", help="v2＝11 類跨機混合資料集（見檔頭說明）；預設 v1，行為不變")
+    ap.add_argument("--version", choices=["v1", "v2", "v3"], default="v1",
+                    help="v2＝11 類跨機混合資料集；v3＝12 類（v2＋聖誕活動新圖＋ally，見檔頭說明）；預設 v1，行為不變")
     ap.add_argument("--dry-run", action="store_true", help="v2：只統計不寫檔")
     ap.add_argument("--pilot", type=int, default=0, help="v2：另寫先導子集 ml_work/dataset_v2/pilot.json（N 張；預設拆 N/3 main16pm、N/3 ipad、其餘疑似稀有類）")
     ap.add_argument("--dedup-mse", type=float, default=V2_DEDUP, help="v2：新圖去重的縮圖 MSE 門檻（越小留越多）")
     ap.add_argument("--quota-main16pm", type=int, default=V2_QUOTA["main16pm"], help="v2：main16pm 新增張數")
     ap.add_argument("--quota-ipad", type=int, default=V2_QUOTA["ipad"], help="v2：ipad 新增張數")
     ap.add_argument("--quota-supp", type=int, default=V2_QUOTA["supp"], help="v2：補挑稀有類張數")
+    ap.add_argument("--quota-per-dev", type=int, default=V3_QUOTA_PER_DEV, help="v3：每台新增張數（含保留場次強制收的圖）")
     args = ap.parse_args()
+    if args.version == "v3":
+        build_v3(args)
+        return
     if args.version == "v2":
         globals()["V2_DEDUP"] = args.dedup_mse
         build_v2(args)

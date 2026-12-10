@@ -57,6 +57,17 @@ DRY, STEP, MAX_STEP = 0.35, 0.25, 4
 #   球照樣反彈（傷害壁不改路線）。damage_wall 是不可靠類別，平常沒有輸出。
 # 愛心（hearts）：plan(hearts=…, heart_w=…) 才算；球心離愛心中心 <= BALL_R＋愛心半徑算吃到（每條線吃到任一個加 heart_w 分）。
 DW_PENALTY = 3.0
+# 地雷（mines，terrain.find_universal，2026-12-10；board_v3 起才可信）：球心離地雷中心 <= BALL_R＋地雷半徑算踩到，每條路每個地雷最多算一次
+# （踩到就爆掉，不會再踩第二次）。沒有「反地雷」（"mine"）或「飛行」（"fly"）的球，每踩一個扣 MINE_PENALTY 分，一條路最多算 MINE_CAP 個。
+# 不改路線（球照樣直直走過去）。都是暫定值、沒有實測：
+# - MINE_PENALTY 1.0＝balance 打法碰一隻小怪的分數。比傷害壁（3.0，一次就比碰 BOSS 還痛）輕：地雷一場有十幾個（機甲的聖誕女王
+#   滿場都是），每個都扣 3 分會讓「少踩一個雷」壓過「打不打得到 BOSS」。
+# - MINE_CAP 4：滿場地雷時一條路最多扣 4 分（和一次傷害壁＋一隻小怪差不多），超過的再多踩也不再扣，打不打得到目標仍然看得出差別。
+# 扣分只影響排序、不會擋線：plan 過濾「v <= 0」看的是扣掉傷害壁、地雷之前的分數（gain），所以滿場地雷／傷害壁也不會變成全部無解
+# （無解時 tactics 退回的「最近隊友／最近敵人」根本不看地雷，比扣過分的線更糟）。
+# 起點就碰到的地雷（每個方向都一樣，排序沒有資訊）不算。
+MINE_PENALTY = 1.0
+MINE_CAP = 4
 REFINE = 24                   # 進第二輪重算的方向數
 NOISE = dict(deg=0.5, pos=14.0, r=8.0,     # 角度（度）、敵人位置與半徑（u）的標準差
              r_onnx=25.0)                  # 沒有錄影校準 hit 的 ONNX BOSS（view.onnx_bosses，src="onnx"）用的半徑標準差（u）
@@ -147,7 +158,7 @@ def _in_len(a: Any, b: Any, t: Any) -> Any:
 
 
 def _simulate(start, degs, per, boxes, kind, box, path_u, rng, noise, allies, blocks=(), holes=(), panels=(), gates=(),
-              gravities=(), weakpoints=(), bosses=(), loose=(), dwalls=(), hearts=()):
+              gravities=(), weakpoints=(), bosses=(), loose=(), dwalls=(), hearts=(), mines=()):
     """每個方向各模擬 per 條。每個方向都用同一組誤差（角度、敵人位置、路程）：比較的是方向，不是誰剛好抽到好運氣
     （2026-11-30 審查：每個方向各抽各的時，只換亂數種子，15 張裡有 9 張的第一名差 30 度以上）。
     blocks：要彈開的方塊（矩形）；holes：碰到就停的洞 (x, y, r)；panels：弱點板 (x, y, 半寬)；gates：碰到就停的轉送牆（gates_of）。
@@ -158,8 +169,9 @@ def _simulate(start, degs, per, boxes, kind, box, path_u, rng, noise, allies, bl
     亂數照舊一次抽完、只把那幾欄放大，其他敵人抽到的值不變。
     dwalls：傷害壁 [(第幾面：0 左、1 右、2 上、3 下, 從, 到)]（dwalls_of），球照樣反彈、只數撞了幾次；hearts：愛心 (x, y, r)，
     球心離中心 <= BALL_R + r 算吃到。兩個都沒給時不多算（亂數不變，結果逐位元相同）。
+    mines：地雷 (x, y, r)（mines_of），和愛心同一個判斷（球心離中心 <= BALL_R + r 算踩到，每條每個最多一次），不改路線；沒給時不多算。
     回傳 (每條對每個敵人的碰撞次數, 每條碰到的隊友, 停下來的位置, 碰敵人前的路程, 敵人框的中心, 大小, 每條對每個敵人的加權碰撞,
-    每條的弱點命中次數, 每條撞傷害壁的次數, 每條吃到的愛心)。"""
+    每條的弱點命中次數, 每條撞傷害壁的次數, 每條吃到的愛心, 每條踩到的地雷（(n, 地雷數) 真假值）)。"""
     import numpy as np
     nd, ke = len(degs), len(boxes)
     k = ke + len(blocks)                     # 前 ke 個是敵人，後面是方塊（不加誤差，什麼球都會彈開）
@@ -200,6 +212,8 @@ def _simulate(start, degs, per, boxes, kind, box, path_u, rng, noise, allies, bl
     dwh = np.zeros(n)
     hv = np.array(hearts, float).reshape(-1, 3)
     hhit = np.zeros((n, len(hv)), bool)
+    mv_ = np.array(mines, float).reshape(-1, 3)
+    mhit = np.zeros((n, len(mv_)), bool)
     bm = np.zeros(ke, bool)
     if len(bosses):
         bm[:] = np.asarray(bosses, bool).reshape(-1)[:ke]
@@ -284,6 +298,10 @@ def _simulate(start, degs, per, boxes, kind, box, path_u, rng, noise, allies, bl
             dh_ = hv[None, :, :2] - p[:, None, :]
             s = np.clip((dh_ * v[:, None, :]).sum(2), 0, t[:, None])
             hhit |= (((dh_ - s[:, :, None] * v[:, None, :]) ** 2).sum(2) <= (BALL_R + hv[None, :, 2]) ** 2) & live[:, None]
+        if len(mv_):                          # 這一段有沒有踩到地雷（同愛心；每個最多一次）
+            dm = mv_[None, :, :2] - p[:, None, :]
+            s = np.clip((dm * v[:, None, :]).sum(2), 0, t[:, None])
+            mhit |= (((dm - s[:, :, None] * v[:, None, :]) ** 2).sum(2) <= (BALL_R + mv_[None, :, 2]) ** 2) & live[:, None]
         if len(wv):                           # 弱點：這一段起點在外、途中進到 r 以內，算一次
             dw = wv[None, :, :2] - p[:, None, :]
             s = np.clip((dw * v[:, None, :]).sum(2), 0, t[:, None])
@@ -335,7 +353,7 @@ def _simulate(start, degs, per, boxes, kind, box, path_u, rng, noise, allies, bl
                 out = _gap(p[:, None, :] - C, R) > 1.0
                 moving = which[:, None] != np.arange(k)[None]
                 inside &= ~(out & moving)
-    return hits[:, :ke], ahit, p, first, C, R, whits[:, :ke], wph, dwh, hhit
+    return hits[:, :ke], ahit, p, first, C, R, whits[:, :ke], wph, dwh, hhit, mhit
 
 
 def _circles(items: Any, r: Optional[float]) -> List[Tuple[float, float, float]]:
@@ -392,6 +410,16 @@ def dwalls_of(land: Optional[Dict[str, Any]], skills: Sequence[str] = ()) -> Lis
         if math.isfinite(lo) and math.isfinite(hi) and hi > lo:
             out.append((side, lo, hi))
     return out
+
+
+MINE_SKILLS = ("mine", "fly")     # 反地雷（踩到會撿起來、不扣血）、飛行（不會踩到）：地雷一律無視
+
+
+def mines_of(land: Optional[Dict[str, Any]], skills: Sequence[str] = ()) -> List[Tuple[float, float, float]]:
+    """terrain.find_universal 的 mines（u）→ [(x, y, r)]；有「反地雷」（"mine"）或「飛行」（"fly"）就是空的。不是數字、r <= 0 的略過。"""
+    if any(s in skills for s in MINE_SKILLS):
+        return []
+    return _circles((land or {}).get("mines", ()) or (), None)
 
 
 def land_of(land: Optional[Dict[str, Any]], skills: Sequence[str] = ()) -> Tuple[List[Any], List[Any], List[Any]]:
@@ -520,7 +548,10 @@ def plan(me: Tuple[float, float], allies: List[Tuple[float, float]], enemies: Li
     board_v2 地形（land 的 shields／damage_walls；沒有就逐位元不變）：反射球碰到盾彈開（shields_of，球型未知時只有反射那一半）；
     沒有反傷害壁（"dw"）的球每撞一次傷害壁扣 DW_PENALTY 分，結果多 dw_hits（平均撞幾次）。
     hearts：愛心 {x, y, r} 或 (x, y, r)（u；殘血時 smart 才給）；heart_w：每條線吃到任一個愛心加的分。有給 hearts 時結果多 heart
-    （吃到愛心的機率），robust 時再多 p25_heart（吃到的比例的 25 百分位，0 或 1）。"""
+    （吃到愛心的機率），robust 時再多 p25_heart（吃到的比例的 25 百分位，0 或 1）。
+    地雷（land 的 mines；沒有「反地雷」"mine"／「飛行」"fly"，見 mines_of）：每條路每踩一個扣 MINE_PENALTY 分、最多算 MINE_CAP 個，
+    結果多 mine_hits（平均踩幾個，未封頂）；起點就碰到的地雷不算。有傷害壁或地雷要扣分時，結果另多 gain（扣分前的分數），
+    「分數 <= 0 不收」看的是 gain（扣分只影響排序、不擋線），所以 score 可能 <= 0。都沒有時逐位元不變。"""
     import numpy as np
     if not enemies:
         return []
@@ -546,12 +577,14 @@ def plan(me: Tuple[float, float], allies: List[Tuple[float, float]], enemies: Li
     dws = dwalls_of(land, skills)
     hv = _circles(hearts, None)
     hw_ = float(heart_w) if math.isfinite(float(heart_w)) else 0.0
+    mns = [m for m in mines_of(land, skills) if math.dist(start, m[:2]) > m[2] + BALL_R]     # 起點就碰到的不算
+    traps = bool(dws or mns)
 
     def score(degs: Any, total: int, sd: int) -> Dict[str, Any]:
         per = max(2, total // len(kinds))
         rng = np.random.default_rng(sd)
         parts = [_simulate(start, degs, per, boxes, k, box, path_u, rng, nz, al, blocks + shields_of(land, k), holes, panels, gates,
-                           gv, wv, isb, loose, dws, hv)
+                           gv, wv, isb, loose, dws, hv, mns)
                  for k in kinds]
         pick = lambda j: np.concatenate([p[j].reshape(len(degs), per, *p[j].shape[1:]) for p in parts], axis=1)
         hits, ahit, first, wh = pick(0), pick(1), pick(3), pick(6)
@@ -559,10 +592,18 @@ def plan(me: Tuple[float, float], allies: List[Tuple[float, float]], enemies: Li
         avg = wh / np.maximum(hits, 1)    # 踩板前後平均每一下值多少（沒有弱點板時都是 1）
         s = (((h > 0) * 1.0 + np.maximum(h - 1, 0) * w["repeat"]) * avg * ew).sum(2) + ahit.sum(2) * w["ally"]
         got = {"reach": np.isfinite(first).mean(1)}
+        pen = 0.0                         # 傷害壁＋地雷的扣分（每一條），算 gain 用
         if dws:
             dw = pick(8)
             s = s - dw * DW_PENALTY
+            pen = pen + dw * DW_PENALTY
             got["dw"] = dw.mean(1)
+        if mns:
+            mh = pick(10).sum(2).astype(float)
+            mp = np.minimum(mh, MINE_CAP) * MINE_PENALTY
+            s = s - mp
+            pen = pen + mp
+            got["mine"] = mh.mean(1)
         if hv:
             hh = pick(9).any(2).astype(float)
             s = s + hh * hw_
@@ -581,6 +622,9 @@ def plan(me: Tuple[float, float], allies: List[Tuple[float, float]], enemies: Li
                     q = slice(j * per, (j + 1) * per)
                     got[k + "_hits"] = hits[:, q].mean(1)
                     got[k + "_reach"] = np.isfinite(first[:, q]).mean(1)
+        if traps:                         # 扣分前的分數（同樣扣不穩定度）：只拿來決定收不收
+            s0 = s + pen
+            got["s0"] = s0.mean(1) - 0.25 * s0.std(1)
         return dict(got, s=s.mean(1) - 0.25 * s.std(1), hits=hits.mean(1), allies=ahit.sum(2).mean(1))      # 不穩定的扣一點
 
     # 先粗略比 360 個方向，再把前幾名（彼此至少差 4 度）用另一組、多很多次的誤差重算；前後 1 度一起算，選稍微偏一點也好的
@@ -597,11 +641,12 @@ def plan(me: Tuple[float, float], allies: List[Tuple[float, float]], enemies: Li
     fine = score(tri, samples * 8, seed + 1)
     m = lambda key: fine[key].reshape(len(short), 3, *fine[key].shape[1:])
     val = (m("s") * np.array([1, 2, 1])).sum(1) / 4
+    val0 = (m("s0") * np.array([1, 2, 1])).sum(1) / 4 if traps else val
     out: List[Dict[str, Any]] = []
     for i in np.argsort(-val):
         dg, v = short[int(i)], float(val[i])
-        if not math.isfinite(v) or v <= 0:
-            continue
+        if not math.isfinite(v) or not math.isfinite(float(val0[i])) or float(val0[i]) <= 0:
+            continue                      # 扣分前就沒有價值的才不收（傷害壁、地雷扣分不擋線）
         if any(abs((dg - o["deg"] + 180) % 360 - 180) < 12 for o in out):
             continue
         hm = m("hits")[i][1]
@@ -613,6 +658,10 @@ def plan(me: Tuple[float, float], allies: List[Tuple[float, float]], enemies: Li
             out[-1]["wp_hits"] = round(float(m("wp")[i][1]), 2)
         if dws:
             out[-1]["dw_hits"] = round(float(m("dw")[i][1]), 2)
+        if mns:
+            out[-1]["mine_hits"] = round(float(m("mine")[i][1]), 2)
+        if traps:
+            out[-1]["gain"] = round(float(val0[i]), 2)
         if hv:
             out[-1]["heart"] = round(float(m("heart")[i][1]), 2)
         if robust:

@@ -103,7 +103,9 @@ BATTLE_CORE = {"ball_tracker.py", "battle_eyes.py", "battle_review.py", "battle_
                # Phase 3B 實體檔（比對的是相對專案根的完整路徑，不是 basename；舊名是 shim，保留）
                "ms/battle/tracker.py", "ms/battle/eyes.py", "ms/battle/review.py", "ms/battle/view.py",
                "ms/core/devices.py", "ms/screens/event.py", "ms/battle/planner.py", "ms/battle/shot_log.py",
-               "ms/battle/tactics.py", "ms/battle/turn.py"}
+               "ms/battle/tactics.py", "ms/battle/turn.py",
+               # 預設 ONNX 模型（2026-12-10 起 v3 有 ally，Eyes.see 的 ONNX消除法會用；換檔就要重跑 test_battle_rules）
+               "assets/vision/board_v3.onnx", "assets/vision/board_v3.json"}
 
 # 路線核心 = test_route.py 直接 import、且屬於路線規劃／物理／錄影判讀的模組；--fast 沒改到這些就不跑 test_route（約 40 秒）。
 # test_route 另外 import 的 web_console / farm_coop / event_screens / bond_devices 是 hub／流程模組，不算（2026-12-06 使用者決定）。
@@ -150,7 +152,7 @@ TEST_MAP = {
     'library_screens.py': ['test_library_unified_nav.py'],
     'ms/battle/loop.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_bond_nav.py', 'test_coop_nav.py',
                           'test_event_nav.py', 'test_route.py', 'test_training_nav.py', 'test_trap_collect.py',
-                          'test_friend_trial.py', 'test_tap_guard.py', 'test_wave_step.py'],
+                          'test_friend_trial.py', 'test_tap_guard.py', 'test_wave_step.py', 'test_ally_elim.py'],
     'ms/core/safety.py': ['test_373_nav.py', 'test_battle_view.py', 'test_bond_nav.py', 'test_coop_nav.py',
                           'test_fujin_nav.py', 'test_ios_home_nav.py', 'test_library_nav.py', 'test_reizetsu_nav.py',
                           'test_rewards_nav.py', 'test_training_nav.py', 'test_zen_nav.py'],
@@ -183,17 +185,17 @@ TEST_MAP = {
     'turn_view.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_training_nav.py'],
     # Phase 3B：實體檔搬進 ms/ 後的路徑（測試仍是 import 根目錄舊名 shim，所以清單照舊名；舊 key 保留給 shim 被改時用）
     'ms/battle/eyes.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_bond_nav.py', 'test_event_nav.py', 'test_route.py',
-                          'test_device_y.py', 'test_wave_step.py', 'test_friend_trial.py'],
+                          'test_device_y.py', 'test_wave_step.py', 'test_friend_trial.py', 'test_ally_elim.py'],
     'ms/battle/planner.py': ['test_battle_rules.py', 'test_route.py', 'test_smart_tactics.py', 'test_smart_live_1207.py', 'test_board_v2.py',
-                             'test_trap_collect.py'],
+                             'test_trap_collect.py', 'test_traps_v3.py'],
     'ms/battle/review.py': ['test_battle_rules.py'],
     'ms/battle/shot_log.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_bond_nav.py', 'test_event_nav.py', 'test_route.py'],
     'ms/battle/tactics.py': ['test_battle_rules.py', 'test_event_nav.py', 'test_training_nav.py', 'test_smart_tactics.py',
                              'test_trap_collect.py', 'test_friend_trial.py'],
-    'ms/battle/terrain.py': ['test_route.py', 'test_smart_tactics.py', 'test_smart_live_1207.py', 'test_board_v2.py'],
+    'ms/battle/terrain.py': ['test_route.py', 'test_smart_tactics.py', 'test_smart_live_1207.py', 'test_board_v2.py', 'test_traps_v3.py'],
     # 2026-12-07 智慧戰術（aim="smart"）：smart.py（測試本身改了走「測試本身」分支）
     'ms/battle/smart.py': ['test_smart_tactics.py', 'test_smart_live_1207.py', 'test_countdown.py', 'test_board_v2.py',
-                           'test_trap_collect.py'],
+                           'test_trap_collect.py', 'test_traps_v3.py'],
     # 2026-12-08 陷阱收集（collect.py，會決定拉弓方向；紅線檔）
     'ms/battle/collect.py': ['test_trap_collect.py', 'test_friend_trial.py', 'test_wave_step.py'],
     # 2026-12-08 弱關 BOSS 友情試打（friend_trial.py，會決定拉弓方向、不放 SS；紅線檔）
@@ -207,22 +209,30 @@ TEST_MAP = {
     # 2026-12-08 敵人攻擊倒數（countdown.py；測試本身改了走「測試本身」分支）
     'ms/battle/countdown.py': ['test_countdown.py'],
     'ms/battle/tracker.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_route.py'],
-    'ms/battle/turn.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_training_nav.py'],
+    'ms/battle/turn.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_training_nav.py', 'test_ally_elim.py'],
     'ms/battle/view.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_bond_nav.py', 'test_route.py',
                           'test_vision_detector.py', 'test_smart_live_1207.py', 'test_device_y.py', 'test_trap_collect.py',
-                          'test_boss_hp.py', 'test_friend_trial.py'],
+                          'test_boss_hp.py', 'test_friend_trial.py', 'test_ally_elim.py'],
     # 2026-12-07 ONNX 盤面偵測：只有 view.targets 在沒有 BOSS 樣板的關卡用到；模型檔、說明檔改了也要重跑
-    'ms/battle/detector.py': ['test_vision_detector.py', 'test_smart_live_1207.py', 'test_board_v2.py'],
+    'ms/battle/detector.py': ['test_vision_detector.py', 'test_smart_live_1207.py', 'test_board_v2.py', 'test_ally_elim.py'],
     'assets/vision/board_v1.onnx': ['test_vision_detector.py', 'test_smart_live_1207.py'],
     'assets/vision/board_v1.json': ['test_vision_detector.py', 'test_smart_live_1207.py'],
     'assets/vision/board_v2.onnx': ['test_vision_detector.py', 'test_smart_live_1207.py', 'test_board_v2.py'],
     'assets/vision/board_v2.json': ['test_vision_detector.py', 'test_smart_live_1207.py', 'test_board_v2.py'],
+    # 2026-12-10 board_v3（v2 的 11 類＋ally；ONNX消除法 eyes._eliminate 用；現在是預設模型）：檔案進來時這些都要重跑。
+    # test_board_v2 釘在 MS_BOARD_MODEL=v2，測不到 v3；test_battle_rules／test_battle_flow 用預設模型跑真圖 Eyes.see
+    # （v3 上線時 test_battle_rules 的部分球圖兩項就是這樣漏掉的），所以 v3 檔也算戰鬥核心（BATTLE_CORE）。
+    'assets/vision/board_v3.onnx': ['test_vision_detector.py', 'test_smart_live_1207.py', 'test_board_v2.py', 'test_ally_elim.py',
+                                    'test_traps_v3.py', 'test_battle_rules.py', 'test_battle_flow.py'],
+    'assets/vision/board_v3.json': ['test_vision_detector.py', 'test_smart_live_1207.py', 'test_board_v2.py', 'test_ally_elim.py',
+                                    'test_traps_v3.py', 'test_battle_rules.py', 'test_battle_flow.py'],
     'ms/core/devices.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_bond_nav.py', 'test_coop_nav.py', 'test_devlock.py', 'test_ios_home_nav.py', 'test_library_unified_nav.py', 'test_route.py', 'test_team_snap_nav.py', 'test_training_nav.py', 'test_device_y.py', 'test_boss_hp.py',
-                          'test_friend_trial.py'],
+                          'test_friend_trial.py', 'test_ally_elim.py'],
     'ms/core/orbs.py': ['test_orbs_nav.py'],
     'ms/core/runner.py': ['test_account_runner.py', 'test_devlock.py', 'test_keep_open.py'],
     'ms/core/team_snap.py': ['test_team_snap_nav.py'],
-    'ms/screens/common.py': ['test_battle_view.py', 'test_bond_nav.py', 'test_coop_nav.py', 'test_ios_home_nav.py', 'test_rewards_nav.py'],
+    'ms/screens/common.py': ['test_battle_view.py', 'test_bond_nav.py', 'test_coop_nav.py', 'test_ios_home_nav.py', 'test_rewards_nav.py',
+                             'test_bond_pw_slide.py'],
     'ms/screens/coop.py': ['test_coop_nav.py'],
     'ms/screens/event.py': ['test_battle_rules.py', 'test_bond_nav.py', 'test_coop_nav.py', 'test_event_nav.py', 'test_library_unified_nav.py', 'test_route.py'],
     'ms/screens/library.py': ['test_library_unified_nav.py'],

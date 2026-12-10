@@ -27,6 +27,16 @@ v2（11 類，加 --version v2；預設 v1，行為不變）：
 v2 的 thinking level 預設 low（gemini-3.8-flash 對 minimal 回 HTTP 400），不用另外加 --thinking-level。
 注意：v1 的 560 張也要用 11 類重標（不然盾牌／傷害壁／愛心在那些圖上會變成假陰性），所以全量＝整個 manifest。
 
+v3（12 類＝v2＋ally，加 --version v3；v1／v2 行為不變）：
+  圖／manifest 來自 build_dataset.py --version v3（ml_work/dataset_v3/pool、manifest.json、holdout_groups.json），快取放 ml_work/labels_raw_v3/，
+  prompt v6。convert 另套 v3 專用後處理 postfilter_v3：ml_work/dataset_v3/label_overrides.json（人工修正，重標後仍生效）、
+  gravity 半徑 > 310 u 丟掉（同 terrain.GRAVITY_MAX_R）、ally 框中心在 field 外 25 u 以上或在下方卡片列就丟。
+  convert 會檢查 holdout_groups.json 的房間全部在 val（否則停）；v3 不能 --resplit。
+  python3 tools/vision/auto_label_gemini.py label --version v3 --pilot [--dry-run]
+  python3 tools/vision/auto_label_gemini.py label --version v3 --limit 200     分批全量（斷點續跑）
+  python3 tools/vision/auto_label_gemini.py convert --version v3
+  python3 tools/vision/audit_v3.py；python3 tools/vision/ally_qa_v3.py；python3 tools/vision/eval_onnx_v3.py --onnx ...
+
 金鑰從 .env 的 GEMINI_API_KEY 讀，任何輸出（含例外訊息、快取檔）都不會出現金鑰原文。
 """
 import argparse
@@ -201,10 +211,127 @@ Rules:
 """
 
 
+# ---------------- v3（12 類＝v2＋ally，2026-12-10）。只在 --version v3 生效；v1／v2 的常數、prompt、後處理都不動 ----------------
+CLASSES_V3 = CLASSES_V2 + ["ally"]                                    # 0～10 與 v2 相同，11 新增
+PROMPT_VERSION_V3 = 6      # v6：加 ally（我方彈珠本體）；地雷改成綠色齒輪狀地雷（球身邊繞的灰色小地雷不標）；傷害壁接受紅橘黃白連續發光帶；
+                           # 重力護罩接受帶電火花的藍白圓圈（內部不一定霧化）
+V3_DIR = os.path.join(WORK, "dataset_v3")
+MANIFEST_V3 = os.path.join(V3_DIR, "manifest.json")
+PILOT_V3 = os.path.join(V3_DIR, "pilot.json")
+HOLDOUT_V3 = os.path.join(V3_DIR, "holdout_groups.json")
+OVERRIDES_V3 = os.path.join(V3_DIR, "label_overrides.json")
+GRAVITY_MAX_R_V3 = 310.0   # u；和 ms/battle/terrain.GRAVITY_MAX_R 相同：罩住大半個戰場的是招式特效，不是重力護罩（v3 後處理才用）
+# ally 後處理（v3）：球心只會在各裝置 field 裡（devices.PROFILES[*]["field"]，球心可到範圍），框中心離 field 超過這麼多 u 就丟；
+# 中心落在下方隊伍卡片列（iPhone 8 的 985 u，別台依 field 平移）也丟（卡片頭像不是球）。
+ALLY_FIELD_MARGIN = 25.0
+CARD_STRIP_Y_IP8 = 985.0
+IP8_FIELD_Y0 = 0.12766 * 1334
+# damage_wall 後處理（v3）：BOSS／ENEMY 大血條下緣、下方面板上緣的細亮線被標成 damage_wall（prompt v6 在舊關卡 reizetsu／roa 的系統性誤標）。
+# 2026-12-10 全量 959 張量到：舊圖這種框 21 個全是「沒碰到左牆（x0 > 0.10）、高 13～34 u、在 field 上緣 +10 u 以上（或下緣 −10 u 以下且沒碰到右牆
+# x1 < 0.90）」；新圖真的上牆傷害壁 x0 ≤ 0.09（2 個例外 x0 0.11／0.20 但高 38 u）、下牆真的會碰到某一邊牆。四條同時成立才丟。
+DW_EDGE_X0 = 100           # box_2d 的 0～1000
+DW_EDGE_X1 = 900
+DW_EDGE_MAX_H = 35.0       # u
+DW_EDGE_BAND = 10.0        # u
+
+PROMPT_V3 = """You are labeling object-detection training data for the mobile game Monster Strike (モンスト).
+The image is ONE in-battle gameplay screenshot (portrait, cropped to the game area, 750 px wide).
+The battlefield is the large area in the middle; the bottom panel (orange/gold, character cards, HP bar) and the
+top HUD (big BOSS / ENEMY HP bar) are NOT part of the battlefield.
+
+Detect every visible instance of these 12 classes ON THE BATTLEFIELD and return a tight box for each:
+
+- boss: the large BOSS / mid-boss creature body itself (only the body; NOT its big HP bar at the top of the screen,
+  NOT any UI text such as "BOSS"). A boss exists only when the top of the screen shows the big wide boss HP bar
+  (marked "BOSS" or "ENEMY"). A boss NEVER has a small HP bar of its own under it.
+- enemy: an ordinary (non-boss) enemy monster body. Ordinary enemies have a small HP bar (short rounded bar, often
+  with an element icon at its left end) right under their feet; box only the body, NOT that small HP bar.
+  EVERY monster with its own small HP bar is a separate `enemy`, even if it is large, stands right next to or
+  overlaps the boss, sits inside the same barrier circle as the boss, or is covered by damage numbers/effects.
+  Use exactly one `enemy` box per small HP bar: never merge two neighbouring enemies into one box, and never
+  include such enemies inside the boss box.
+- weakpoint: a weak-point marker on a boss or enemy: a bright yellow / orange glowing TRIANGLE or arrowhead
+  (looks like ▷ ◁ △ ▽, often with a small blue/white core). Box only the triangle.
+  NOT a weakpoint: round crosshair / lock-on / aiming reticles (circular rings with small arrows), yellow
+  number circles, glowing yellow orbs.
+- move_panel: a dark-grey square floor plate (may be rotated) with bright orange arrow / chevron marks on it
+  (e.g. ◀◀◀); balls passing over it are pushed in the arrow direction.
+- warp: a purple / pink swirling vortex hole (warp / teleport hole).
+- block: a raised solid 3D cube of terrain (dark-grey metal or stone, often studded / pyramid-faced) that balls
+  bounce off. NOT a block: flat floor tiles or plates that show a glowing emblem or icon (triangle, swirl, shield,
+  sword, slash, etc.) or have a beam of light rising from them — those are power-up floor panels, do not label them
+  at all. Round metal discs (transfer-wall exits) are not blocks either.
+- mine: a land mine lying on the battlefield: a lime-green / yellow-green spiked, gear- or cog-shaped object with a
+  round green "eye" / lens in its centre, usually with a small number next to it. Box each mine separately.
+  NOT a mine: the small dark-grey / steel spiked balls that cluster around or circle a player's marble (mines already
+  collected by that marble — part of the marble, do not label them at all); yellow glowing orbs or yellow number
+  circles (photons, counters); round golden ornaments or fruit on the floor.
+- gravity: a gravity barrier: a large circle around an enemy or boss whose rim is a bright white / light-blue /
+  light-green glowing ring with crackling electric sparks or lightning; the inside may be milky / frosted or almost
+  transparent. Box the whole circle.
+  NOT gravity: flat pink / magenta / red / orange translucent discs on the floor around enemies; thin plain rings
+  WITHOUT electric sparks (attack-range markers); a huge white flash / explosion effect covering most of the
+  battlefield; the monster itself. If unsure, do not label gravity.
+- shield: a solid defensive SHIELD object standing on the battlefield that blocks / deflects the player's balls:
+  bit-shields, barrier shields and shield cards (metallic silver / blue / gold, heater- or kite-shaped, sometimes with
+  small wings, usually floating beside or in front of a boss or enemy, sometimes with a small countdown number under it).
+  Box the shield itself. NOT a shield: small shield-shaped status icons attached next to a player's ball or beside the
+  "1st/2nd/3rd/4th" tag, shield-shaped icons on HP bars or cards, the gravity barrier, stone block cubes,
+  flat floor panels with a shield emblem; square grey stone / metal tiles showing a shield crest (any colour, e.g. a red /
+  orange crest), a sword or a slash mark — those are power-up item panels, never `shield` (and never `block`).
+  If unsure, do not label shield.
+- damage_wall: a damage wall: a long, continuous glowing energy STRIP covering (part of) the inside edge of the
+  battlefield (top, bottom, left or right wall) that hurts balls touching it. Its colour shows the element: red /
+  orange / fiery (fire), bright yellow / white-gold electric glow (light), and sometimes blue, green or purple. It stays
+  along the wall in every frame. Box the whole strip along that wall (one box per wall side).
+  NOT a damage wall: the ordinary stage frame, pillars, stone walls, borders and wall decorations (gift boxes, lights,
+  trees, stars); fire / lava / red background art of the stage; short flashes or sparks where a ball just hit the wall;
+  laser beams or attack effects crossing the field; red damage numbers. If unsure, do not label damage_wall.
+- heart: a red heart-shaped recovery item (small, large or golden heart) lying on the battlefield that heals the party
+  when a ball touches it. Box the heart itself. NOT a heart: gray / stone panels or slabs engraved with a heart emblem,
+  the heart-shaped button in the bottom panel, hearts inside character portraits, red damage numbers, red balls or
+  red round ornaments / apples.
+- ally: one of the PLAYER's marbles (balls) on the battlefield — there are normally 4 (in co-op some belong to
+  team-mates; all of them are `ally`). Each is a round chibi character portrait in a circle (often with a coloured
+  glow ring), about 70-90 px across in this 750-px-wide image, usually with a "1st" / "2nd" / "3rd" / "4th" (or "1P"-"4P")
+  tag just above it. Box ONLY the round marble body (not the tag above it, not orbiting mines, sparks or
+  effects around it). Label it even when the tag is hidden or cut off — e.g. a marble pressed against the top wall
+  right under the BOSS / ENEMY HP bar, a marble partly covered by an enemy, the boss or effects. One box per marble.
+  NOT ally: enemies or the boss (they have HP bars / are much bigger), the character cards / portraits in the bottom
+  team panel, HUD icons, turn-order icons, item icons.
+
+NEVER label any of the following:
+- the character cards, HP bar, item counters or buttons in the bottom team panel;
+- the top HUD, the big BOSS / ENEMY HP bar, the stage counter;
+- small HP bars under enemies, damage numbers, combo/"Hits" text, attack-turn numbers, effect text, sparkles,
+  coins, lasers and other visual effects (hearts are labeled ONLY when they are the red recovery item described above);
+- pink / magenta / red translucent circles around enemies (they are NOT gravity barriers, even when every enemy
+  has one).
+
+Rules:
+- box_2d is [ymin, xmin, ymax, xmax] normalized to 0-1000 relative to the whole image.
+- label must be exactly one of: boss, enemy, weakpoint, move_panel, warp, block, mine, gravity, shield, damage_wall,
+  heart, ally.
+- Output strictly a JSON array, nothing else.
+- One entry per object instance. Do not return duplicate boxes for the same object.
+- Only label what you can actually see. If a class is not present, do not output it.
+  If nothing is present, return an empty array [].
+"""
+
+
 def apply_version(v: str) -> None:
-    """v2：換成 11 類、v2 的目錄、prompt 與快取版本（快取放 labels_raw_v2，不會和 v1 混）。"""
+    """v2：換成 11 類、v2 的目錄、prompt 與快取版本（快取放 labels_raw_v2，不會和 v1 混）。v3：12 類、dataset_v3、labels_raw_v3。"""
     global CLASSES, PROMPT, PROMPT_VERSION, IMG_DIR, RAW_DIR, DS_DIR, META, VERSION, STRICT_BOX, COLORS
     VERSION = v
+    if v == "v3":
+        CLASSES, PROMPT, PROMPT_VERSION = list(CLASSES_V3), PROMPT_V3, PROMPT_VERSION_V3
+        IMG_DIR = os.path.join(V3_DIR, "pool")
+        RAW_DIR = os.path.join(WORK, "labels_raw_v3")
+        DS_DIR = V3_DIR
+        META = MANIFEST_V3
+        STRICT_BOX = True
+        COLORS = dict(COLORS_V1, shield=(80, 160, 255), damage_wall=(255, 90, 0), heart=(255, 105, 180), ally=(255, 255, 255))
+        return
     if v != "v2":
         return
     CLASSES, PROMPT, PROMPT_VERSION = list(CLASSES_V2), PROMPT_V2, PROMPT_VERSION_V2
@@ -217,6 +344,11 @@ def apply_version(v: str) -> None:
 
 
 def pilot_stems() -> List[str]:
+    if VERSION == "v3":
+        if not os.path.exists(PILOT_V3):
+            sys.exit("找不到 ml_work/dataset_v3/pilot.json：先跑 build_dataset.py --version v3 --pilot 12")
+        with open(PILOT_V3, encoding="utf-8") as fh:
+            return list(json.load(fh)["stems"])
     if not os.path.exists(PILOT_V2):
         sys.exit("找不到 ml_work/dataset_v2/pilot.json：先跑 build_dataset.py --version v2 --pilot 12")
     with open(PILOT_V2, encoding="utf-8") as fh:
@@ -261,7 +393,7 @@ def log(*a: Any) -> None:
 def load_meta() -> Dict[str, Any]:
     if not os.path.exists(META):
         sys.exit("找不到 " + os.path.relpath(META, HERE) + "：先跑 python3 tools/vision/build_dataset.py"
-                 + (" --version v2" if VERSION == "v2" else ""))
+                 + (f" --version {VERSION}" if VERSION in ("v2", "v3") else ""))
     with open(META, encoding="utf-8") as fh:
         return json.load(fh)
 
@@ -376,6 +508,86 @@ def postfilter(objs: List[Dict[str, Any]], img_path: str) -> Tuple[List[Dict[str
     return keep, drop
 
 
+def _iou(a: List[float], b: List[float]) -> float:
+    y0, x0, y1, x1 = max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])
+    inter = max(0.0, y1 - y0) * max(0.0, x1 - x0)
+    ua = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return inter / ua if ua > 0 else 0.0
+
+
+_OVR: Dict[str, Any] = {}
+
+
+def load_overrides() -> Dict[str, List[Dict[str, Any]]]:
+    """v3 的人工修正（ml_work/dataset_v3/label_overrides.json）：{"drop": [{stem, label, near_box_2d?, iou_min?, why}], "add": [{stem, label, box_2d, why}]}。
+    重標（labels_raw_v3 換新）之後仍然生效：drop 用類別＋和參考框的 IoU 比對，不靠框座標完全相同。"""
+    if "v" not in _OVR:
+        d: Dict[str, Any] = {}
+        if os.path.exists(OVERRIDES_V3):
+            with open(OVERRIDES_V3, encoding="utf-8") as fh:
+                d = json.load(fh)
+        by: Dict[str, Dict[str, List[Dict[str, Any]]]] = defaultdict(lambda: {"drop": [], "add": []})
+        for k in ("drop", "add"):
+            for r in d.get(k, []):
+                by[r["stem"]][k].append(r)
+        _OVR["v"] = by
+    return _OVR["v"]
+
+
+def _shift_u(dev: Optional[str], H: int) -> Tuple[Optional[Tuple[float, float, float, float]], float]:
+    """裝置 → (field 的 x0, x1, y0, y1（像素，寬 750 的圖）, 對 iPhone 8 的 y 平移 u)。認不得裝置回 (None, 0)。"""
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    from ms.core.devices import PROFILES
+    p = PROFILES.get(dev or "")
+    if not p or not p.get("field"):
+        return None, 0.0
+    fx0, fx1, fy0, fy1 = p["field"]
+    return (fx0 * 750, fx1 * 750, fy0 * H, fy1 * H), fy0 * H - IP8_FIELD_Y0
+
+
+def postfilter_v3(objs: List[Dict[str, Any]], stem: str, mi: Optional[Dict[str, Any]], W: int, H: int
+                  ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """v3 專用後處理（v1／v2 不呼叫）：label_overrides.json、gravity 半徑 > GRAVITY_MAX_R_V3、血條／面板邊緣細線的 damage_wall、
+    ally 框中心在 field 外或卡片列。"""
+    ov = load_overrides().get(stem, {"drop": [], "add": []})
+    field, shift = _shift_u((mi or {}).get("dev"), H)
+    keep, drop = [], []
+    for o in objs:
+        b = o["box_2d"]
+        hit = next((r for r in ov["drop"] if r["label"] == o["label"] and
+                    ("near_box_2d" not in r or _iou(b, r["near_box_2d"]) >= float(r.get("iou_min", 0.3)))), None)
+        if hit:
+            drop.append(dict(o, why="override: " + hit.get("why", "")))
+            continue
+        if o["label"] == "gravity":
+            r = ((b[3] - b[1]) / 1000 * W + (b[2] - b[0]) / 1000 * H) / 4       # 框半寬、半高平均（u；圖寬 750＝遊戲座標）
+            if r > GRAVITY_MAX_R_V3:
+                drop.append(dict(o, why=f"gravity 半徑 {r:.0f}u > {GRAVITY_MAX_R_V3:.0f}"))
+                continue
+        if o["label"] == "damage_wall" and field:
+            ycen, hh = (b[0] + b[2]) / 2000 * H, (b[2] - b[0]) / 1000 * H
+            horiz = (b[3] - b[1]) / 1000 * W > hh
+            top = ycen < field[2] + DW_EDGE_BAND
+            bottom = ycen > field[3] - DW_EDGE_BAND and b[3] < DW_EDGE_X1
+            if horiz and hh < DW_EDGE_MAX_H and b[1] > DW_EDGE_X0 and (top or bottom):
+                drop.append(dict(o, why=f"damage_wall 是{'上方血條下緣' if top else '下方面板上緣'}細線（高 {hh:.0f}u）"))
+                continue
+        if o["label"] == "ally" and field:
+            cx, cy = (b[1] + b[3]) / 2000 * W, (b[0] + b[2]) / 2000 * H
+            m = ALLY_FIELD_MARGIN
+            if cy > CARD_STRIP_Y_IP8 + shift:
+                drop.append(dict(o, why=f"ally 在卡片列（y {cy:.0f}）"))
+                continue
+            if not (field[0] - m <= cx <= field[1] + m and field[2] - m <= cy <= field[3] + m):
+                drop.append(dict(o, why=f"ally 中心在 field 外（{cx:.0f},{cy:.0f}）"))
+                continue
+        keep.append(o)
+    for r in ov["add"]:
+        keep.append({"label": r["label"], "box_2d": list(r["box_2d"])})
+    return keep, drop
+
+
 def atomic_json(path: str, obj: Any) -> None:
     tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
@@ -454,7 +666,7 @@ def cmd_label(args: Any) -> None:
     )
     # 省錢：Gemini 2.x 用 thinking_budget=0 關掉 thinking；3 以後用 thinking_level（v1 預設 minimal、v2 預設 low）
     level = args.thinking_level or (None if re.match(r"(models/)?gemini-[12]", model)
-                                    else (DEFAULT_THINKING_V2 if VERSION == "v2" else "minimal"))
+                                    else (DEFAULT_THINKING_V2 if VERSION in ("v2", "v3") else "minimal"))
     if level and level != "none":
         cfg_kw["thinking_config"] = types.ThinkingConfig(thinking_level=level.upper())
     elif args.thinking_budget >= 0 and level != "none":
@@ -632,6 +844,9 @@ def cmd_convert(args: Any) -> None:
                 W, H = im.size
         objs, _ = validate(rec.get("objects", []))
         objs, pf = postfilter(objs, img)
+        if VERSION == "v3":
+            objs, pf3 = postfilter_v3(objs, stem, mi, W, H)
+            pf = pf + pf3
         lines, cnt, drop = yolo_lines(objs, W, H)
         items.append({"stem": stem, "img": img, "lines": lines, "cls": cnt, "drop": drop, "pf": len(pf),
                       "group": group_of(stem, mi), "manifest_split": (mi or {}).get("split"), "dev": (mi or {}).get("dev")})
@@ -642,7 +857,9 @@ def cmd_convert(args: Any) -> None:
         g = groups.setdefault(it["group"], {"n": 0, "cls": Counter()})
         g["n"] += 1
         g["cls"].update(it["cls"])
-    use_manifest = VERSION == "v2" and not args.resplit
+    if VERSION == "v3" and args.resplit:
+        sys.exit("v3 不能 --resplit：split 以 manifest 為準（保留房間一定要在 val）")
+    use_manifest = VERSION in ("v2", "v3") and not args.resplit
     if use_manifest:
         miss = [it["stem"] for it in items if it["manifest_split"] not in ("train", "val")]
         if miss:
@@ -651,6 +868,14 @@ def cmd_convert(args: Any) -> None:
         clash = {it["group"] for it in items if it["manifest_split"] == "train"} & val
         if clash:
             sys.exit(f"同一個 split_group 同時在 train 和 val（洩漏）：{sorted(clash)[:5]}")
+        if VERSION == "v3":
+            if not os.path.exists(HOLDOUT_V3):
+                sys.exit("找不到 ml_work/dataset_v3/holdout_groups.json（v3 一定要有保留房間清單）")
+            with open(HOLDOUT_V3, encoding="utf-8") as fh:
+                hold = set(json.load(fh)["groups"])
+            bad = sorted(it["stem"] for it in items if it["group"] in hold and it["manifest_split"] != "val")
+            if bad:
+                sys.exit(f"保留房間的圖不在 val（洩漏）：{bad[:5]}")
         warns = []
         n_unl = len(meta["images"]) - len(items)
         if n_unl:
@@ -685,7 +910,7 @@ def cmd_convert(args: Any) -> None:
         fh.write(f'path: "{DS_DIR}"\ntrain: images/train\nval: images/val\nnc: {len(CLASSES)}\nnames:\n{names}\n')
     atomic_json(os.path.join(DS_DIR, "split.json"), {"val_frac": args.val, "seed": args.seed,
                                                     "val_groups": sorted(val), "images": split_rec,
-                                                    **({"source": "manifest" if use_manifest else "class_aware"} if VERSION == "v2" else {})})
+                                                    **({"source": "manifest" if use_manifest else "class_aware"} if VERSION in ("v2", "v3") else {})})
     print(f"圖：train {nimg['train']}　val {nimg['val']}（{nimg['val'] / max(1, len(items)):.1%}）"
           f"　group：train {len(groups) - len(val)}　val {len(val)}　空標註圖 train {empty['train']} / val {empty['val']}"
           f"　丟掉退化框 {dropped}　後處理丟掉 {pf_total}" + (f"　壞快取檔 {bad_files}" if bad_files else ""))
@@ -718,6 +943,7 @@ def font(size: int) -> Any:
 def cmd_audit(args: Any) -> None:
     from PIL import Image, ImageDraw
     meta = load_meta()
+    by_stem_meta = {i["stem"]: i for i in meta["images"]}
     have = {f[:-5] for f in os.listdir(RAW_DIR) if f.endswith(".json") and not f.endswith(".tmp")} if os.path.isdir(RAW_DIR) else set()
     stems = select([i["stem"] for i in meta["images"] if i["stem"] in have], args)
     stems = [s for s in stems if s in have]
@@ -735,6 +961,9 @@ def cmd_audit(args: Any) -> None:
             rec = json.load(fh)
         objs, bad = validate(rec.get("objects", []))
         objs, pf = postfilter(objs, os.path.join(IMG_DIR, s + ".jpg"))
+        if VERSION == "v3":
+            objs, pf3 = postfilter_v3(objs, s, by_stem_meta.get(s), W, H)
+            pf = pf + pf3
         k = tw / W
         im = im.resize((tw, round(H * k)), Image.LANCZOS)
         dr = ImageDraw.Draw(im)
@@ -775,7 +1004,7 @@ def cmd_audit(args: Any) -> None:
         x0, y0 = (i % cols) * tw, legend_h + (i // cols) * th
         S.paste(im, (x0, y0))
         dr.multiline_text((x0 + 3, y0 + im.height + 1), title, fill=(255, 255, 0), font=f_title, spacing=2)
-    out = args.out or os.path.join(WORK, "audit_pilot_v2.jpg" if VERSION == "v2" else "audit_pilot.jpg")
+    out = args.out or os.path.join(WORK, {"v2": "audit_pilot_v2.jpg", "v3": "audit_pilot_v3.jpg"}.get(VERSION, "audit_pilot.jpg"))
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     S.save(out, quality=88)
     print(f"{len(tiles)} 張 → {out}")
@@ -785,8 +1014,9 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--version", choices=["v1", "v2"], default="v1", help="v2＝11 類（ml_work/dataset_v2、labels_raw_v2）；預設 v1")
-    common.add_argument("--pilot", action="store_true", help="v2：只處理 ml_work/dataset_v2/pilot.json 的先導子集")
+    common.add_argument("--version", choices=["v1", "v2", "v3"], default="v1",
+                        help="v2＝11 類（ml_work/dataset_v2、labels_raw_v2）；v3＝12 類（dataset_v3、labels_raw_v3）；預設 v1")
+    common.add_argument("--pilot", action="store_true", help="v2／v3：只處理該版 pilot.json 的先導子集")
     p = sub.add_parser("label", help="呼叫 Gemini 標註（花錢）", parents=[common])
     p.add_argument("--dry-run", action="store_true", help="只列出會送哪些圖，不呼叫 API（不需要金鑰）")
     p.add_argument("--limit", type=int, default=0, help="這次最多送幾張（扣掉已快取的之後）")

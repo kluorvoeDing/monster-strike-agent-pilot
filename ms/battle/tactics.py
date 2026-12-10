@@ -157,7 +157,8 @@ def account_code(account: str) -> str:
 
 
 def ball_kind(stage: Dict[str, Any], me: int, account: str = "", helper: str = "") -> Tuple[str, Tuple[str, ...]]:
-    """這顆球的球型（pierce／bounce／""＝不知道）和能力（反方塊 block、反傳送 warp、反轉送牆 wall）。
+    """這顆球的球型（pierce／bounce／""＝不知道）和能力（反方塊 block、反傳送 warp、反轉送牆 wall、反重力 gravity、
+    反傷害壁 dw、反地雷 mine、飛行 fly；ball_types 的 skills 照字串原樣傳給 planner，認不得的字串沒有作用）。
     關卡檔 ball_types 有這個帳號（看影片確認過的）就用帳號的；沒有就用 route.kinds（指揮艙可以改），能力當成沒有。
     關卡檔有寫 team 時，ball_types 的鍵是「帳號/隊伍名稱」（例：A28/隊伍3），只寫帳號的那筆不用（那是別的隊伍）。
     helper＝這一場選幫手時讀到的球型（單人第 4 顆是幫手，2026-12-05）：第 4 顆沒有寫球型時才用，能力一樣當成沒有。"""

@@ -823,7 +823,10 @@ _r = [_pw_step("s07_2", _m2)["kind"] for _ in range(4)]
 check("按滿 3 次只讀到 22 -> 等幾次後停，不再按", _r[:3] == ["wait"] * 3 and _r[3] == "stop", str(_r))
 # 暗語框是別的數字（例如 123）：不動，照舊停止
 _o = [dict(i) for i in _pw("s04")] + [{"text": "123", "x": 0.80, "y": 0.208}]
-check("暗語框是別的數字 -> 停止、不點設定", S.joiner_step("room_list", _o, {})["kind"] == "stop")
+# 2026-12-10 起停穩後連續 PW_BAD_LIMIT 張才停（OCR 偶爾漏讀一個字；滑入中另見 tools/test_bond_pw_slide.py）
+_m = {}
+_r = [S.joiner_step("room_list", _o, _m)["kind"] for _ in range(S.PW_BAD_LIMIT)]
+check("暗語框是別的數字 -> 連續幾張後停止、不點設定", _r == ["wait"] * (S.PW_BAD_LIMIT - 1) + ["stop"], str(_r))
 # 輸入框一開始就有別的字：停止
 _b = [i for i in _pw("s05")] + [{"text": "5", "x": 0.49, "y": 0.59}]
 check("輸入框裡是 5 -> 停止、不自己刪", S.joiner_step("room_list", _b, {})["kind"] == "stop")

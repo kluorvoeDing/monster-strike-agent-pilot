@@ -175,10 +175,19 @@ b10 = balls_of("200037_010")
 check("200037_010：實機第 4 顆球在 (0.4891, 0.2671) 附近（shots.jsonl 紀錄）", math.dist(b10[4], (0.4891, 0.2671)) < 0.01, b10)
 # 2026-12-08 預設模型改成 board_v2 後，v2 在這張圖第 4 顆球上已經不認成 warp（問題本身不再重現）；擋掉的邏輯仍要守，
 # 所以下面用 board_v1 的偵測結果重播（v1 檔保留）。
-_v2w = [w for w in V.detect_board(a10, SM.det_conf()).by_class.get("warp", []) if w["conf"] >= TR.ONNX_WARP_MIN
-        and math.dist((w["x"] * W_, w["y"] * H), (b10[4][0] * W_, b10[4][1] * H)) < 45]
-check(f"200037_010：預設模型（{os.path.basename(DT.MODEL_PATH)}）在第 4 顆球上沒有 >= ONNX_WARP_MIN 的 warp（v2 不再誤認）",
-      os.path.basename(DT.MODEL_PATH) != "board_v2.onnx" or _v2w == [], _v2w)
+# 2026-12-10 預設改成 board_v3：原本只在預設是 board_v2.onnx 時才檢查（v3 下變成永遠成立）。改成 v2、v3 檔在就各自明確檢查，
+# 預設模型另外要是其中之一（不能退回 v1）。v3 實測同樣沒有 warp（含 unreliable）。
+_ball4w = lambda det: [w for w in det.by_class.get("warp", []) if w["conf"] >= TR.ONNX_WARP_MIN
+                       and math.dist((w["x"] * W_, w["y"] * H), (b10[4][0] * W_, b10[4][1] * H)) < 45]
+_vw = {}
+for _m, _i in ((DT.MODEL_V2, DT.INFO_V2), (DT.MODEL_V3, DT.INFO_V3)):
+    if os.path.exists(_m) and os.path.exists(_i):
+        _vw[os.path.basename(_m)] = _ball4w(DT.BoardDetector(_m, _i).detect(a10, SM.det_conf()))
+check("200037_010：board_v2／board_v3（檔案在的）在第 4 顆球上都沒有 >= ONNX_WARP_MIN 的 warp（不再誤認）",
+      bool(_vw) and all(v == [] for v in _vw.values()), _vw)
+check(f"200037_010：預設模型（{os.path.basename(DT.MODEL_PATH)}）是上面檢查過的其中一版，第 4 顆球上也沒有 warp",
+      os.path.basename(DT.MODEL_PATH) in _vw and _ball4w(V.detect_board(a10, SM.det_conf())) == [],
+      (os.path.basename(DT.MODEL_PATH), sorted(_vw)))
 det10 = DT.BoardDetector(DT.MODEL_V1, DT.INFO_V1).detect(a10, SM.det_conf())
 w10 = [w for w in det10.by_class["warp"] if w["conf"] >= TR.ONNX_WARP_MIN]
 check("200037_010（board_v1 重播）：ONNX 在第 4 顆球上認到 warp（信心 0.5～0.72，舊程式會當成傳送洞）",

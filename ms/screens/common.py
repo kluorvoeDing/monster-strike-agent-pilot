@@ -586,6 +586,45 @@ def pw_box(items: List[Item]) -> Optional[Item]:
     return find(items, ROOM_PASSWORD, y0=PW_BOX_Y[0], y1=PW_BOX_Y[1])
 
 
+# 募集名單會從兩邊滑進來（標題從左、右上面板從右）：滑到一半暗語框只露出「22」（2026-12-10 03:06:58 主帳整輪停掉，
+# fixtures/bond_slide_1210）。停穩時的 x（遊戲座標，主手機／iPhone 7／8 都一樣，tools/fixtures/{bond,coop} 量的）：
+ROOM_LIST_SETTLED_X = {"title": 0.268, "search": 0.517, "pw": 0.804}
+ROOM_LIST_SETTLED_TOL = 0.04
+PW_SLIDE_MAX = 8    # 連續這麼多張都像在滑入（沒量過的版面）就不再等，回到原本的判斷
+PW_BAD_LIMIT = 3    # 停穩後連續這麼多張暗語都不是 222 才停
+# 暗語框裡的字（遊戲座標）。停穩時 y：iPad 0.178、iPhone 7／8 0.208、主手機 0.204（.debug_captures/bond/*/*room_list*、tools/fixtures）；
+# x 0.804。同一列還有：「友情暗語」標題（y 0.162～0.168，iPad 讀成「友情略嚭」）、暗語「設定」（x 0.92）、
+# 鎖（x 0.922，iPad 常讀成單一個「6」）、搜尋的「設定」（主手機 y 0.174，滑入時會滑過來）——都不是暗語框裡的字。
+PW_TEXT_Y = (0.16, 0.23)
+PW_TEXT_X = (0.72, 0.88)
+_NOT_PW_TEXT = ("設定", "友", "情", "暗", "語", "搜")
+_PW_DIGITS = re.compile(r"\d{2,3}")
+
+
+def _pw_row(items: List[Item]) -> List[Item]:
+    return [i for i in items if PW_TEXT_Y[0] <= i["y"] <= PW_TEXT_Y[1] and i["x"] > PW_TEXT_X[0]
+            and not any(w in norm(i["text"]) for w in _NOT_PW_TEXT)]
+
+
+def pw_box_other(items: List[Item]) -> Optional[Item]:
+    """暗語框裡讀到、但不是 222 的字（呼叫前先確認 pw_box 沒讀到 222）。框的範圍內任何字都算；
+    框右邊（x≥0.88）只有 2～3 位數字才算（滑入沒停穩的暗語），單一個字是鎖的圖示（iPad 的「6」）。"""
+    return next((i for i in _pw_row(items)
+                 if i["x"] < PW_TEXT_X[1] or _PW_DIGITS.fullmatch(norm(i["text"]))), None)
+
+
+def room_list_sliding(items: List[Item]) -> bool:
+    """募集名單還在滑入：讀得到的定位字（標題、右上「搜尋」、暗語框裡的字）有一個不在停穩的位置。
+    讀不到定位字不算滑入（照原本的規則判斷）。暗語框只看 2～3 位數字（標題、設定、鎖的「6」不算）。"""
+    sx, tol = ROOM_LIST_SETTLED_X, ROOM_LIST_SETTLED_TOL
+    title = find(items, "募集名單", y0=0.12, y1=0.24)
+    search = find(items, "搜尋", y0=0.12, y1=0.21)
+    pw = [i for i in _pw_row(items) if _PW_DIGITS.fullmatch(norm(i["text"]))]
+    return bool((title and abs(title["x"] - sx["title"]) > tol)
+                or (search and abs(search["x"] - sx["search"]) > tol)
+                or any(abs(i["x"] - sx["pw"]) > tol for i in pw))
+
+
 def lock_is_on(rgb) -> bool:
     """鎖是金色（開）還是灰色（沒開）：金色紅明顯大於藍（實測 (129,117,72)）。"""
     return rgb[0] - rgb[2] > 30
@@ -640,6 +679,9 @@ def joiner_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Action:
     if (mem.get("quick_exit") and mem.get("finished") and mem.get("fruit_done")
             and screen in ("home", "info_popup", "popup", "menu_other")):
         return {"kind": "done", "why": "果實選完、已離開結算"}
+    if screen != "room_list":
+        mem.pop("pw_bad_n", None)       # 離開募集名單：暗語連續錯誤、滑入的張數重算
+        mem.pop("pw_slide_n", None)
     a = common_step(screen, items, mem)
     if a:
         return a
@@ -673,12 +715,26 @@ def joiner_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Action:
         tip = find(items, "OK", y0=0.40, y1=0.86)   # 第一次進募集名單的教學彈窗（大家一起玩）
         if tip:
             return tap(tip, "募集名單：教學彈窗 OK")
-        if not pw_box(items):
+        # 還在滑入：位置都是偏的（暗語只露出一半、搜尋的「設定」會滑過暗語「設定」的位置、鎖和房間的點也會偏），
+        # 這張不判斷也不點。滑入的張數不算進暗語錯誤，也不清掉它
+        if room_list_sliding(items) and mem.get("pw_slide_n", 0) < PW_SLIDE_MAX:
+            mem["pw_slide_n"] = mem.get("pw_slide_n", 0) + 1
+            return wait("募集名單：畫面還在滑入，等停穩再看友情暗語")
+        if not room_list_sliding(items):
+            mem.pop("pw_slide_n", None)
+        if pw_box(items):
+            mem.pop("pw_bad_n", None)
+        else:
             # B 系列小帳從沒設過暗語，框是空的（11/20 iPhone 7 B37、B36、B34 連續失敗）：點右上「設定」自己設 222。
-            # 暗語框（右上 y≈0.21）有別的字＝設成別的暗語，不動它，照舊停止
-            other = next((i for i in items if i["x"] > 0.72 and 0.19 <= i["y"] <= 0.23), None)
+            # 暗語框（右上，iPad y≈0.178、iPhone y≈0.21）有別的字＝設成別的暗語，不動它，照舊停止
+            # （OCR 偶爾漏讀一個字：停穩後連續 PW_BAD_LIMIT 張才停）
+            other = pw_box_other(items)
             btn = next((i for i in items if norm(i["text"]) == "設定" and i["x"] > 0.85 and i["y"] < 0.25), None)
             if other or not btn:
+                n = mem["pw_bad_n"] = mem.get("pw_bad_n", 0) + 1
+                if n < PW_BAD_LIMIT:
+                    seen = f"「{norm(other['text'])}」" if other else "空的、也沒有「設定」"
+                    return wait(f"募集名單：友情暗語讀到{seen}，不是 {ROOM_PASSWORD}，再看一張（第 {n} 次）")
                 return stop(f"募集名單的友情暗語不是 {ROOM_PASSWORD}")
             # 剛進募集名單還在「搜尋中」時點「設定」沒反應（11/20 iPhone 7 B37 第 1 次沒開、第 2 次才開）
             if has(items, "搜尋中"):
