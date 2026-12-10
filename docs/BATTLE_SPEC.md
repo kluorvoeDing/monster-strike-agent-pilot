@@ -174,7 +174,7 @@
   - 門檻與權重都是暫定值，沒有實機驗證；不要把它們當成已調準。
   - 刷羈絆還沒接 smart（`tactics.choose` 沒給 `smart` 就退回最近隊友）。
   - 抽檢：`python3 tools/smart_preview.py` 產 `.debug_captures/vision_audit/smart_preview.jpg`（12 格）；曾看到反射卡點是「球貼著 BOSS／牆來回彈」的窄軌跡，貼牆處對位置誤差很敏感（現在卡點須同時過 `p25_boss` 門檻，仍是模擬、沒實機驗證）。 Milestone 5 另有 `python3 tools/vision/milestone5_preview.py` 產 `milestone5_preview.jpg`（三台各 4 格：11 類框＋路線＋why）。
-- **多弱點同時打 `weakpoint_first`（2026-12-10；只由關卡檔 `smart_rules.priority` 打開，攻略原句推不出；**未實機驗證**）**：
+- **多弱點同時打 `weakpoint_first`（2026-12-10；只由關卡檔 `smart_rules.priority` 打開，攻略原句推不出；2026-12-10 實機 1 場，見本小節末）**：
   - `planner.plan(wp_all_enemies=True)`（`_simulate`、`smart.nominal` 同一個參數；預設關＝輸出逐位元不變、沒有新鍵）：反射球撞「任何」敵人的瞬間，球心離「這隻的弱點」≤ `WP_R`＋`BALL_R` 算一次 `wp_hits`（同一段和「球心進 `WP_R`」只算一次；BOSS 照舊看所有弱點）；貫通仍只算球心進 `WP_R`。
   - 弱點→宿主（`planner.wp_hosts`）：用沒加誤差的碰撞框，離框邊（框內＝0）≤ `WP_HOST_PAD_U`＝40u 的裡面取最近的（一樣近取離框中心近的）；都不夠近＝沒有宿主，只算進 `WP_R`。40＝terrain 的 `WP_HOST_PAD` 20u＋ONNX 框比 planner 小怪框大約 20u。
   - 結果多 `distinct_wp`（平均碰到幾個不同弱點，進圈或弱點側都算）、`distinct_enemies`（平均碰到幾隻不同敵人）；`robust=True` 再多 `p25_distinct_wp`／`p25_distinct_enemies`。
@@ -182,6 +182,7 @@
   - 小怪波、球型已知、看得到弱點：`multi_wp`（門檻 `MWP_MULTI_MIN`＝1.5（看到 ≥2 個弱點；只看到 1 個用 `MWP_SINGLE_MIN`＝0.7）、`p25_distinct_wp` ≥ `MWP_P25_MIN`＝1、碰到敵人機率 ≥0.8；標稱線 claim＝`mwp`：零誤差重跑打到 ≥1 個弱點，或碰到 ≥1 隻帶弱點的敵人）→ `clear_balance` → `combo` → 無解。貫通也走 `multi_wp`（穿最多不同弱點）。`why` 寫平均與標稱線打到的不同弱點／敵人數。
   - BOSS＋反射：`bounce_pin`（和 auto 完全相同；pin 本來就有弱點權重）→ `combo` → `clear_balance` → 無解。BOSS＋貫通、球型未知、小怪波沒看到弱點：不適用，照 auto（`why` 寫原因）。
   - 已知限制：弱點在小怪正中間時，反射球撞框的球心離弱點 > 85u（小怪框半寬約 54u＋`BALL_R`），弱點側永遠算不到，多半退回 `clear_balance`；只有手動合成盤面測過（`tools/test_weakpoint_first.py`）；`smart_1207`（19 張）、`smart_1208`（12 張）裡的小怪波 ONNX 都沒認到弱點，BOSS 戰有弱點的 18 張中 17 張配到 BOSS（1 張離框太遠＝沒宿主，BOSS 照舊看所有弱點）；`event_santathese_1210` 只有導航畫面，沒有戰鬥截圖。
+  - 實機（2026-12-10 20:34，`xmas_santathese` 超究極四台連線，全反射，過關 1 場、6 戰 16 發、約 5 分 20 秒）：BATTLE 2 四隻帶弱點小怪 ONNX 4 個弱點都認到（`tools/fixtures/event_santathese_1210/20_battle2_4wp_iphone8`），iPhone 8 第 1 發走 `multi_wp`（標稱線不同弱點 2、不同敵人 3），一發清完本波；BATTLE 5 iPhone 8 多弱點線不夠穩退回 `clear_balance`。只有 1 場、1 發 `multi_wp`，不能當成打法準度的證據。
 - **弱關 BOSS 友情試打**：見第 7 節（只限書庫「極」）。
 - **測試**：`tools/test_smart_tactics.py`（真實截圖，不碰手機）、`tools/test_smart_live_1207.py`（12/7 實機 19 張出手前截圖：卡點否決、弱點召回／誤報、球上特效不當洞）；`tools/test_board_v2.py`（v2 模型選擇、盾／愛心／傷害壁、HP 條、主手機／iPad 離線決策）、`tools/test_device_y.py`（y 平移）、`tools/test_weakpoint_first.py`（多弱點同時打、load_stage 帶 smart_rules）；`check_nav.py --fast` 改到 `smart.py`、`terrain.py`、`planner.py`、`tactics.py`、`web_console.py` 會觸發。
 
