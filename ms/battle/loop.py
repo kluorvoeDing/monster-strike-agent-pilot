@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from ms.core import runner as R
 from ms.battle import eyes as BE
 from ms.battle import friend_trial as FT
+from ms.battle import gauge as GA
 from ms.battle import view as V
 from ms.core import devices as D
 from ms.screens import common as S
@@ -200,7 +201,8 @@ def play_stage(dev: Device, mem_acc: Dict[str, Any], my_name: str, *, screens: A
     screens：畫面模組（classify(items)、step(screen, items, mem)）：訓練冒險 training_screens；活動冒險（farm_event.py）傳 event_screens。
     stopped_fn：停止判斷；log_fn：日誌。這四個都要呼叫端明確傳（訓練冒險的預設值在 farm_training.play_stage 包裝裡）。
     mem_acc 的打法設定（沒有就是撞最近的隊友）：aim（見 tactics.AIMS）、aim_slot、lucifer_slots、
-    shot_ms（拉多久＝聚能時間）、ss（BOSS 戰自動放 SS，只有量過位置的裝置會放）。
+    shot_ms（拉多久；gauge 沒開時用）、gauge（True＝聚能：總按壓照這台的設定、每一發放手後截一張驗證，見 ms/battle/gauge.py；
+    farm_event 打開，訓練冒險不開）、ss（BOSS 戰自動放 SS，只有量過位置的裝置會放）。
     每一發都由 tactics.choose 決定：沒有有依據的目標就不射；確定輪到自己卻 NO_BASIS_S 秒都找不到目標、
     或 NO_TURN_S 秒都認不出輪到誰，就停下來寫明原因（2026-12-01 移除輪流角度和盲射）。
     paused_fn：回 True 就暫停（只在出手前檢查）；on_shot(info)：每一發出手前呼叫（指揮艙進度用）。
@@ -569,19 +571,32 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
             fr = {"friend": pick["friend"]} if pick.get("friend") else {}       # 友情試打的紀錄（範圍外沒有這個鍵，紀錄和以前一樣）
             if fr:
                 fr["friend"]["ss"] = ss_done
-            rec.fire(slot, a, b, shot_ms, how, seen, slot, real_seen(seen, {str(n): p[3] for n, p in balls.items()}), True,
+            # 聚能（mem_acc["gauge"]）：總按壓照這台的設定（gauge.pull），紀錄的 ms 是實際傳給 drag 的值，另記 press_ms／gauge_ms
+            pull_ms, gx, gtext = shot_ms, {}, ""
+            if mem_acc.get("gauge"):
+                pull_ms, press_ms, gauge_ms = GA.pull(dev, shot_ms)
+                if gauge_ms:
+                    gx = {"press_ms": press_ms, "gauge_ms": gauge_ms}
+                    gtext = f"，聚能 {gauge_ms}ms（實際約 {press_ms}ms）"
+            rec.fire(slot, a, b, pull_ms, how, seen, slot, real_seen(seen, {str(n): p[3] for n, p in balls.items()}), True,
                      {"battle": battle, "aim": aim, "kind": pick["kind"], "target": pick["target"], "fallback": pick["fallback"],
-                      "route": pick["route"], "turn_how": eyes.how, "src": {str(n): p[3] for n, p in balls.items()}, "ss": ss_done, **fr})
+                      "route": pick["route"], "turn_how": eyes.how, "src": {str(n): p[3] for n, p in balls.items()}, "ss": ss_done, **fr, **gx})
             eyes.opening = eyes.fresh = False
             save_eyes()                      # 拉之前就存：拉完馬上當掉，也不會再當成開場
             film = mem_acc.get("film")           # True＝每一發；清單＝只錄這幾顆
-            if film and dev.can_switch and (film is True or slot in film):
+            filmed = bool(film and dev.can_switch and (film is True or slot in film))
+            if filmed:
                 rec.film(dev)                # 錄這一發的飛行（驗證反射路線用；失敗不影響戰鬥）
-            dev.drag(a, b, shot_ms, f"發射：第 {slot} 顆，{deg}°，{how}，位置看{src or '不到'}，輪到誰看{eyes.how}{retry}")
+            sent = dev.drag(a, b, pull_ms, f"發射：第 {slot} 顆，{deg}°，{how}，位置看{src or '不到'}，輪到誰看{eyes.how}{gtext}{retry}")
+            t_end = time.time()
             eyes.fired(slot, balls.get(slot))
             rec.fired()
             fired_slot, fired_t = slot, time.time()
             mem["shots"] = mem.get("shots", 0) + 1
+            if mem_acc.get("gauge"):
+                # 放手後只截一張看 FANTASTIC（出手的時間點都記好了才做；失敗只記「看不到」）。錄影中不拍（兩個都要畫面）
+                GA.check(dev, rec, slot, t_end, log_, sent=sent is not False, again=again, ss=ss_done,
+                         busy="這一發在錄影" if filmed else "")
         else:
             time.sleep(0.3 if dev.cheap_look else 1.0)   # 等待／過場：每看一張本來就要約 1 秒（2026-11-28 由 0.8 縮短）
     raise RoundFailed("已停止")

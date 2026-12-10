@@ -166,6 +166,8 @@ class Recorder:
         self.counts: Dict[str, int] = {}             # 這一場打了什麼目標各幾發（fallback＝改用備用目標）
         _active.append(self)
         self.films: List[str] = []
+        self.gauge_ok_slots: set = set()             # 這一場看過聚能成功（FANTASTIC）的格：之後沒看到才算失敗（ms/battle/gauge.py）
+        self.gauge_counts: Dict[str, int] = {}       # 這一場每一發的聚能結果（一發算一次；同一發重拉看最後的摘要）
         self._safe(lambda: self._mark("start", party=party, **(meta or {})))
 
     def _mark(self, ev: str, **more: Any) -> None:
@@ -291,10 +293,47 @@ class Recorder:
                     "enemies": V.enemies(self.dev.last_png, self.dev.rect)}
         s["end_jpg"] = _jpg(self.dev.last_png, self._img("end"))
 
+    def gauge(self, slot: Any, res: Dict[str, Any]) -> None:
+        """放手後那一張驗證圖的結果（ms/battle/gauge.finish）。同一發重拉時每一拉一筆（gauges），
+        摘要 gauge：有一拉成功就是 ok；拉了不只一次又沒成功是 unknown（分不出哪一拉射出去）。"""
+        self._safe(self._gauge, slot, res)
+
+    def _gauge(self, slot: Any, res: Dict[str, Any]) -> None:
+        if res.get("gauge") == "ok":
+            self.gauge_ok_slots.add(slot)
+        s = self.pend
+        if not s:
+            return
+        s.setdefault("gauges", []).append({k: v for k, v in res.items()})
+        st = [g.get("gauge") for g in s["gauges"]]
+        s["gauge"] = "ok" if "ok" in st else (st[-1] if len(s.get("pulls") or []) <= 1 else "unknown")
+        s["gauge_why"] = res.get("gauge_why", "")
+        for k in ("gauge_dt", "gauge_words"):
+            if k in res:
+                s[k] = res[k]
+
+    def _gauge_done(self, s: Dict[str, Any]) -> None:
+        """這一發寫檔前：重拉過的失敗改成 unknown；ok／miss 而且只拉一次的才拿去校正（gauge.Tuner）。"""
+        if "gauge" not in s:
+            return
+        if len(s.get("pulls") or []) > 1 and s["gauge"] == "miss":
+            s["gauge"], s["gauge_why"] = "unknown", "同一顆又拉了一次，分不出哪一拉射出去"
+        self.gauge_counts[s["gauge"]] = self.gauge_counts.get(s["gauge"], 0) + 1
+        if s["gauge"] == "unknown" and any(g.get("gauge_absent") for g in s.get("gauges") or ()):
+            # 時間、畫面都對，只是這一格這一場還沒成功過才不算失敗：分開數，「每一發都沒成功」才不會和「截圖太晚」混在一起
+            self.gauge_counts["absent"] = self.gauge_counts.get("absent", 0) + 1
+        if s["gauge"] in ("ok", "miss") and len(s.get("pulls") or []) == 1 and s.get("gauge_ms"):
+            from ms.battle import gauge as GA
+            GA.Tuner.feed(s["dev"], int(s["gauge_ms"]), s["gauge"] == "ok", self.log)
+
     def flush(self) -> None:
         s, self.pend = self.pend, None
         if not s:
             return
+        try:
+            self._gauge_done(s)
+        except Exception as e:
+            self.log(f"[{self.dev.name}] 聚能校正失敗（不影響戰鬥）：{e}")
         os.makedirs(DIR, exist_ok=True)
         with _lock, open(os.path.join(DIR, FILE), "a", encoding="utf-8") as f:
             f.write(json.dumps(s, ensure_ascii=False) + "\n")
@@ -308,3 +347,7 @@ class Recorder:
         self._safe(lambda: prune())
         if self.n:
             self.log(f"[{self.dev.name}] 這一場記錄了 {self.n} 發（{result}）")
+        if self.gauge_counts:
+            c = self.gauge_counts
+            self.log(f"[{self.dev.name}] 這一場聚能：成功 {c.get('ok', 0)}、失敗 {c.get('miss', 0)}、看不到 {c.get('unknown', 0)}"
+                     + (f"（其中 {c['absent']} 發畫面和時間都對、沒看到 FANTASTIC，只因該格本場還沒成功過才不算失敗）" if c.get("absent") else ""))

@@ -654,5 +654,48 @@ for name, run in MODES[1:]:
     r = rows()
     check(f"{name}：每一發也有紀錄（目標、輪到誰、位置來源）", len(r) == 1 and r[0]["kind"] == "ally" and r[0]["turn_how"] == "圓牌" and r[0]["src"]["1"] == "球號", r)
 
+# ---------- 聚能（ms/battle/gauge.py）：單人 gauge 開、連線一律開；放手後一張驗證圖，結果寫進這一發 ----------
+FX95 = json.load(open(os.path.join(ROOT, "tools", "fixtures", "bond", "20261104-224806", "iphone8", "095.vision.json"), encoding="utf-8"))
+D.vision_ocr = lambda png: FX95                 # 真實 fixture：放手後有 FANTASTIC 的畫面
+
+
+class GDev(Dev):
+    """會換算聚能、會截驗證圖的假裝置（截圖時間＝拉完後 0.2 秒；fail 就丟例外）。"""
+    fail = False
+
+    def gauge_pull(self, target):
+        return target - 5, target + 5
+
+    def gauge_snap(self, png):
+        self.snaps = getattr(self, "snaps", 0) + 1
+        if self.fail:
+            raise RuntimeError("截圖壞了")
+        return {"png": png, "t0": NOW[0] + 0.1, "t1": NOW[0] + 0.3, "cap": NOW[0] + 0.2}
+
+    def to_game(self, items):
+        return items
+
+
+_Dev = Dev
+for fail in (False, True):
+    Dev = type("GDevX", (GDev,), {"fail": fail})
+    open(os.path.join(shot_log.DIR, shot_log.FILE), "w").close()
+    d = solo([b(1, both)] * 2 + [b(2, both)] * 2, acc={"gauge": True})
+    r = rows()
+    want = "unknown" if fail else "ok"
+    check(f"單人 gauge 開（截圖{'失敗' if fail else '正常'}）：拉 480（裝置換算）、日誌寫聚能目標、紀錄 gauge={want}",
+          len(d.drags) == 2 and len(r) == 2 and all(x["ms"] == 480 and x["gauge_ms"] == 485 and x["gauge"] == want for x in r)
+          and "聚能 485ms" in d.drags[0][1] and sum(x.startswith("[iphone8] 聚能：" + ("成功" if not fail else "看不到")) for x in d.logs) == 2, (d.drags, r, d.logs[-5:]))
+    open(os.path.join(shot_log.DIR, shot_log.FILE), "w").close()
+    d = coop([b(1, both)] * 2 + [b(2, both)] * 2)
+    r = rows()
+    check(f"連線（截圖{'失敗' if fail else '正常'}）：拉 480、紀錄 gauge={want}，出手時序和沒有聚能時一樣（1 發）",
+          len(d.drags) == 1 and len(r) == 1 and r[0]["ms"] == 480 and r[0]["gauge"] == want and d.snaps == 1, (d.drags, r))
+Dev = _Dev
+open(os.path.join(shot_log.DIR, shot_log.FILE), "w").close()
+d = solo([b(1, both)] * 2 + [b(2, both)] * 2, acc={"shot_ms": 160})
+r = rows()
+check("單人 gauge 沒開（訓練冒險）：照關卡 shot_ms、不截驗證圖、紀錄沒有 gauge", len(r) == 2 and all(x["ms"] == 160 and "gauge" not in x for x in r), r)
+
 print("\nALL TESTS PASSED" if not FAILS else f"\n{len(FAILS)} FAILED")
 sys.exit(1 if FAILS else 0)

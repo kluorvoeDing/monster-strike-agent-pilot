@@ -45,6 +45,7 @@ import shot_log  # noqa: E402
 import tactics as TC  # noqa: E402
 from ms.battle import smart as SM  # noqa: E402
 from ms.battle import ss as SSM  # noqa: E402   全自動 Strike Shot（所有戰鬥腳本共用）
+from ms.battle import gauge as GA  # noqa: E402   聚能：每台的總按壓、放手後驗證 FANTASTIC
 from ms.battle import tap_guard as TG  # noqa: E402
 import battle_eyes as BE  # noqa: E402
 from battle_eyes import battle_no  # noqa: E402
@@ -973,17 +974,25 @@ def _play_round(dev: Any, acc: Dict[str, Any], key: str, mem: Dict[str, Any], re
                 # seen 只放真的看到的球（消除法推的拿掉；出手用的位置照樣在 balls，來源在 src）
                 if via:
                     text += f"（輪到誰：{THINK_SRC}）"
-                rec.fire(turn, p_, q_, int(tgt["shot_ms"]), text, balls, turn, F.real_seen(balls, srcs), True,
+                # 聚能：總按壓照這台的設定（gauge.pull；紀錄的 ms 是實際傳給 drag 的值，另記 press_ms／gauge_ms）
+                pull_ms, press_ms, gauge_ms = GA.pull(dev, int(tgt["shot_ms"]))
+                gx = {"press_ms": press_ms, "gauge_ms": gauge_ms} if gauge_ms else {}
+                rec.fire(turn, p_, q_, pull_ms, text, balls, turn, F.real_seen(balls, srcs), True,
                          {"battle": battle_no(items), "aim": tgt["aim"], "kind": pick["kind"], "target": pick["target"],
                           "fallback": pick["fallback"], "route": route, "turn_how": THINK_SRC if via else eyes.how,
-                          "src": srcs, "ss": ss_done})
-                dev.drag(p_, q_, int(tgt["shot_ms"]), f"發射：{text}")
+                          "src": srcs, "ss": ss_done, **gx})
+                sent = dev.drag(p_, q_, pull_ms, f"發射：{text}" + (f"，聚能 {gauge_ms}ms（實際約 {press_ms}ms）" if gauge_ms else ""))
+                t_end = time.time()
                 last_shot, shot_slot = time.time(), turn
                 note_fire(dev.name, turn, last_shot)
                 eyes.fired(turn, balls.get(turn))
                 rec.fired()
                 show_route(dev.name, route)
+                # 放手後只截一張看 FANTASTIC（出手時間都記好、通知過別台之後才做）；辨識放到連拍之後，不延後連拍
+                g_snap = GA.snap(dev, t_end, sent=sent is not False, again=again, ss=ss_done) if gauge_ms else None
                 burst(dev, bool(seen_now))
+                if g_snap:
+                    GA.finish(g_snap, rec, turn, log)
                 mem["shots"] = mem.get("shots", 0) + 1
                 save_board(dev)
             elif not dev.cheap_look:
@@ -997,7 +1006,7 @@ def play_all(dev: Any, role: str, schedule: List[str], key: str, my_name: str, o
              resumed: bool = False) -> int:
     """照順序打完整份場次。每一場開始前重讀關卡檔；暫停在兩場之間生效。"""
     if hasattr(dev, "drag_hold_ms"):
-        dev.drag_hold_ms = 30          # 聚能：按住 30ms＋拉 shot_ms（和 farm_event 相同；只改這個物件，不影響刷羈絆）
+        dev.drag_hold_ms = 30          # 聚能：按住 30ms＋拉到這台的總按壓（gauge.pull；和 farm_event 相同；只改這個物件，不影響刷羈絆）
     dev.guard_app = not dev.can_switch     # 主手機、iPad 是日常用機：前景不是怪物彈珠就不截圖、不點、不拉
     acc: Dict[str, Any] = {"role": role, "host_name": NAMES[opts["host"]], "my_name": my_name, "dry": opts["dry"],
                            "joiners": len(PARTY) - 1, "no_open_tap": not dev.can_switch, "resume_risk": FE.last_risky(key),

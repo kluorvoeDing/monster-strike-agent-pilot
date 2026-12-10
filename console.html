@@ -1013,8 +1013,9 @@
             <div class="ev-row" id="aimSlotRow" hidden><span class="lbl" id="aimSlotLbl">目標格</span>
               <span class="seg" id="aimSlots"><button data-n="1">1</button><button data-n="2">2</button><button data-n="3">3</button><button data-n="4">4</button></span>
               <small class="muted" id="aimSlotNote"></small></div>
-            <div class="ev-row"><span class="lbl">聚能時間</span>
-              <input type="range" id="evShotMs" min="100" max="900" step="10" aria-label="聚能時間"><b class="ev-ms" id="evShotMsOut">440 ms</b></div>
+            <div class="ev-row" title="2026-12-11 起聚能的總按壓時間由每台裝置設定（ms/core/devices.py 的 GAUGE；iPhone 7／8 傳 480＝實際約 490、主手機／iPad 30＋455），每一發放手後看 FANTASTIC 記成功／失敗，關卡的 shot_ms 不再影響聚能"><span class="lbl">聚能時間</span>
+              <input type="range" id="evShotMs" min="100" max="900" step="10" aria-label="聚能時間" hidden><b class="ev-ms" id="evShotMsOut">每台自動 約 485 ms</b>
+              <small class="muted">每發看 FANTASTIC 記成敗</small></div>
             <div class="ev-row"><span class="lbl">自動 SS</span>
               <span class="switch"><input type="checkbox" id="evSS" aria-label="自動 SS"><i></i></span><small class="muted" id="evSSNote">BOSS 戰 SS 好了就放</small></div>
           </div>
@@ -1742,7 +1743,7 @@ function paintTactics() {
   $('routeNote').title = 'iPhone 7／8 單人和連線都能用；主手機和 iPad 還沒量過牆，會改撞最近隊友並寫進日誌。貫通型的反彈路線已實測；反射型和停球位置還沒驗證。'
     + (noBoss ? '這一關還沒有 BOSS 位置，只會算小怪。' : '');
   const r = $('evShotMs');
-  if (document.activeElement !== r) { r.value = u.shot_ms || 440; $('evShotMsOut').textContent = `${u.shot_ms || 440} ms`; }
+  r.value = u.shot_ms || 440;     // 聚能改由裝置設定：滑桿隱藏、沒有 onchange，不會再改 shot_ms（欄位留給舊關卡檔相容）
   r.disabled = busy;
   $('evSS').checked = u.ss !== false; $('evSS').disabled = busy;
   // 出擊開關：和舊腳本的「進階」同一組概念（寶箱+2、HP−10% 跟著這一關存；體力罐是全部關卡共用的 config）
@@ -1771,8 +1772,6 @@ document.querySelectorAll('#aimSlots button').forEach(b => b.onclick = () => {
   if ((u.aim || 'ally') === 'lucifer') { const ls = u.lucifer_slots || []; setAim({lucifer_slots: ls.includes(n) ? ls.filter(x => x !== n) : [...ls, n]}); }
   else setAim({aim_slot: n});
 });
-$('evShotMs').oninput = e => { $('evShotMsOut').textContent = `${e.target.value} ms`; };
-$('evShotMs').onchange = e => setAim({shot_ms: parseInt(e.target.value, 10)});
 $('evSS').onchange = e => setAim({ss: e.target.checked});
 const AIM_NAME = {ally: '最近隊友', slot: '指定格', lucifer: '路西法優先', route: '自動選路線', combo: '撞兩個隊友', smart: '智慧戰術'};
 

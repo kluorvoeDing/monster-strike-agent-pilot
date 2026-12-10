@@ -152,8 +152,8 @@ def play_plan(dev, plan: List[Tuple[str, int]], key: str, my_name: str) -> Tuple
     # 上次打輸／出錯：只有登入時沒看過的「途中中斷」彈窗會停；「要重開中斷的冒險嗎」一律接回
     risky = last_risky(key)
     if hasattr(dev, "drag_hold_ms"):
-        # 聚能看的是「手指按下到放開」的總時間。舊腳本（farm_373）是按住 30ms＋拉 440ms；這裡原本按住 120ms，
-        # 總時間多 90ms，聚能條的時機就錯了（2026-11-29 使用者：聚能都是失敗的）。對齊成 30＋shot_ms
+        # 聚能看的是「手指按下到放開」的總時間。這裡原本按住 120ms，總時間多 90ms，聚能條的時機就錯了
+        # （2026-11-29 使用者：聚能都是失敗的）。按住 30ms，拉的時間由 gauge.pull 補到這台的總按壓（devices.GAUGE，預設 30＋455）
         dev.drag_hold_ms = 30
     lib_state: Dict[str, Any] = {}      # 書庫掃蕩整輪保留：讀過的陷阱、跳過的關卡（用關卡名稱記）
     for sid, n in plan:
@@ -169,7 +169,8 @@ def play_plan(dev, plan: List[Tuple[str, int]], key: str, my_name: str) -> Tuple
             if tgt.get("aim_note"):
                 log(f"[{dev.name}] {tgt['name']}：{tgt['aim_note']}")
             mem_acc: Dict[str, Any] = {"target": tgt, "key": key, "resume_risk": risky, "aim": tgt["aim"], "aim_slot": tgt["aim_slot"],
-                                       "lucifer_slots": tgt["lucifer_slots"], "shot_ms": tgt["shot_ms"], "ss": tgt["ss"], "film": tgt.get("film") or False}
+                                       "lucifer_slots": tgt["lucifer_slots"], "shot_ms": tgt["shot_ms"], "ss": tgt["ss"], "film": tgt.get("film") or False,
+                                       "gauge": True}    # 聚能：總按壓照裝置設定（devices.GAUGE）、每一發驗證 FANTASTIC（ms/battle/gauge.py）
             if dev.name == "main16pm":
                 mem_acc["pixel"] = dev.pixel      # 出擊道具的橘框只在主手機量過；其他台沒有 pixel 就不動道具
             if not is_lib and dev.name in TEAM_SWIPE_DEVICES and key in TEAM_SWIPE_ACCOUNTS:

@@ -117,6 +117,27 @@ PROFILES = {
 }
 GAME_RECTS = {k: v["rect"] for k, v in PROFILES.items()}
 
+# 聚能（2026-12-11，docs/GAUGE_TIMING_GUIDE.md）：聚能條從手指按下開始循環（週期約 0.55 s，填滿要 0.37～0.47 s、滿格約 0.13 s，
+# 按住不放不會鎖在滿格），所以只看「按下到放開」的總時間。每台一個目標 ms（關卡 shot_ms 不再決定聚能，只給不聚能的流程用）。
+#   ms    總按壓目標（安全區約 470～500，中心 485）
+#   wait  放手（拉弓指令回來）後等幾秒才截那一張驗證圖
+#   win   截圖時間落在「拉弓指令回來後」這段秒數內、又沒看到 FANTASTIC，才算失敗；超出就是「看不到」（不當證據）。
+#         iPhone 7／8：用手機上記的拍攝時間（~/bin/grab 一張）；放手在指令回來前約 0.03～0.1 s，FANTASTIC 放手後約 0.1～0.7 s 出現
+#         → 0.07～0.6。主手機／iPad：截圖指令整段（開始～回來）都要在範圍內；放手在指令回來前 0～0.3 s → 0.1～0.4（實機未校正）
+#   auto  自動校正要不要真的套用（預設 False：只寫日誌建議，見 ms/battle/gauge.py）
+GAUGE_MS = 485
+GAUGE_LIMITS = (460, 510)            # 自動校正、裝置設定的上下限
+GAUGE = {"iphone8": dict(ms=GAUGE_MS, wait=0.1, win=(0.07, 0.6), auto=False),
+         "iphone7": dict(ms=GAUGE_MS, wait=0.1, win=(0.07, 0.6), auto=False),
+         "main16pm": dict(ms=GAUGE_MS, wait=0.0, win=(0.1, 0.4), auto=False),
+         "ipad": dict(ms=GAUGE_MS, wait=0.0, win=(0.1, 0.4), auto=False)}
+for _k, _g in GAUGE.items():
+    PROFILES[_k]["gauge"] = _g
+# 越獄機 ~/bin/touch swipe（msctl/src/touch.c）：按下 → steps＝ms/16 步、每步 msleep(ms/steps)（整數除法）→ 放開，沒有終點停留。
+# 實際睡眠＝16×floor(ms/16)；每步另有約 0.1～0.7 ms 的送出／睡眠誤差（440 → 432＋27 步 ≈ 實測 0.435～0.45 s），取中間 0.35
+JB_STEP_MS = 16
+JB_STEP_EXTRA_MS = 0.35
+
 _ocr_lock = threading.Semaphore(3)
 GAME_APP = "怪物彈珠"       # iphone-use 元素清單第 1 行的 App 名稱（主手機、iPad 都是這個）
 
@@ -133,6 +154,21 @@ def vision_ocr(png: str) -> List[Dict[str, Any]]:
     with _ocr_lock:
         out = subprocess.run([OCR_BIN, png], capture_output=True, text=True, check=True).stdout
     return json.loads(out or "[]")
+
+
+def decode_grab(raw: bytes) -> Tuple[float, Any]:
+    """~/bin/grab 的輸出（格式見 msctl/src/grab.c：「MSG1」、寬、高；每張 double 時間＋寬×高 RGB565）→ (第一張的拍攝時間, RGB 陣列)。"""
+    import numpy as np
+    if len(raw) < 12 or raw[:4] != b"MSG1":
+        raise ValueError("grab 輸出格式不對")
+    w, h = (int(v) for v in np.frombuffer(raw[4:12], "<u4"))
+    n = 8 + w * h * 2
+    if not (0 < w <= 4096 and 0 < h <= 4096) or len(raw) < 12 + n:
+        raise ValueError("grab 沒有拍到畫面")
+    cap = float(np.frombuffer(raw[12:20], "<f8")[0])
+    a = np.frombuffer(raw[20:12 + n], "<u2").reshape(h, w)
+    img = np.stack([(a >> 11) << 3, ((a >> 5) & 63) << 2, (a & 31) << 3], -1).astype("u1")
+    return cap, img
 
 
 def zoom_items(png: str, rect: Tuple[float, float, float, float], gy0: float = 0.08, gy1: float = 0.74,
@@ -210,10 +246,20 @@ class Device:
         self.log(f"[{self.name}] -> tap ({gx:.3f}, {gy:.3f}) {why}")
         self._tap(sx, sy)
 
-    def drag(self, g1: Tuple[float, float], g2: Tuple[float, float], ms: int, why: str) -> None:
+    def drag(self, g1: Tuple[float, float], g2: Tuple[float, float], ms: int, why: str) -> bool:
+        """回傳 False＝確定沒送出（主手機／iPad 前景不是遊戲、iphone-use 回 not_sent 或呼叫失敗）；其他都當作送出了。"""
         s1, s2 = self.to_screen(*g1), self.to_screen(*g2)
         self.log(f"[{self.name}] -> drag ({g1[0]:.3f},{g1[1]:.3f})->({g2[0]:.3f},{g2[1]:.3f}) {ms}ms {why}")
-        self._drag(s1, s2, ms)
+        return self._drag(s1, s2, ms) is not False
+
+    def gauge_pull(self, target_ms: int) -> Tuple[int, int]:
+        """聚能總按壓 target_ms → (要傳給 drag 的 ms, 估計的實際總按壓 ms)。預設：drag 的 ms 就是總按壓。"""
+        return int(target_ms), int(target_ms)
+
+    def gauge_snap(self, png: str) -> Dict[str, Any]:
+        """放手後的那一張驗證圖（只拍一張、不重試、不動 last_png）：{"png", "t0" 開始, "t1" 回來, "cap" 手機上的拍攝時間或 None}。
+        失敗就丟例外（呼叫端記「看不到」）。"""
+        raise NotImplementedError(f"{self.name} 不支援聚能驗證截圖")
 
     def ss(self) -> Optional[Dict[str, Any]]:
         """這台量過的 SS 位置（PROFILES["ss"]）；沒量過回 None。"""
@@ -329,6 +375,23 @@ class JailbreakDevice(Device):
     def _drag(self, s1, s2, ms: int) -> None:
         self.m.sh(f"~/bin/touch swipe {s1[0] * 375:.1f} {s1[1] * 667:.1f} {s2[0] * 375:.1f} {s2[1] * 667:.1f} {ms}")
 
+    def gauge_pull(self, target_ms: int) -> Tuple[int, int]:
+        """touch swipe 只能做到 16 ms 一格（見 JB_STEP_MS）：選最接近目標的步數，傳 16×步數（485 → 30 步、傳 480、實際約 490）。"""
+        k = max(1, round(target_ms / (JB_STEP_MS + JB_STEP_EXTRA_MS)))
+        return JB_STEP_MS * k, round(k * (JB_STEP_MS + JB_STEP_EXTRA_MS))
+
+    def gauge_snap(self, png: str) -> Dict[str, Any]:
+        """手機上的 ~/bin/grab 只拍一張（0.01 秒、每秒 60 張＝剛好 1 張；只讀畫面），帶手機上的拍攝時間。
+        走同一條 SSH（拉弓已經結束，不會互卡）；3 秒拿不到就放棄。半解析度 375×667，OCR 讀得到 FANTASTIC（tools/test_gauge.py）。"""
+        from PIL import Image
+        t0 = time.time()
+        raw = subprocess.run(["ssh", "-o", "BatchMode=yes", self.name, "~/bin/grab 0.01 60 -"],
+                             capture_output=True, check=True, timeout=3).stdout
+        t1 = time.time()
+        cap, img = decode_grab(raw)
+        Image.fromarray(img).save(png)
+        return {"png": png, "t0": t0, "t1": t1, "cap": cap}
+
     def launch_game(self) -> None:
         self.m.launch_game()
 
@@ -430,20 +493,22 @@ class IphoneUseDevice(Device):
         self._reconnect(why)
         return fn()
 
-    def _input(self, fn) -> None:
+    def _input(self, fn) -> bool:
         """點擊／拖曳不重送：送出後才失敗的話，手機可能已經收到了（重送會連點出擊、體力罐）。
-        只重連，交給下一次看畫面再決定要不要點。"""
+        只重連，交給下一次看畫面再決定要不要點。回傳 False＝不確定有送出（呼叫失敗、回 not_sent）。"""
         try:
             r = fn()
         except Exception as e:
             self._reconnect(str(e))
-            return
+            return False
         text = r if isinstance(r, str) else json.dumps(r, ensure_ascii=False) if isinstance(r, dict) else ""
         if "phone_owned" in text:
             # 別的工作階段（例如 Claude 自己用工具點過）佔著這台：點擊根本沒送出，不能當作點了（2026-11-06 iPad 連點出擊沒反應）
             raise RuntimeError(f"{self.name} 被別的工作階段佔用，點擊沒送出；等對方釋放後再開始")
         if "outcome=not_sent" in text or (isinstance(r, dict) and r.get("outcome") == "not_sent"):
             self.log(f"[{self.name}] 點擊沒送出：{text[:160]}")
+            return False
+        return True
 
     def front_app(self) -> str:
         """前景 App 的名稱（iphone-use 元素清單第 1 行，不截圖；2026-11-30 主手機、iPad 各量 5 次都是 0.1～0.2 秒）。
@@ -479,11 +544,29 @@ class IphoneUseDevice(Device):
         with self.lock:
             self._input(lambda: self.c.tap(sx, sy))
 
-    def _drag(self, s1, s2, ms: int) -> None:
+    def _drag(self, s1, s2, ms: int) -> bool:
         if not self._can_send():
-            return
+            return False
         with self.lock:
-            self._input(lambda: self.c.drag(s1[0], s1[1], s2[0], s2[1], hold_ms=self.drag_hold_ms, duration_ms=ms))
+            return self._input(lambda: self.c.drag(s1[0], s1[1], s2[0], s2[1], hold_ms=self.drag_hold_ms, duration_ms=ms))
+
+    def gauge_pull(self, target_ms: int) -> Tuple[int, int]:
+        """iphone-use 的拖曳：先按住 drag_hold_ms 再拉 duration_ms，總按壓＝兩個相加（30＋455＝485）。"""
+        return max(1, int(target_ms) - int(self.drag_hold_ms)), int(target_ms)
+
+    def gauge_snap(self, png: str) -> Dict[str, Any]:
+        """只呼叫一次 phone_screenshot（不走 _shot 的重連重試：重連可能卡 60 秒；也不蓋掉 now.png）。
+        guard_app 開著（日常用機）：前景不是怪物彈珠就不截（和 look 一樣；查前景約 0.1～0.2 秒，會讓這張晚一點）。"""
+        if self.guard_app and not self.in_game():
+            raise RuntimeError("前景不是怪物彈珠，不截圖")
+        t0 = time.time()
+        with self.lock:
+            img = self.c.get_screenshot_image()
+        t1 = time.time()
+        if img is None:
+            raise RuntimeError(f"{self.name} 截圖是空的")
+        img.save(png)
+        return {"png": png, "t0": t0, "t1": t1, "cap": None}
 
     def close(self) -> None:
         if self.name == "ipad" and os.environ.get("MS_KEEP_IPAD") == "1":

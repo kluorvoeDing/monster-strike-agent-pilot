@@ -420,7 +420,7 @@ k_ = [e[0] for e in d.ev]
 check("連線確定輪到別顆（第 2 顆）後再輪回第 1 顆：新的回合，OK 亮就再點", k_ == ["tap", "drag", "tap", "drag"], k_)
 _cs = open(os.path.join(ROOT, "farm_coop.py"), encoding="utf-8").read()
 _i_gap, _i_ss = _cs.find("elif now - last_shot >= gap:"), _cs.find("ss_done = SSM.auto(dev, items, pick, turn, tgt.get(\"ss\"), log)")
-_i_fire, _i_drag = _cs.find("rec.fire(turn, p_, q_"), _cs.find('dev.drag(p_, q_, int(tgt["shot_ms"])')
+_i_fire, _i_drag = _cs.find("rec.fire(turn, p_, q_"), _cs.find('dev.drag(p_, q_, pull_ms')
 check("farm_coop 原始碼：SS 在出手間隔判斷之內、rec.fire 與拉弓之前，用 turn 當格位、關卡 ss 當開關", 0 < _i_gap < _i_ss < _i_fire < _i_drag, (_i_gap, _i_ss, _i_fire, _i_drag))
 
 # ======================================================================= ④ 刷羈絆 farm_bond.shoot（預設開）

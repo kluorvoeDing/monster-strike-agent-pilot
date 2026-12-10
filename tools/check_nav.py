@@ -95,7 +95,8 @@ REDLINE = {"bond_devices.py", "account_runner.py", "bond_screens.py", "farm_373.
            "ms/core/safety.py", "ms/battle/loop.py", "ms/core/devices.py", "ms/core/runner.py", "ms/screens/common.py",
            "ms/core/orbs.py", "ms/battle/collect.py", "ms/battle/friend_trial.py",
            "ms/battle/tap_guard.py",
-           "ms/battle/ss.py"}       # 全自動 SS 的點擊（2026-12-11 從紅線檔 loop.py 抽出）
+           "ms/battle/ss.py",       # 全自動 SS 的點擊（2026-12-11 從紅線檔 loop.py 抽出）
+           "ms/battle/gauge.py"}    # 聚能：拉弓總按壓、放手後的驗證截圖（2026-12-11）
 
 # 戰鬥核心 = test_battle_rules.py 直接 import 的模組；--fast 沒改到這些就不跑 test_battle_rules。
 BATTLE_CORE = {"ball_tracker.py", "battle_eyes.py", "battle_review.py", "battle_view.py", "bond_devices.py",
@@ -138,8 +139,8 @@ TEST_MAP = {
     'farm_373.py': ['test_373_nav.py', 'test_bond_nav.py', 'test_fujin_nav.py', 'test_library_nav.py',
                     'test_reizetsu_nav.py', 'test_training_nav.py', 'test_zen_nav.py'],
     'farm_bond.py': ['test_battle_flow.py', 'test_bond_nav.py', 'test_ss_all.py'],
-    'farm_coop.py': ['test_battle_flow.py', 'test_coop_nav.py', 'test_coop_think.py', 'test_event_nav.py', 'test_route.py', 'test_ss_all.py'],
-    'farm_event.py': ['test_coop_nav.py', 'test_event_nav.py'],
+    'farm_coop.py': ['test_gauge.py', 'test_battle_flow.py', 'test_coop_nav.py', 'test_coop_think.py', 'test_event_nav.py', 'test_route.py', 'test_ss_all.py'],
+    'farm_event.py': ['test_gauge.py', 'test_coop_nav.py', 'test_event_nav.py'],
     'farm_fujin.py': ['test_fujin_nav.py'],
     'farm_library.py': ['test_console_server.py', 'test_library_nav.py'],
     'farm_reizetsu.py': ['test_reizetsu_helper_nav.py', 'test_reizetsu_nav.py'],
@@ -151,11 +152,13 @@ TEST_MAP = {
     'gacha_signin.py': ['test_gacha_signin_nav.py', 'test_rewards_nav.py'],
     'hero_check.py': ['test_hero_check_nav.py'],
     'library_screens.py': ['test_library_unified_nav.py'],
-    'ms/battle/loop.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_bond_nav.py', 'test_coop_nav.py',
+    'ms/battle/loop.py': ['test_gauge.py', 'test_battle_flow.py', 'test_battle_rules.py', 'test_bond_nav.py', 'test_coop_nav.py',
                           'test_event_nav.py', 'test_route.py', 'test_training_nav.py', 'test_trap_collect.py',
                           'test_friend_trial.py', 'test_tap_guard.py', 'test_wave_step.py', 'test_ally_elim.py', 'test_ss_all.py'],
     # 2026-12-11 全自動 SS（loop／farm_coop／farm_bond／farm_training 共用；會點擊，紅線檔）
     'ms/battle/ss.py': ['test_ss_all.py', 'test_smart_tactics.py', 'test_friend_trial.py', 'test_trap_collect.py'],
+    # 2026-12-11 聚能：每台總按壓、放手後驗證 FANTASTIC、自動校正（loop／farm_coop 共用；裝置控制）
+    'ms/battle/gauge.py': ['test_gauge.py', 'test_battle_flow.py', 'test_ss_all.py', 'test_coop_nav.py', 'test_event_nav.py'],
     'ms/core/safety.py': ['test_373_nav.py', 'test_battle_view.py', 'test_bond_nav.py', 'test_coop_nav.py',
                           'test_fujin_nav.py', 'test_ios_home_nav.py', 'test_library_nav.py', 'test_reizetsu_nav.py',
                           'test_rewards_nav.py', 'test_training_nav.py', 'test_zen_nav.py'],
@@ -192,7 +195,7 @@ TEST_MAP = {
     'ms/battle/planner.py': ['test_battle_rules.py', 'test_route.py', 'test_smart_tactics.py', 'test_smart_live_1207.py', 'test_board_v2.py',
                              'test_trap_collect.py', 'test_traps_v3.py', 'test_weakpoint_first.py'],
     'ms/battle/review.py': ['test_battle_rules.py'],
-    'ms/battle/shot_log.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_bond_nav.py', 'test_event_nav.py', 'test_route.py'],
+    'ms/battle/shot_log.py': ['test_gauge.py', 'test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_bond_nav.py', 'test_event_nav.py', 'test_route.py'],
     'ms/battle/tactics.py': ['test_battle_rules.py', 'test_event_nav.py', 'test_training_nav.py', 'test_smart_tactics.py',
                              'test_trap_collect.py', 'test_friend_trial.py'],
     'ms/battle/terrain.py': ['test_route.py', 'test_smart_tactics.py', 'test_smart_live_1207.py', 'test_board_v2.py', 'test_traps_v3.py', 'test_heart_panel.py'],
@@ -229,7 +232,7 @@ TEST_MAP = {
                                     'test_traps_v3.py', 'test_battle_rules.py', 'test_battle_flow.py'],
     'assets/vision/board_v3.json': ['test_vision_detector.py', 'test_smart_live_1207.py', 'test_board_v2.py', 'test_ally_elim.py',
                                     'test_traps_v3.py', 'test_battle_rules.py', 'test_battle_flow.py'],
-    'ms/core/devices.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_bond_nav.py', 'test_coop_nav.py', 'test_devlock.py', 'test_ios_home_nav.py', 'test_library_unified_nav.py', 'test_route.py', 'test_team_snap_nav.py', 'test_training_nav.py', 'test_device_y.py', 'test_boss_hp.py',
+    'ms/core/devices.py': ['test_gauge.py', 'test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_bond_nav.py', 'test_coop_nav.py', 'test_devlock.py', 'test_ios_home_nav.py', 'test_library_unified_nav.py', 'test_route.py', 'test_team_snap_nav.py', 'test_training_nav.py', 'test_device_y.py', 'test_boss_hp.py',
                           'test_friend_trial.py', 'test_ally_elim.py'],
     'ms/core/orbs.py': ['test_orbs_nav.py'],
     'ms/core/runner.py': ['test_account_runner.py', 'test_devlock.py', 'test_keep_open.py'],
