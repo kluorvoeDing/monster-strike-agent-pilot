@@ -613,6 +613,19 @@ gone = [i for i in tm if "2100" not in i["text"]]
 m = M(dict(ROA, items={"chest": True, "hp10": False})); m["acc"]["pixel"] = p7
 a = E.step("team", gone, m)
 check("寶箱價格沒讀到（拿掉那個字）-> 用 4200 的位置往左推，點寶箱", "寶箱" in a["why"] and abs(a["x"] - 0.138) < 0.012 and abs(a["y"] - 0.668) < 0.01, a)
+# 出擊道具要花徽章（2026-12-11 實測開著出擊會扣、每場重設）：要「開」之前持有數要讀得到、而且夠付
+check("持有數（真實主手機隊伍頁）：07_team 35436、reizetsu/05 11996、06 7796",
+      E.item_wallet(tm, sy) == 35436 and E.item_wallet(d5, sy) == 11996 and E.item_wallet(d6, sy) == 7796)
+poor = [dict(i, text="1500") if i["text"].strip() == "35436" else i for i in tm]
+m = M(dict(ROA, items={"chest": True, "hp10": False})); m["acc"]["pixel"] = p7
+a = E.step("team", poor, m)
+check("持有數 1500 < 寶箱 2100（改過文字）-> 不點寶箱，直接出擊並寫原因", a["why"].startswith("選擇隊伍：出擊") and "徽章 1500 不夠 2100，不開" in a["why"], a)
+blind = [i for i in tm if i["text"].strip() != "35436"]
+m = M(dict(ROA, items={"chest": True, "hp10": False})); m["acc"]["pixel"] = p7
+a = E.step("team", blind, m)
+check("持有數讀不到（拿掉數字）-> 不點寶箱，直接出擊並寫原因", a["why"].startswith("選擇隊伍：出擊") and "持有數讀不到，不開" in a["why"], a)
+a = E.items_step([i for i in d6 if "持有數" not in i["text"]], {"acc": {"pixel": p6}}, {"items": {"chest": False, "hp10": False}}, sy)
+check("持有數讀不到但要「關」HP−10% -> 照樣點（關掉不花徽章）", a and "關「敵人 HP−10%」" in a["why"], a)
 st_it = json.load(open(os.path.join(ROOT, "tools", "fixtures", "event_main", "07_team.json"), encoding="utf-8"))
 check("體力罐關掉：體力不夠 -> 停，不用體力罐", E.step("stamina", st_it, M(dict(ROA, stamina_cans=False)))["kind"] == "stop")
 check("關卡設定：寶箱+2 預設開、HP−10% 預設關、體力罐跟指揮艙", E.load_stage("roa")["items"] == {"chest": True, "hp10": False}
@@ -751,10 +764,10 @@ def xm(n):
 
 
 KING, QUEEN, BEAST = (E.load_stage(s_) for s_ in ("xmas_king", "xmas_queen", "xmas_beast"))
-check("聖誕關卡檔：難度 究極／激究極／究極、隊伍4（聖夜獸沒指定）、smart、標題字",
+check("聖誕關卡檔：難度 究極／激究極／究極、隊伍4（聖夜獸沒指定）、smart、自動 SS 開（2026-12-11 預設開）、標題字",
       (KING["difficulty"], QUEEN["difficulty"], BEAST["difficulty"]) == ("究極", "激究極", "究極")
       and (KING["team"], QUEEN["team"], BEAST["team"]) == ("隊伍4", "隊伍4", "")
-      and all(t["aim"] == "smart" and t["source"] == "event" and not t["ss"] for t in (KING, QUEEN, BEAST))
+      and all(t["aim"] == "smart" and t["source"] == "event" and t["ss"] is True for t in (KING, QUEEN, BEAST))
       and (KING["title_kw"], QUEEN["title_kw"], BEAST["title_kw"]) == ("聖夜之王", "聖誕女王", "聖夜獸"))
 import datetime as _dt  # noqa: E402
 _tw = _dt.timezone(_dt.timedelta(hours=8))

@@ -745,7 +745,7 @@ for dv in ("iphone7", "iphone8", "ipad", "main16pm"):
 
 
 def ss_lamps(items, ss):
-    """loop.py 全自動 SS 同一條判斷式（_play_stage）：每一格的 OK 燈有沒有亮。"""
+    """ms/battle/ss.py 同一條判斷式（lit_tap；2026-12-11 從 loop._play_stage 搬過去，逐字不變）：每一格的 OK 燈有沒有亮。"""
     return [any(SC.norm(i["text"]).upper() == "OK" and ss["ok_y"][0] <= i["y"] <= ss["ok_y"][1]
                 and abs(i["x"] - ss["x"][slot - 1]) < ss.get("x_tol", 0.10) for i in items) for slot in (1, 2, 3, 4)]
 
@@ -758,8 +758,8 @@ def ss_items(rel, dev):
     return [dict(i, x=(i["x"] - x0) / (x1 - x0), y=(i["y"] - y0) / (y1 - y0)) for i in it if x0 <= i["x"] <= x1]
 
 
-_lp_src = open(os.path.join(ROOT, "ms", "battle", "loop.py"), encoding="utf-8").read()
-check("ss_lamps 和 loop.py 是同一條判斷式（loop.py 原文還在；改了要一起改這裡）",
+_lp_src = open(os.path.join(ROOT, "ms", "battle", "ss.py"), encoding="utf-8").read()     # 2026-12-11 判斷式從 loop.py 搬到 ss.py
+check("ss_lamps 和 ms/battle/ss.py 是同一條判斷式（ss.py 原文還在；改了要一起改這裡）",
       'S.norm(i["text"]).upper() == "OK" and ss["ok_y"][0] <= i["y"] <= ss["ok_y"][1]' in _lp_src
       and 'and abs(i["x"] - ss["x"][slot - 1]) < ss.get("x_tol", 0.10) for i in items)' in _lp_src)
 l8 = ss_lamps(ss_items("coop/iphone8_battle_ss_ready.vision.json", "iphone8"), PROFILES["iphone8"]["ss"])

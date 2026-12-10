@@ -94,7 +94,8 @@ TEST_TIMEOUT = 300   # test_battle_rules 約 170 秒（2026-12-05）
 REDLINE = {"bond_devices.py", "account_runner.py", "bond_screens.py", "farm_373.py", "orb_ledger.py",
            "ms/core/safety.py", "ms/battle/loop.py", "ms/core/devices.py", "ms/core/runner.py", "ms/screens/common.py",
            "ms/core/orbs.py", "ms/battle/collect.py", "ms/battle/friend_trial.py",
-           "ms/battle/tap_guard.py"}
+           "ms/battle/tap_guard.py",
+           "ms/battle/ss.py"}       # 全自動 SS 的點擊（2026-12-11 從紅線檔 loop.py 抽出）
 
 # 戰鬥核心 = test_battle_rules.py 直接 import 的模組；--fast 沒改到這些就不跑 test_battle_rules。
 BATTLE_CORE = {"ball_tracker.py", "battle_eyes.py", "battle_review.py", "battle_view.py", "bond_devices.py",
@@ -136,14 +137,14 @@ TEST_MAP = {
                          'test_library_unified_nav.py', 'test_route.py'],
     'farm_373.py': ['test_373_nav.py', 'test_bond_nav.py', 'test_fujin_nav.py', 'test_library_nav.py',
                     'test_reizetsu_nav.py', 'test_training_nav.py', 'test_zen_nav.py'],
-    'farm_bond.py': ['test_battle_flow.py', 'test_bond_nav.py'],
-    'farm_coop.py': ['test_battle_flow.py', 'test_coop_nav.py', 'test_event_nav.py', 'test_route.py'],
+    'farm_bond.py': ['test_battle_flow.py', 'test_bond_nav.py', 'test_ss_all.py'],
+    'farm_coop.py': ['test_battle_flow.py', 'test_coop_nav.py', 'test_event_nav.py', 'test_route.py', 'test_ss_all.py'],
     'farm_event.py': ['test_coop_nav.py', 'test_event_nav.py'],
     'farm_fujin.py': ['test_fujin_nav.py'],
     'farm_library.py': ['test_console_server.py', 'test_library_nav.py'],
     'farm_reizetsu.py': ['test_reizetsu_helper_nav.py', 'test_reizetsu_nav.py'],
     'farm_training.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_bond_nav.py', 'test_event_nav.py',
-                         'test_training_nav.py'],
+                         'test_training_nav.py', 'test_ss_all.py'],
     'farm_zen.py': ['test_zen_nav.py'],
     'friend_links.py': ['test_friend_links_nav.py'],
     'gacha_icon.py': ['test_gacha_signin_nav.py', 'test_rewards_nav.py'],
@@ -152,7 +153,9 @@ TEST_MAP = {
     'library_screens.py': ['test_library_unified_nav.py'],
     'ms/battle/loop.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_bond_nav.py', 'test_coop_nav.py',
                           'test_event_nav.py', 'test_route.py', 'test_training_nav.py', 'test_trap_collect.py',
-                          'test_friend_trial.py', 'test_tap_guard.py', 'test_wave_step.py', 'test_ally_elim.py'],
+                          'test_friend_trial.py', 'test_tap_guard.py', 'test_wave_step.py', 'test_ally_elim.py', 'test_ss_all.py'],
+    # 2026-12-11 全自動 SS（loop／farm_coop／farm_bond／farm_training 共用；會點擊，紅線檔）
+    'ms/battle/ss.py': ['test_ss_all.py', 'test_smart_tactics.py', 'test_friend_trial.py', 'test_trap_collect.py'],
     'ms/core/safety.py': ['test_373_nav.py', 'test_battle_view.py', 'test_bond_nav.py', 'test_coop_nav.py',
                           'test_fujin_nav.py', 'test_ios_home_nav.py', 'test_library_nav.py', 'test_reizetsu_nav.py',
                           'test_rewards_nav.py', 'test_training_nav.py', 'test_zen_nav.py'],

@@ -276,8 +276,13 @@ def host_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Optional[A
             if it:
                 return it
         note = "、".join(f"{k} {v}" for k, v in (mem.get("item_seen") or {}).items())
-        return sortie(items, "選擇隊伍：出擊開房" + (f"（道具：{note}）" if note else "")
-                      + (f"（{'、'.join(sorted(mem['item_fail']))} 調不過來，照原樣出擊）" if mem.get("item_fail") else ""), mem)
+        a = sortie(items, "選擇隊伍：出擊開房" + (f"（道具：{note}）" if note else "")
+                   + (f"（{'、'.join(sorted(mem['item_fail']))} 調不過來，照原樣出擊）" if mem.get("item_fail") else ""), mem)
+        if a["kind"] == "tap":
+            # 出擊的邊界：遊戲每出擊一場就把道具重設成關（2026-12-11 iPhone 8 實測）。記下這一刻開著的道具，
+            # 下一場（新的 mem）第一次讀到關才不算讀數不可信（E.items_step_layout）
+            E.items_deployed(acc)
+        return a
     if screen == "lobby":
         mem["seen_home"] = True
         if acc.get("dry") and mem.get("ready_once"):

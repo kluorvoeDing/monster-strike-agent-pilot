@@ -534,42 +534,109 @@ a = go(I7_HOST, mem(tgt=with_items(MAOU, False, False), pixel=orange, item_layou
 check("小帳道具（重建取色：讀到開、要關）：點一次關掉寶箱", a["kind"] == "tap" and "關「寶箱+2」" in a["why"] and "點前讀到：開" in a["why"], a)
 
 
-# ---- 跨場次把關（審查 B1）：mem 每場重建，acc 整個工作階段共用。用同一個 acc 連跑兩場
-def two_rounds(scr, frames_px, want, acc_extra=None):
-    """frames_px：每張畫面的取色函式（畫面文字不變，只換顏色）。回 (每場的動作列表, acc)。"""
-    acc = dict(target=with_items(MAOU, *want), role="host", host_name="K2", no_open_tap=True, item_layout=SMALL, **(acc_extra or {}))
+# ---- 跨場次把關（審查 B1）：mem 每場重建，acc 整個工作階段共用。用同一個 acc 連跑好幾場
+# 2026-12-11 iPhone 8 實測：遊戲每出擊一場就把道具重設成關、並扣徽章（6216 → 3366）。出擊開房（coop.host_step）是邊界：
+# 那一刻讀到開的道具，下一場第一次讀到關算正常重設、可以再點（每場還是最多 1 下、點後要翻成開）；其他「沒點卻變了」照舊停用。
+def two_rounds(scr, frames_px, want, acc_extra=None, tgt=MAOU):
+    """frames_px：每場一串畫面，每張是取色函式（畫面文字用 scr），或 (畫面文字, 取色函式)。回 (每場的動作列表, acc)。"""
+    acc = dict(target=with_items(tgt, *want), role="host", host_name="K2", no_open_tap=True, item_layout=SMALL, **(acc_extra or {}))
     out = []
     for px_list in frames_px:
         m = {"acc": acc, "from_list": True}
         acts = []
         for px in px_list:
+            it, px = px if isinstance(px, tuple) else (scr, px)
             acc["pixel"] = px
-            acts.append(go(scr, m))
+            acts.append(go(it, m))
         out.append(acts)
     return out, acc
 
 
+def item_taps_of(acts):
+    return [x for x in acts if x["kind"] == "tap" and x["why"].startswith("出擊道具")]
+
+
 # 「開」被讀成「關」（真實取色：點了畫面也一直讀成關）：第 1 場點 1 次後停用，第 2 場 0 次
 r, acc = two_rounds(I7_HOST, [[I7_PX] * 4, [I7_PX] * 4], (True, False))
-n1 = [x for x in r[0] if x["kind"] == "tap" and x["why"].startswith("出擊道具")]
-n2 = [x for x in r[1] if x["kind"] == "tap" and x["why"].startswith("出擊道具")]
+n1, n2 = item_taps_of(r[0]), item_taps_of(r[1])
 check("跨場次（真實 iPhone 7 房主，讀數點了不變）：第 1 場點 1 次、停用；第 2 場 0 次、直接出擊開房",
       len(n1) == 1 and not n2 and acc.get("item_layout_off") and "出擊開房" in r[1][0]["why"], (r, acc.get("item_layout_off")))
 # 點後讀不到顏色：一樣停用
 r, acc = two_rounds(I7_HOST, [[I7_PX, I7_PX, lambda x, y: None], [I7_PX] * 3], (True, False))
 check("跨場次（點後讀不到顏色）：停用，第 2 場 0 次",
-      sum(x["why"].startswith("出擊道具") for x in r[0] + r[1] if x["kind"] == "tap") == 1 and "讀數沒翻過來" in acc.get("item_layout_off", ""), acc)
+      len(item_taps_of(r[0] + r[1])) == 1 and "讀數沒翻過來" in acc.get("item_layout_off", ""), acc)
 chest_on = lambda x, y: (200, 90, 20) if x < 0.2 else I7_PX(x, y)    # 重建：只有寶箱卡左框回橘色，其他照真實取色
-# 點後讀數翻過來（重建：點後的取色回橘色）：驗證過、不停用；第 2 場讀到開、要開，不點
+# 遊戲沒重設、第 2 場讀到開、要開：不點、不停用
 r, acc = two_rounds(I7_HOST, [[I7_PX, chest_on, chest_on], [chest_on] * 3], (True, False))
-taps = [x for x in r[0] + r[1] if x["kind"] == "tap" and x["why"].startswith("出擊道具")]
-check("跨場次（重建：點後翻成開）：驗證過、不停用；第 2 場讀到開不點",
-      len(taps) == 1 and not acc.get("item_layout_off") and acc["item_sess"]["chest"]["verified"] and "寶箱+2 開" in r[1][0]["why"], (r, acc))
-# 上一場確定是開、這一場沒點卻讀成關（重建：第 2 場用真實「關」取色）→ 讀數不可信，停用、不點
-r, acc = two_rounds(I7_HOST, [[chest_on], [I7_PX] * 3], (True, False))
-check("跨場次（上一場讀到開、這場沒點卻讀成關）：停用、第 2 場 0 次",
-      not any(x["kind"] == "tap" and x["why"].startswith("出擊道具") for x in r[0] + r[1])
-      and "沒點卻從開變成關" in acc.get("item_layout_off", "") and "出擊開房" in r[1][0]["why"], (r, acc))
+check("跨場次（重建：點後翻成開；第 2 場還是開）：驗證過、不停用；第 2 場讀到開不點",
+      len(item_taps_of(r[0] + r[1])) == 1 and not acc.get("item_layout_off") and acc["item_sess"]["chest"]["verified"] and "寶箱+2 開" in r[1][0]["why"], (r, acc))
+
+# ---- 真實 2026-12-11 iPhone 8 房主（神聖反律超究極）：第 1 場前持有 6216、第 2 場前 3366，兩張寶箱都是關（遊戲重設了）
+SANTA = E.load_stage("xmas_santathese")
+FX11 = "coop_items_1211"
+R1 = load(f"{FX11}/r1_team_6216.vision.json")
+R2 = load(f"{FX11}/r2_team_3366.vision.json")
+R1_PX, R2_PX = pixel_of(f"{FX11}/r1_team_6216.jpg", ""), pixel_of(f"{FX11}/r2_team_3366.jpg", "")
+on_of = lambda px: (lambda x, y: (200, 90, 20) if x < 0.2 else px(x, y))     # 重建：點後寶箱左框回橘色（沒有真實「已選」的小帳畫面）
+check("1211 真實畫面：房主多人隊伍頁、目標關卡、持有數 6216／3366、寶箱讀到關",
+      all(C.classify(x) == "team" and S.pw_box(x) and E.is_target_page(x, SANTA) for x in (R1, R2))
+      and E.item_wallet(R1, 0.812) == 6216 and E.item_wallet(R2, 0.812) == 3366
+      and E.item_selected(R1_PX, price_of(R1, "3000")) is False and E.item_selected(R2_PX, price_of(R2, "3000")) is False)
+check("持有數（真實畫面）：主手機 35436／7796、iPhone 7 20324、iPad 2420",
+      E.item_wallet(MAIN_TEAM, 0.754) == 35436 and E.item_wallet(MAIN_HP_ON, 0.754) == 7796
+      and E.item_wallet(I7_HOST, 0.812) == 20324 and E.item_wallet(IPAD_OFF, 0.81) == 2420)
+real2 = [[(R1, R1_PX), (R1, on_of(R1_PX)), (R1, on_of(R1_PX))], [(R2, R2_PX), (R2, on_of(R2_PX)), (R2, on_of(R2_PX))]]
+r, acc = two_rounds(None, real2, (True, False), tgt=SANTA)
+t1, t2 = item_taps_of(r[0]), item_taps_of(r[1])
+check("跨場次（真實 1211：開著出擊後下一場重設成關）：第 2 場再點 1 次、翻成開、驗證過、不停用",
+      len(t1) == 1 and len(t2) == 1 and "上一場出擊後遊戲重設" in t2[0]["why"] and not acc.get("item_layout_off")
+      and acc["item_sess"]["chest"]["verified"] and all("出擊開房" in x[-1]["why"] and "寶箱+2 開" in x[-1]["why"] for x in r), (r, acc))
+# 第 3 場：持有數只剩 366（重建：真實第 2 場畫面把 3366 改成 366）→ 不點、照常出擊，不停用；第 4 場又夠了（重建 6366）→ 照常點
+R3 = rename(R2, **{"3366": "366"})
+R4 = rename(R2, **{"3366": "6366"})
+r, acc = two_rounds(None, real2 + [[(R3, R2_PX)] * 2, [(R4, R2_PX), (R4, on_of(R2_PX)), (R4, on_of(R2_PX))]], (True, False), tgt=SANTA)
+check("餘額不夠（重建 366 < 3000）：這一場不開寶箱、日誌寫原因、不算調不過來、不停用；下一場夠了照常開",
+      [len(item_taps_of(x)) for x in r] == [1, 1, 0, 1] and "徽章 366 不夠 3000，不開" in r[2][0]["why"] and "出擊開房" in r[2][0]["why"]
+      and "調不過來" not in r[2][0]["why"] and not acc.get("item_layout_off"), [[a["why"] for a in x] for x in r])
+# 持有數讀不到：數字不見、數字多讀了字 → 不點、照常出擊
+for name, scr in (("數字沒讀到", [i for i in R2 if i["text"] != "3366"]), ("數字多讀了字「3366⇆」", rename(R2, **{"3366": "3366⇆"})),
+                  ("標籤沒讀到", [i for i in R2 if "持有數" not in i["text"]])):
+    m = mem(tgt=with_items(SANTA, True, False), pixel=R2_PX, item_layout=SMALL)
+    a = go(scr, m)
+    check(f"持有數讀不到（改過文字：{name}）：不開寶箱、照常出擊開房、不停用",
+          a["kind"] == "tap" and "出擊開房" in a["why"] and "持有數讀不到，不開" in a["why"] and not m["acc"].get("item_layout_off"), a)
+# 畫面有寶珠字樣（重建：classify 之前就會擋成危險畫面；這裡直接測道具的把關）
+check("道具把關：畫面有「寶珠」／「購買」字樣 → 不開",
+      all(E.item_afford(R2 + [{"text": w, "x": 0.5, "y": 0.3}], {}, "chest", "3000", 0.812) == "畫面有寶珠／購買字樣，不開" for w in ("寶珠", "購買")))
+# 1211 的道具列是 3000／3000／6000／6000：0.444 的 6000 是愛心，不是 HP−10% → HP−10% 不動
+a = go(R2, mem(tgt=with_items(SANTA, False, True), pixel=R2_PX, item_layout=SMALL))
+check("HP−10%（真實 1211：道具列排法不同，0.444 是愛心）：不點，出擊開房寫原因",
+      a["kind"] == "tap" and "出擊開房" in a["why"] and "敵人 HP−10% 道具列排法不同" in a["why"], a)
+
+# ---- 讀數不可信（B1）仍擋住：重設例外只給「上一場出擊時是開、這一場第一次讀到關」
+# 遊戲其實沒重設（還是開），第 2 場第一次誤讀成關：點 1 下（真的變成關）→ 點後讀到關、沒翻 → 停用；之後不再點，不會每場來回切
+r, acc = two_rounds(None, real2[:1] + [[(R2, R2_PX), (R2, R2_PX), (R2, R2_PX)], [(R2, R2_PX)] * 3], (True, False), tgt=SANTA)
+check("誤讀「開」成「關」：最多錯點 1 下就停用，第 3 場 0 下（不會每場來回切）",
+      [len(item_taps_of(x)) for x in r] == [1, 1, 0] and "讀數沒翻過來" in acc.get("item_layout_off", ""), [[a["why"] for a in x] for x in r])
+# 同一場：第一次讀到開，下一張沒點卻讀成關 → 停用（重設例外只給這一場的第一次讀數）
+r, acc = two_rounds(None, real2[:1] + [[(R2, on_of(R2_PX)), (R2, R2_PX), (R2, R2_PX)]], (True, False), tgt=SANTA)
+check("同一場裡沒點卻從開變成關：停用、不點",
+      [len(item_taps_of(x)) for x in r] == [1, 0] and "沒點卻從開變成關" in acc.get("item_layout_off", ""), [[a["why"] for a in x] for x in r])
+# 同一場：出擊開房點了但沒換頁（隊伍頁又出現，同一個 mem）讀到關 → 不算重設，停用、不點
+r, acc = two_rounds(None, [real2[0] + [(R1, R1_PX), (R1, R1_PX)]], (True, False), tgt=SANTA)
+check("出擊點了但隊伍頁又出現（同一場）讀到關：不算重設，停用、不再點",
+      len(item_taps_of(r[0])) == 1 and "沒點卻從開變成關" in acc.get("item_layout_off", ""), [a["why"] for a in r[0]])
+# 關 → 開 沒點：不是遊戲重設的方向，照舊停用
+r, acc = two_rounds(None, [[(R1, R1_PX)], [(R2, on_of(R2_PX))] * 2], (False, False), tgt=SANTA)
+check("上一場是關、這一場沒點卻讀成開：停用、不點",
+      not item_taps_of(r[0] + r[1]) and "沒點卻從關變成開" in acc.get("item_layout_off", ""), [[a["why"] for a in x] for x in r])
+# 沒有出擊邊界：上一場讀到開但沒點出擊開房（直接呼叫 items_step，不走 host_step），這一場讀成關 → 照舊停用
+acc = dict(target=with_items(SANTA, True, False), role="host", host_name="K2", no_open_tap=True, item_layout=SMALL, pixel=on_of(R2_PX))
+a0 = E.items_step(R2, {"acc": acc}, acc["target"], 0.812)
+acc["pixel"] = R2_PX
+r1 = [go(R2, {"acc": acc, "from_list": True}) for _ in range(2)]
+check("上一場讀到開但沒有出擊（沒有邊界）、這場讀成關：停用、0 次",
+      a0 is None and not item_taps_of(r1) and "沒點卻從開變成關" in acc.get("item_layout_off", ""), (a0, r1, acc.get("item_layout_off")))
 # 停用只寫一次：停用那一場的出擊原因有寫，之後的場次不再重複
 r, acc = two_rounds(I7_HOST, [[I7_PX] * 4, [I7_PX], [I7_PX]], (True, False))
 check("跨場次：停用的原因只在停用那一場寫一次", sum("道具停用" in x["why"] for x in r[0] + r[1] + r[2]) == 1, r)
@@ -580,6 +647,19 @@ for _ in range(2):
     m = {"acc": acc, "from_list": True}
     cnt.append(sum(go(MAIN_TEAM, m)["why"].startswith("出擊道具") for _ in range(4)))
 check("主手機（沒有版面）：照單人原樣，每場最多 2 下、沒有跨場次停用", cnt == [2, 2] and "item_layout_off" not in acc and "item_sess" not in acc, cnt)
+# 主手機也是徽章（折扣價 2100／4200）：餘額不夠不開（改過文字：真實 35436 換成 2000／5000）
+m = mem(tgt=with_items(ROA, True, False), pixel=MAIN_PX)
+a = go(rename(MAIN_TEAM, **{"35436": "2000"}), m)
+check("主手機（改過持有數 2000 < 2100）：不開寶箱、出擊開房寫原因、不算調不過來",
+      a["kind"] == "tap" and "出擊開房" in a["why"] and "徽章 2000 不夠 2100，不開" in a["why"] and "調不過來" not in a["why"], a)
+m = mem(tgt=with_items(ROA, True, True), pixel=MAIN_PX)
+acts = [go(rename(MAIN_TEAM, **{"35436": "5000"}), m) for _ in range(4)]
+check("主手機（改過持有數 5000，兩個都要開）：寶箱照舊最多 2 下；HP−10% 要 2100+4200=6300 不夠，不點",
+      [x["why"].split("：")[0] for x in acts[:3]] == ["出擊道具", "出擊道具", "選擇隊伍"] and all("寶箱" in x["why"] for x in acts[:2])
+      and "徽章 5000 不夠 6300，不開" in acts[2]["why"], acts)
+m = mem(tgt=with_items(ROA, False, False), pixel=MAIN_HP_ON_PX)
+a = go([i for i in MAIN_HP_ON if "持有數" not in i["text"]], m)
+check("主手機（拿掉持有數）：要「關」的道具照樣點（關掉不用查餘額）", a["kind"] == "tap" and "關「敵人 HP−10%」" in a["why"], a)
 
 # 有持有數的寶箱（真實：聖誕 32_king_team 寶箱標「8」、沒有價格字）：找不到就不動
 xk = load("event_xmas_1209/32_king_team.vision.json")
@@ -690,6 +770,9 @@ class Fake:
 
     def keep(self, tag):
         self.kept.append(tag)
+
+    def ss(self):
+        return None          # 替身沒量過 SS 位置：全自動 SS 不放（ms/battle/ss.py；專門的 SS 測試在 tools/test_ss_all.py）
 
     def aspect(self):
         return 0.56

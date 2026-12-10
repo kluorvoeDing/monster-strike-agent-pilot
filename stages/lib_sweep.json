@@ -11,6 +11,6 @@
   "aim_slot": 3,
   "lucifer_slots": [],
   "shot_ms": 440,
-  "ss": false,
+  "ss": true,
   "notes": "一場打一關、領初次過關獎勵。點數不到 10 或沒有未領取的關卡就結束。主手機、iPhone 7／8、iPad 都可以（library.DEVICES）。"
 }

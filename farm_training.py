@@ -131,7 +131,9 @@ def claim(recheck: bool) -> Optional[Dict[str, Any]]:
 def play_account(dev: Device, key: str, name: str, max_n: int, once: bool) -> Tuple[str, int, Dict[str, Any]]:
     """同一個帳號一直打到沒有 NEW（或到上限）。回傳（狀態、打了幾關、帳號記憶）。打輸、出錯丟 RoundFailed。"""
     last = jload(LEDGER, {}).get(key, {})
-    mem_acc: Dict[str, Any] = {"key": key, "resume_risk": last.get("status") in ("lost", "failed", "fatal") and last.get("safe") is not True}
+    # ss：全自動 Strike Shot 預設開（訓練冒險沒有關卡檔；仍要 BOSS 戰、OK 亮、裝置量過 SS 位置才放，見 ms/battle/ss.py）
+    mem_acc: Dict[str, Any] = {"key": key, "resume_risk": last.get("status") in ("lost", "failed", "fatal") and last.get("safe") is not True,
+                               "ss": True}
     clears = 0
     while not stopped():
         r = play_stage(dev, mem_acc, name)

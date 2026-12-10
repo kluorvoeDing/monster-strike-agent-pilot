@@ -40,6 +40,7 @@ import tactics as TC  # noqa: E402
 import orb_ledger  # noqa: E402
 from bond_devices import open_device, Device, MSCTL_DIR, TEAM_NAME_Y  # noqa: E402
 from ms.battle.loop import AIM_FRESH_S, ELIM_NOTE, deck_slot, elim_used, real_seen  # noqa: E402
+from ms.battle import ss as SSM  # noqa: E402   全自動 Strike Shot（所有戰鬥腳本共用）
 if MSCTL_DIR not in sys.path:
     sys.path.insert(0, MSCTL_DIR)   # msctl.Phone（兩台小帳各一個）
 
@@ -474,13 +475,25 @@ def shoot(dev: Device, items: List[Dict[str, Any]], mem: Dict[str, Any], slots: 
     ex, ey = min(max(ex, 0.06), 0.94), min(max(ey, 0.06), 0.94)
     luc = pick["target"] in (mem.get("lucifers") or ())
     text = f"{me}P -> {pick['target']}P{'（路西法）' if luc else '（隊友）'}" + (ELIM_NOTE if me in balls and elim_used(balls[me][3]) else "")
+    # 全自動 SS（和單人、連線同一套 ms/battle/ss.py）：刷羈絆沒有關卡檔，預設開（設定 ss: false 可關）；
+    # 仍要 BOSS 戰、這一格（me＝戰鬥隊伍列第幾張卡）的 OK 亮了、這台量過 SS 位置才點，點完再拉弓
+    # 同一回合重拉（again）、這顆剛才已點過 SS（mem["ss_slot"]）：不再點；不是重拉就清掉（ss.repeat）
+    if SSM.repeat(again, mem.get("ss_slot"), me):
+        ss_done = False
+        log(f"[{dev.name}] SS：第 {me} 顆這一回合已經點過，重拉不再點")
+    else:
+        ss_done = SSM.auto(dev, items, pick, me, c.get("ss", True), log)
+    if ss_done:
+        mem["ss_slot"] = me
+    elif not again:
+        mem.pop("ss_slot", None)
     rec = mem.get("rec")
     if rec:
         seen = {n: (b[0], b[1], b[2], dev.name) for n, b in balls.items()}
         # seen 只放真的看到的球（消除法推的拿掉；出手用的位置照樣在 balls，來源在 src）
         rec.fire(me, (ax, ay), (ex, ey), int(c["shot_ms"]), text, seen, me, real_seen(seen, {str(n): b[3] for n, b in balls.items()}), True,
                  {"aim": "lucifer", "kind": pick["kind"], "target": pick["target"], "fallback": pick["fallback"], "route": None,
-                  "turn_how": eyes.how, "src": {str(n): b[3] for n, b in balls.items()}})
+                  "turn_how": eyes.how, "src": {str(n): b[3] for n, b in balls.items()}, "ss": ss_done})
     dev.drag((ax, ay), (ex, ey), int(c["shot_ms"]), f"發射：{text}")
     if rec:
         rec.fired()

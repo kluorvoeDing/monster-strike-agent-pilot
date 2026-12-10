@@ -161,7 +161,7 @@ def validate_new_stage(data: dict, existing_ids: set) -> tuple[dict | None, str]
         "scenario": "farm",
         "difficulty": difficulty,
         "nav": {"source": "event", "list_kw": keywords, "title_kw": title_kw.strip()},
-        "aim": "ally", "aim_slot": 3, "lucifer_slots": [], "shot_ms": 440, "ss": False,
+        "aim": "ally", "aim_slot": 3, "lucifer_slots": [], "shot_ms": 440, "ss": True,
         "notes": notes,
     }, ""
 

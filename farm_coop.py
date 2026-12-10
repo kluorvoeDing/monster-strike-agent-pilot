@@ -12,6 +12,7 @@
 - 關卡設定和單人周回同一份（stages/<代號>.json，event_screens.STAGES）。日誌、帳本、狀態檔也和 farm_event 共用。
 - 每台只用遊戲裡「上次使用的隊伍」：四人連線每人只出第 1 隻；三人連線房主出 2 隻；兩人連線每人出 2 隻。腳本不換隊伍。
 - 出擊道具（寶箱+2、HP−10%，關卡檔 items）只有房主調：主手機和單人周回同一套；iPhone 7／8 房主照 event.ITEM_LAYOUT（每道具每場最多點 1 次）；iPad 房主不調。
+- 全自動 SS：關卡檔 ss 開著（沒寫＝開）、BOSS 戰、自己這一格的 OK 亮了才放（ms/battle/ss.py，和單人同一套）。
 - 體力不夠只用體力罐（指揮艙的「體力罐」關掉就停）。打輸不接關。
 - 房主要「其他台都回報人在房間裡」而且房裡人數剛好才開始；加入者只進房主名字＋關卡名都對的房間。
 - 有一台出問題：不再開新的一場；已經在打的那一場，其他台會打完再停。
@@ -42,6 +43,7 @@ from ms.battle import loop as F  # noqa: E402   共用戰鬥 helper（RoundFaile
 import shot_log  # noqa: E402
 import tactics as TC  # noqa: E402
 from ms.battle import smart as SM  # noqa: E402
+from ms.battle import ss as SSM  # noqa: E402   全自動 Strike Shot（所有戰鬥腳本共用）
 from ms.battle import tap_guard as TG  # noqa: E402
 import battle_eyes as BE  # noqa: E402
 from battle_eyes import battle_no  # noqa: E402
@@ -313,6 +315,7 @@ def _play_round(dev: Any, acc: Dict[str, Any], key: str, mem: Dict[str, Any], re
     last_tap, same_tap, last_tap_t, looks = None, 0, 0.0, 0
     last_shot = 0.0
     shot_slot: Optional[int] = None       # 上一發是哪一顆；確定輪到別顆就清掉
+    ss_slot: Optional[int] = None         # 這一回合已點過 SS 的那顆（同一回合重拉不再點；不是重拉就清掉，見 ss.repeat）
     eyes = new_eyes(dev)
     guard = TG.TapGuard()                 # 同一點第 5 次、兩點交替第 5 輪（screen 沒換）就停，那一下不送出
     kept: set = set()
@@ -597,6 +600,16 @@ def _play_round(dev: Any, acc: Dict[str, Any], key: str, mem: Dict[str, Any], re
                     dev.keep("coop_no_target")
             elif now - last_shot >= gap:
                 mem.pop("no_basis_why", None)
+                # 全自動 SS（和單人同一套 ms/battle/ss.py）：關卡開了 ss、BOSS 戰、這一格（turn＝戰鬥隊伍列第幾張卡）的 OK 亮了才點，再拉弓
+                if SSM.repeat(again, ss_slot, turn):
+                    ss_done = False              # 同一回合重拉、這顆剛才已點過 SS：不再點
+                    log(f"[{dev.name}] SS：第 {turn} 顆這一回合已經點過，重拉不再點")
+                else:
+                    ss_done = SSM.auto(dev, items, pick, turn, tgt.get("ss"), log)
+                if ss_done:
+                    ss_slot = turn
+                elif not again:
+                    ss_slot = None
                 route = pick["route"]
                 p_, q_ = F.pull_deg(pick["deg"], dev.aspect())
                 text = pick["why"] + (f" {RP.describe(route)}" if route and pick["kind"] != "smart" else "") + (f"（{pick['fallback']}）" if pick["fallback"] else "")   # smart 的 why 已含說明，它的 route 格式 describe 讀不了
@@ -607,7 +620,7 @@ def _play_round(dev: Any, acc: Dict[str, Any], key: str, mem: Dict[str, Any], re
                 rec.fire(turn, p_, q_, int(tgt["shot_ms"]), text, balls, turn, F.real_seen(balls, srcs), True,
                          {"battle": battle_no(items), "aim": tgt["aim"], "kind": pick["kind"], "target": pick["target"],
                           "fallback": pick["fallback"], "route": route, "turn_how": eyes.how,
-                          "src": srcs})
+                          "src": srcs, "ss": ss_done})
                 dev.drag(p_, q_, int(tgt["shot_ms"]), f"發射：{text}")
                 last_shot, shot_slot = time.time(), turn
                 eyes.fired(turn, balls.get(turn))

@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional
 
 from ms.screens import common as S
 from ms.battle import tactics as TC
+from ms.core.safety import is_continue_or_purchase
 from ms.screens import training as T
 from ms.screens.common import Item, Action, find, has, norm, ok_button, stop, tap, wait
 
@@ -76,7 +77,7 @@ def load_stage(sid: str) -> Optional[Dict[str, Any]]:
                difficulty=d.get("difficulty") or "究極", source=source, scenario=d.get("scenario") or "farm",
                aim=aim, aim_note=aim_note, aim_slot=int(d.get("aim_slot") or 3),
                lucifer_slots=[int(x) for x in d.get("lucifer_slots") or [] if str(x) in "1234"],
-               shot_ms=int(d.get("shot_ms") or 440), ss=bool(d.get("ss")), film=film_of(d.get("film")), team=str(d.get("team") or "").strip(), notes=str(d.get("notes") or ""))
+               shot_ms=int(d.get("shot_ms") or 440), ss=bool(d.get("ss", True)), film=film_of(d.get("film")), team=str(d.get("team") or "").strip(), notes=str(d.get("notes") or ""))
     rt = d.get("route") if isinstance(d.get("route"), dict) else {}
     kinds = rt.get("kinds") if isinstance(rt.get("kinds"), list) else []
     out["route"] = {"focus": rt.get("focus") if rt.get("focus") in ROUTE_FOCUS else "balance",
@@ -417,13 +418,56 @@ def item_selected(pixel: Any, t: Item) -> Optional[bool]:
     return n >= 2
 
 
+# ---------- 出擊道具要花徽章：開之前先看「持有數」夠不夠 ----------
+# 道具價格是徽章（卡片上的藍色徽章圖示和「持有數」前面的一樣；主手機有折扣 2100／4200，小帳 3000／6000）。
+# 開著出擊就扣（2026-12-11 iPhone 8 實測：6216 → 打一場 → 3366），而且每出擊一場遊戲就把道具重設成關。
+# 「持有數：」標籤在道具列上方（iPhone 8／7 出擊 y−0.174、主手機 y−0.141、iPad y−0.17），數字在同一列右邊。
+WALLET_DY = (0.12, 0.22)          # 持有數標籤在「出擊」上方多遠（遊戲座標 y）；道具價格那一列是 0.02～0.13，不會混到
+
+
+def item_wallet(items: List[Item], sortie_y: float) -> Optional[int]:
+    """道具列上方的徽章持有數。標籤要剛好一個、數字要是同一列右邊唯一一個「只有數字（可帶千分位逗號）」的字；
+    有其他字（讀錯、多讀圖示）一律當成讀不到 → 不開道具。只取保守的方向：OCR 少讀一位（12000→2000）只會變少、不會多點。"""
+    labs = [i for i in items if "持有數" in norm(i["text"]) and sortie_y - WALLET_DY[1] <= i["y"] <= sortie_y - WALLET_DY[0]]
+    if len(labs) != 1:
+        return None
+    lab = labs[0]
+    digits = lambda s: re.sub(r"[,，]", "", s) if re.fullmatch(r"\d[\d,，]*", s) else None
+    rest = norm(lab["text"]).split("持有數", 1)[1].lstrip(":：")
+    if rest:
+        v = digits(rest)                                  # 標籤和數字讀成同一個字「持有數：3366」
+    else:
+        nb = [digits(norm(j["text"])) for j in items if j is not lab and abs(j["y"] - lab["y"]) < 0.015 and j["x"] > lab["x"]]
+        nb = [v for v in nb if v]
+        v = nb[0] if len(nb) == 1 else None
+    return int(v) if v and len(v) <= 7 else None
+
+
+def item_afford(items: List[Item], mem: Dict[str, Any], key: str, price: str, sortie_y: float) -> Optional[str]:
+    """要把道具「開」之前的把關（關掉不用查）：回 None＝可以點；回字串＝這一場不開的原因（寫進出擊日誌，不停整個流程）。
+    同一場要開兩個道具時，持有數要夠付「這一場已經開的＋這一個」（mem["item_spend"]，每個道具只算一次）。"""
+    if is_continue_or_purchase(items) or any("寶珠" in norm(i["text"]) for i in items):
+        return "畫面有寶珠／購買字樣，不開"
+    have = item_wallet(items, sortie_y)
+    if have is None:
+        return "持有數讀不到，不開"
+    need = int(price) + sum(v for k, v in (mem.get("item_spend") or {}).items() if k != key)
+    if have < need:
+        return f"徽章 {have} 不夠 {need}，不開"
+    return None
+
+
 # 小帳（iPhone 7／8，750x1334）的道具列：同樣四張卡（寶箱、愛心、紫色 HP−10%、紅愛心），徽章價 3000／6000／6000／12000（沒打折）。
 # 愛心和 HP−10% 都是 6000，只能用位置分：價格字的 x 範圍（真實畫面 event/11_team、20_maou_team、24_maou_team_again（iPhone 8）、
 # coop/iphone7_host_team（iPhone 7 房主）：寶箱 0.155、愛心 0.299～0.300、HP−10% 0.444～0.445）。
 # 這幾張都沒選道具，橘框判斷讀到「關」（取色那一列完全沒有橘色）；沒有「已選上」的真實畫面，所以每個道具每場最多點 1 次，
 # 點完先等一張畫面再讀（點前／點後的讀數都寫進日誌，實測看點後那張確認）。
 # 有持有數的道具（聖誕 32_king_team 寶箱顯示「8」）沒有價格字：找不到就不動。
-ITEM_LAYOUT_SMALL = {"prices": {"chest": "3000", "hp10": "6000"}, "x": {"chest": (0.12, 0.19), "hp10": (0.41, 0.48)}, "max_taps": 1}
+# 道具列不是每一關都一樣：2026-12-11 神聖反律（tools/fixtures/coop_items_1211）是寶箱 3000、橘色道具 3000、愛心 6000、紫色 6000，
+# 0.444 那張 6000 是愛心、不是 HP−10%。所以 HP−10% 另外要求第四格（0.55～0.63）是 12000（OCR 常讀成「2000」，結尾 2000 就算）
+# ＝上面量過的那種排法，對不上就不動 HP−10%（只會少點，不會點錯）。寶箱在兩種排法都是第一格 3000。
+ITEM_LAYOUT_SMALL = {"prices": {"chest": "3000", "hp10": "6000"}, "x": {"chest": (0.12, 0.19), "hp10": (0.41, 0.48)}, "max_taps": 1,
+                     "sig": {"hp10": ((0.55, 0.63), "2000")}}
 ITEM_LAYOUT = {"iphone8": ITEM_LAYOUT_SMALL, "iphone7": ITEM_LAYOUT_SMALL}
 
 
@@ -432,8 +476,11 @@ def items_step_layout(items: List[Item], mem: Dict[str, Any], tgt: Dict[str, Any
     """量過版面的裝置（ITEM_LAYOUT）：價格＋x 範圍找卡片，同一個價格只認範圍內那一張；每個道具每場最多 lay["max_taps"] 次。
     沒有「已選上」的真實畫面，所以要整個工作階段（acc，跨場次）把關，免得「開」被讀成「關」時每一場都點一次：
     - 點完要看到讀數真的翻過來才算數；沒翻、或點後讀不到顏色 → acc["item_layout_off"]，這台整個工作階段不再碰道具。
-    - 沒點卻讀到和上次不一樣（例如上一場是開、這場讀成關）→ 讀數不可信，一樣停用。
-    - 同一個道具要再點，前一次點擊必須已經驗證過（點後讀數翻過來）。"""
+    - 沒點卻讀到和上次不一樣 → 讀數不可信，一樣停用。唯一例外是遊戲的「每場重設」（2026-12-11 實測：開著出擊後，
+      下一場的道具一定回到關）：上一場出擊那一刻讀到開（items_deployed 記的 deployed），這一場（新的 mem）第一次讀到關，
+      才不算異常、可以再點；同一場裡、或關→開、或沒出擊過，照舊停用。
+    - 同一個道具要再點，前一次點擊必須已經驗證過（點後讀數翻過來）。
+    - 要「開」之前先看持有數夠不夠（item_afford）；不夠／讀不到只是這一場不開，不停用。"""
     acc = mem["acc"]
     if acc.get("item_layout_off"):
         mem["item_seen"] = {}
@@ -441,9 +488,14 @@ def items_step_layout(items: List[Item], mem: Dict[str, Any], tgt: Dict[str, Any
     if mem.pop("item_settle", 0):
         return wait("出擊道具：剛點過，等一張畫面再讀")
     sess = acc.setdefault("item_sess", {})          # 道具 → {"last": 最後讀到的開關, "taps": 點過幾次, "verified": 最後一次點擊有沒有驗證}
+    if "item_reset_ok" not in mem:
+        # 這一場第一次看隊伍頁：上一場出擊時是開的道具，這一場第一次讀到關算正常重設（只給一次）
+        mem["item_reset_ok"] = {k for k, st in sess.items() if st.pop("deployed", False)}
+    reset_ok = mem["item_reset_ok"]
     pending = mem.pop("item_pending", None)          # (key, 點前讀數)：上一個動作是點這個道具
     want = tgt.get("items") or {}
     seen = mem["item_seen"] = {}
+    spend = mem.setdefault("item_spend", {})         # 這一場會開著出擊的道具 → 價格（持有數要夠付全部）
 
     def off(reason: str) -> None:
         acc["item_layout_off"] = reason
@@ -454,8 +506,14 @@ def items_step_layout(items: List[Item], mem: Dict[str, Any], tgt: Dict[str, Any
         row = [i for i in items if sortie_y - 0.13 <= i["y"] <= sortie_y - 0.02 and x0 <= i["x"] <= x1]
         t = [i for i in row if re.sub(r"\D", "", i["text"]).endswith(price) and len(re.sub(r"\D", "", i["text"])) <= len(price) + 1]
         st = sess.setdefault(key, {"last": None, "taps": 0, "verified": True})
-        if len(t) != 1:
+        sig = (lay.get("sig") or {}).get(key)
+        if len(t) == 1 and sig and not any(sig[0][0] <= i["x"] <= sig[0][1] and sortie_y - 0.13 <= i["y"] <= sortie_y - 0.02
+                                           and re.sub(r"\D", "", i["text"]).endswith(sig[1]) for i in items):
+            t = []
+            seen[label] = "道具列排法不同，不動"
+        elif len(t) != 1:
             seen[label] = "找不到" if not t else "分不出"
+        if len(t) != 1:
             if pending and pending[0] == key:
                 off(f"點了「{label}」之後找不到這張卡")
                 return None
@@ -463,34 +521,59 @@ def items_step_layout(items: List[Item], mem: Dict[str, Any], tgt: Dict[str, Any
         t = t[0]
         on = item_selected(pixel, t)
         seen[label] = "讀不到顏色" if on is None else ("開" if on else "關")
+        reset = False
         if pending and pending[0] == key:
             if on is None or on == pending[1]:
                 off(f"點了「{label}」讀數沒翻過來（點前{'開' if pending[1] else '關'}、點後{seen[label]}）")
                 return None
             st["verified"] = True                       # 點後讀數翻過來：這次點擊驗證過
         elif on is not None and st["last"] is not None and on != st["last"]:
-            off(f"「{label}」沒點卻從{'開' if st['last'] else '關'}變成{seen[label]}，讀數不可信")
-            return None
+            if not (key in reset_ok and st["last"] is True and on is False):
+                off(f"「{label}」沒點卻從{'開' if st['last'] else '關'}變成{seen[label]}，讀數不可信")
+                return None
+            reset = True                                # 上一場開著出擊、這一場第一次讀到關：遊戲每場重設
         if on is not None:
             st["last"] = on
+            reset_ok.discard(key)                       # 例外只給這一場的第一次讀數
+            if on:
+                spend[key] = int(price)
+            else:
+                spend.pop(key, None)
         if on is None or on == bool(want.get(key)):
             continue
         n = mem.setdefault("item_taps", {})
         if n.get(key, 0) >= lay["max_taps"] or not st["verified"]:
             mem.setdefault("item_fail", set()).add(label)
             continue
+        if want.get(key):
+            why = item_afford(items, mem, key, price, sortie_y)
+            if why:
+                seen[label] += f"，{why}"
+                continue
+            spend[key] = int(price)
         n[key] = n.get(key, 0) + 1
         st["taps"] += 1
         st["verified"] = False
         mem["item_settle"] = 1
         mem["item_pending"] = (key, on)
-        return tap((t["x"], t["y"] - 0.035), f"出擊道具：{'開' if want.get(key) else '關'}「{label}」（點前讀到：{seen[label]}）")
+        return tap((t["x"], t["y"] - 0.035), f"出擊道具：{'開' if want.get(key) else '關'}「{label}」（點前讀到：{seen[label]}"
+                   + ("，上一場出擊後遊戲重設" if reset else "") + "）")
     return None
+
+
+def items_deployed(acc: Dict[str, Any]) -> None:
+    """房主在隊伍頁點了「出擊開房」（coop.host_step）：把這一刻讀到開、而且驗證過的道具記成 deployed。
+    下一場（新的 mem）items_step_layout 第一次讀到關才算遊戲每場重設。只在新的 mem 才取用，所以同一場裡出擊沒點成、
+    隊伍頁又出現時讀數變了，照舊算不可信。"""
+    for st in (acc.get("item_sess") or {}).values():
+        if st.get("last") is True and st.get("verified"):
+            st["deployed"] = True
 
 
 def items_step(items: List[Item], mem: Dict[str, Any], tgt: Dict[str, Any], sortie_y: float) -> Optional[Action]:
     """把出擊道具調成關卡設定的樣子（要開的開、不要的關）。都對了、或這台沒量過位置（沒有 pixel）回 None。
-    每個道具最多點 2 次，還是不對就不管它、照常出擊（日誌的出擊原因會寫）。
+    每個道具最多點 2 次，還是不對就不管它、照常出擊（日誌的出擊原因會寫）。要「開」之前先看持有數夠不夠（item_afford）。
+    主手機每一場都重新讀、沒有跨場狀態，所以遊戲每場把道具重設成關也不影響（讀到關就再開）。
     acc 有 item_layout（小帳 iPhone 7／8 連線房主，farm_coop 放）就走 items_step_layout；主手機沒有，照下面原本的做法。"""
     pixel = mem["acc"].get("pixel")
     if not pixel:
@@ -513,12 +596,24 @@ def items_step(items: List[Item], mem: Dict[str, Any], tgt: Dict[str, Any], sort
             continue                     # 這一關的道具列沒有這個道具（或價格沒讀到）
         on = item_selected(pixel, t)
         seen[label] = "讀不到顏色" if on is None else ("開" if on else "關")
+        spend = mem.setdefault("item_spend", {})
+        if on:
+            spend[key] = int(price)
+        elif on is False and not (mem.get("item_taps") or {}).get(key):
+            spend.pop(key, None)         # 這一場點過的道具（點後沒驗證）照樣算進要付的錢：寧可少開，不要不夠
         if on is None or on == bool(want.get(key)):
             continue
         n = mem.setdefault("item_taps", {})
         if n.get(key, 0) >= 2:
             mem.setdefault("item_fail", set()).add(label)
             continue
+        if want.get(key):
+            # 主手機一樣是徽章（折扣價 2100／4200，圖示和持有數相同）：不夠或讀不到就這一場不開（2026-12-11 起）
+            why = item_afford(items, mem, key, price, sortie_y)
+            if why:
+                seen[label] += f"，{why}"
+                continue
+            spend[key] = int(price)
         n[key] = n.get(key, 0) + 1
         return tap((t["x"], t["y"] - 0.035), f"出擊道具：{'開' if want.get(key) else '關'}「{label}」")
     return None

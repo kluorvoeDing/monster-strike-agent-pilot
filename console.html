@@ -1667,7 +1667,7 @@ function paintTactics() {
   const r = $('evShotMs');
   if (document.activeElement !== r) { r.value = u.shot_ms || 440; $('evShotMsOut').textContent = `${u.shot_ms || 440} ms`; }
   r.disabled = busy;
-  $('evSS').checked = !!u.ss; $('evSS').disabled = busy;
+  $('evSS').checked = u.ss !== false; $('evSS').disabled = busy;
   // 出擊開關：和舊腳本的「進階」同一組概念（寶箱+2、HP−10% 跟著這一關存；體力罐是全部關卡共用的 config）
   const it = u.items || {}, box = $('evTogs');
   const defs = [['寶箱+2', '這一關', it.chest !== false, '寶箱 +2（2100 徽章道具）', () => setAim({items: {chest: it.chest === false, hp10: it.hp10 === true}})],
@@ -1681,7 +1681,7 @@ function paintTactics() {
   const pauseHint = tacticsPausedEdit(ev) ? '暫停中可以調整，下一場生效（正在打的這場不變）。' : '';
   $('evPauseNote').textContent = pauseHint; $('evPauseNote').hidden = !pauseHint;
   $('evTogNote').textContent = pauseHint + (coopOn() ? '寶箱+2、HP−10% 僅房主生效：主手機、iPhone 7／8 當房主會調（iPhone 每個道具每場最多點 1 次）；iPad 當房主照遊戲裡現在的選擇；體力罐照上面的開關' : batDev === 'main16pm' ? '' : '道具只有主手機會調（其他台照遊戲裡現在的選擇）');
-  $('evSSNote').textContent = coopOn() ? '連線時不會放 SS' : batDev === 'main16pm' ? 'BOSS 戰、SS 好了才放' : ['iphone8', 'iphone7', 'ipad'].includes(batDev) ? 'BOSS 戰、SS 好了才放；這台的 SS 位置是量測值，點擊位置還沒實機點過' : '這台還沒量過 SS 的位置，開了也不會放';
+  $('evSSNote').textContent = coopOn() ? 'BOSS 戰、SS 好了才放（連線也放）；iPhone 7／8、iPad 的 SS 位置是量測值，點擊位置還沒實機點過' : batDev === 'main16pm' ? 'BOSS 戰、SS 好了才放' : ['iphone8', 'iphone7', 'ipad'].includes(batDev) ? 'BOSS 戰、SS 好了才放；這台的 SS 位置是量測值，點擊位置還沒實機點過' : '這台還沒量過 SS 的位置，開了也不會放';
 }
 document.querySelectorAll('#aimSeg button').forEach(b => b.onclick = () => setAim({aim: b.dataset.a}));
 document.querySelectorAll('#routeFocus button').forEach(b => b.onclick = () => setAim({route: {focus: b.dataset.f, kinds: (uni().route || {}).kinds || ['', '', '', '']}}));

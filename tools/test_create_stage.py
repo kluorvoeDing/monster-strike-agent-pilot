@@ -31,7 +31,7 @@ def test_success():
         "id": "new_stage-01", "quest_name": "測試關卡 · 究極",
         "engine": "unified", "scenario": "farm", "difficulty": "究極",
         "nav": {"source": "event", "list_kw": ["測試關卡", "第二關鍵字"], "title_kw": "測試關卡"},
-        "aim": "ally", "aim_slot": 3, "lucifer_slots": [], "shot_ms": 440, "ss": False,
+        "aim": "ally", "aim_slot": 3, "lucifer_slots": [], "shot_ms": 440, "ss": True,     # 2026-12-11：自動 SS 預設開
         "notes": "測試備註",
     }
     assert data == before and existing == {"teashiashi"}
@@ -44,10 +44,10 @@ def test_duplicate_id():
 
 def test_fixed_script():
     data = valid_data()
-    data.update(script="evil.py", engine="legacy", aim="lucifer", ss=True)     # 使用者資料不能指定引擎、腳本、打法
+    data.update(script="evil.py", engine="legacy", aim="lucifer", ss=False)    # 使用者資料不能指定引擎、腳本、打法（ss 預設開，送 False 也不採用）
     preset, msg = W.validate_new_stage(data, set())
     assert msg == "" and "script" not in preset and preset["engine"] == "unified"
-    assert preset["aim"] == "ally" and preset["ss"] is False
+    assert preset["aim"] == "ally" and preset["ss"] is True
 
 
 def test_empty_team():

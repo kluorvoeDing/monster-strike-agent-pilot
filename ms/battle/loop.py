@@ -28,6 +28,7 @@ from ms.screens import common as S
 from ms.battle import shot_log
 from ms.battle import tactics as TC
 from ms.battle import smart as SM
+from ms.battle import ss as SSM
 from ms.battle import tap_guard as TG
 from ms.screens import training as T
 from ms.core.devices import DECK_STRIP_Y, GAME_RECTS, TEAM_SLOTS_X, Device
@@ -136,14 +137,8 @@ def semi_shot(dec: Any, aspect: float) -> Optional[Tuple[Tuple[float, float], Tu
     return a, b, round(deg % 360)
 
 
-def ss_boss(items: List[Dict[str, Any]], pick: Any) -> bool:
-    """全自動 SS 的「BOSS 戰」判定：畫面文字有 BOSS，或這一發是智慧戰術（kind＝smart）而且它看的盤面 targets 裡有 boss=True
-    （含沒有樣板、用 ONNX 找到的書庫／活動 BOSS）。smart 回的 boss 欄位是「預計碰 BOSS 幾次」，不是有沒有 BOSS，所以不看它；
-    smart 沒路線退回最近隊友時 route 不是 smart 的結果，也不看。"""
-    if any("BOSS" in S.norm(i["text"]).upper() for i in items):
-        return True
-    route = pick.get("route") if isinstance(pick, dict) and pick.get("kind") == "smart" else None
-    return isinstance(route, dict) and any(isinstance(t, dict) and t.get("boss") is True for t in route.get("targets") or ())
+# 全自動 SS 的「BOSS 戰」判定 ss_boss 搬到 ms/battle/ss.py（所有戰鬥腳本共用）；loop.ss_boss 是同一個函式
+ss_boss = SSM.ss_boss
 
 
 # ---------- 單人主迴圈（2026-12-07 從 farm_training.py 搬來） ----------
@@ -241,6 +236,7 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
     last_tap, same_tap, last_tap_t = None, 0, 0.0
     guard = TG.TapGuard()               # 連點沒進展即停：同一點第 5 次、兩點交替第 5 輪（screen 沒換）就停（ms/battle/tap_guard.py）
     fired_slot, fired_t = None, 0.0
+    ss_slot = None                      # 這一回合已點過 SS 的那顆（重拉時不再點；新的回合＝不是 again 就清掉，見 ss.repeat）
     eyes = solo_eyes(dev.name, log_)
     # 「在戰鬥中、可以出手卻沒出手」累計了幾秒：認不出輪到誰（lost_s）、找不到有依據的目標（stuck_s）。
     # 真的出手或確定換人才歸零，偶爾認不出一張不會歸零；暫停、載入、過場、等使用者選擇都不算（2026-12-01 審查）。
@@ -547,18 +543,20 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
             src = balls[slot][3] if slot in balls else ""
             if elim_used(src):
                 how += ELIM_NOTE             # 離線檢討找得到這一發（src 也寫 ONNX消除法）
-            ss_done = False
-            # 半自動：只有使用者這一發勾了 SS 才放（不看關卡的自動 SS 設定）；全自動：關卡開了 ss 而且是 BOSS 戰（ss_boss）
-            # 友情試打那一發（friend.phase＝trial）也不放 SS：要量的是友情本身的傷害
-            want_ss = bool(semi_dec.get("ss")) if semi_dec else bool(mem_acc.get("ss")) and ss_boss(items, pick) and pick["kind"] != "collect" \
-                and (pick.get("friend") or {}).get("phase") != "trial"
-            ss = dev.ss() if want_ss else None
-            if ss and any(
-                    S.norm(i["text"]).upper() == "OK" and ss["ok_y"][0] <= i["y"] <= ss["ok_y"][1]
-                    and abs(i["x"] - ss["x"][slot - 1]) < ss.get("x_tol", 0.10) for i in items):
-                dev.tap(ss["x"][slot - 1], ss["tap_y"], f"SS：第 {slot} 顆（BOSS 戰，OK 亮了）")
-                time.sleep(0.3)
-                ss_done = True
+            # 半自動：只有使用者這一發勾了 SS 才放（不看關卡的自動 SS 設定），OK 亮了才點（ss.lit_tap）；
+            # 全自動：關卡開了 ss、BOSS 戰、不是收圖／友情試打（ss.auto，連線、刷羈絆共用同一套）
+            # 同一回合重拉、這顆剛才已點過 SS：兩種都不再點（ss.repeat；2026-12-11）
+            if SSM.repeat(again, ss_slot, slot):
+                ss_done = False
+                log_(f"[{dev.name}] SS：第 {slot} 顆這一回合已經點過，重拉不再點")
+            elif semi_dec:
+                ss_done = SSM.lit_tap(dev, items, slot) if semi_dec.get("ss") else False
+            else:
+                ss_done = SSM.auto(dev, items, pick, slot, mem_acc.get("ss"), log_)
+            if ss_done:
+                ss_slot = slot
+            elif not again:
+                ss_slot = None
             if on_shot:
                 try:
                     on_shot({"slot": slot, "deg": deg, "how": how, "from": a, "to": b, "labels": n_labels, "ss": ss_done,

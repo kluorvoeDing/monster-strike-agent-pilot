@@ -94,15 +94,18 @@
 - **球型**：讀關卡檔 `ball_types`（看影片確認過的）；有寫 `team` 時鍵是「帳號/隊伍」（例 `A28/隊伍3`）。單人第 4 顆幫手讀 `training_screens.helper_kind`；讀不到當不知道。
   - `team` 是整個關卡檔一個值：A28 全反射＝隊伍3、A01 全反射＝隊伍1、兩帳號全貫通＝隊伍2，換帳號要跟著改。
   - 能力鍵（`skills`，球帶這個就無視對應地形）：`gravity` 反重力、`warp`、`block`、`dw` 反傷害壁、`mine` 反地雷、`fly` 飛行（無視地雷，`planner.MINE_SKILLS`）。
-- **SS**：只在 BOSS 戰、該格 OK 亮、裝置量過位置（`PROFILES[*]["ss"]`）才放；連線不放。
+- **SS**（全自動 Strike Shot，所有戰鬥腳本的基本功能，預設開）：共用 `ms/battle/ss.py` 的 `auto(dev, items, pick, slot, enabled, log)`，拉弓前呼叫。開關開著、BOSS 戰、這一發不是收圖（`kind="collect"`）也不是友情試打（`friend.phase="trial"`）、裝置量過位置（`PROFILES[*]["ss"]`）、這一格（`slot`＝戰鬥隊伍列第幾張卡）的 OK 亮了才點（`dev.tap`），點完等 0.3 秒再拉；每發的 `ss` 寫進 `shots.jsonl`。
+  - 開關：單人（`farm_event`→`loop`）、連線（`farm_coop`，`slot`＝`eyes.slot`）看關卡檔 `ss`（沒寫＝開，寫 false 才關；指揮艙新關卡預設開）；刷羈絆（`farm_bond.shoot`）讀 `bond_config.json` 的 `ss`（沒寫＝開）；訓練冒險（`farm_training`）固定開。
+  - 半自動：只在使用者這一發勾了 SS 時放（不看開關、不看 BOSS），OK 亮才點（`ss.lit_tap`，判斷在 `loop.py`）。
   - 來源：main16pm 是 farm_373 實測值；iPhone 7／8、iPad 是 2026-12-07 由 fixture 的 OCR 量的（見 `devices.py` 註解）。iPhone 7 只有 1 張實圖，沿用 iPhone 8 的值。三台的點擊位置尚未實機驗證。
-  - `x_tol`：OK 框中心離該格 x 的容許距離，預設 0.10；新三台取 0.035，擋掉 x≈0.50 的對話框 OK。
-  - BOSS 戰判定 `loop.ss_boss`：畫面 OCR 有 "BOSS"，或這一發是 smart 且它看的盤面 targets 有 `boss=True`（含 ONNX 找到的書庫／活動 BOSS）。
+  - `x_tol`：OK 框中心離該格 x 的容許距離，預設 0.10；四台都取 0.035，擋掉 x≈0.50 的對話框 OK。main16pm 是 2026-12-11 由 fixture OCR 量的：卡片 OK 19 張 45 個離該格 x 最大 0.0177（中位數 0.0109，全部偏左），x 0.50 離第 3 格 0.06（舊的 0.10 會誤認）。
+  - 同一回合重拉不重複點：這顆這一回合已點過 SS，因為沒射出去而重拉時不再點（`ss.repeat`；再點可能取消已啟動的 SS，沒實機驗證）。「同一回合」的邊界和各腳本的重拉判斷相同：loop 的 `fired_slot`、連線的 `shot_slot`、刷羈絆的 `mem["shot_slot"]`，確定輪到別顆時清掉。
+  - BOSS 戰判定 `ss.ss_boss`（`loop.ss_boss` 是同一個）：畫面 OCR 有 "BOSS"，或這一發是 smart 且它看的盤面 targets 有 `boss=True`（含 ONNX 找到的書庫／活動 BOSS）。
 - **敵人攻擊倒數**（`ms/battle/countdown.py`）：`attach_countdowns(a, targets)` 就地寫入每隻敵人的 `cd`（認不出是 None）、`cds`、`urgent`（cd==1）。
   - 顏色：紅＝1、黃＝2、青＝3 以上（兩位數只收 10～19）。只在 iPhone 7／8 驗證過；測試 `tools/test_countdown.py`，圖在 `tools/fixtures/countdown/`。
   - `plan_smart` 對倒數 1 的非 BOSS 怪呼叫 `smart.mark_threats` 設 `weight=2.5`（`THREAT_W`），`planner.plan` 把 `e["weight"]` 乘進該敵人的權重；不影響撞兩隊友那層。
   - 已知限制：數字被球或畫面邊緣擋住就看不到（cd 可能是較大的值）；血條被蓋住的小怪沒有 cd；兩位數的 1 被擋住時 13 會讀成 3。
-- **連線 smart**：`farm_coop.py` 傳 `smart=`（`SM.plan_smart(dev, tgt, turn, balls, "", "")`），account、helper 為空字串，球型走關卡 `route.kinds[turn-1]`；連線不放 SS。
+- **連線 smart**：`farm_coop.py` 傳 `smart=`（`SM.plan_smart(dev, tgt, turn, balls, "", "")`），account、helper 為空字串，球型走關卡 `route.kinds[turn-1]`；SS 照上面「SS」規則放（2026-12-11 起）。
 - **關卡優先序**：`smart_rules.priority`（`auto`／`mobs_first`／`boss_first`／`panels_first`／`weakpoint_first`，最後一個見 §6「多弱點同時打」）；沒寫時 `smart.stage_priority` 從 `guide.rules` 原句推導（先踩弱點板→panels_first、清完小怪再→mobs_first、先打 BOSS→boss_first；指定 BOSS 階段、實測紀錄的句子不用，互相衝突回 auto）。權重常數（`THREAT_W`、`MOBS_FIRST_BOSS_W`、`BOSS_FIRST_W`）都是暫定值，沒有實測。
   - 單人（`farm_event`→`loop`）、連線（`farm_coop`）拿的關卡 dict 都是 `event.load_stage`：只帶 `smart_rules`（有寫才帶），**不帶 `guide`**，所以實機上攻略原句推導不會生效（roa／maou／kemono 實際照 auto；要打開得另外決定）。
 - **反射球起點在框內**（ONNX 框估大、球貼著 BOSS）：`planner._simulate`、`trace`、`_first_enemy` 一致——方向往外就忽略該框直到離開，往內就當場以最近框邊反彈並算一次命中。

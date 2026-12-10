@@ -12,7 +12,7 @@
   "aim_slot": 3,
   "lucifer_slots": [],
   "shot_ms": 440,
-  "ss": false,
+  "ss": true,
   "film": [
     1,
     2,
