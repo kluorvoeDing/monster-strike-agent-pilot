@@ -28,7 +28,7 @@ plan 來的路線（clear_balance／pierce_*／bounce_pin／unknown_balance）�
 吃到愛心的機率 >= HEART_REACH_MIN、標稱線真的吃到），why 寫「殘血優先吃愛心補血」；找不到就照原本的情境。HP 看不清楚（None）時完全照舊。
 主手機／iPad 的小怪（2026-12-08，targets_in）：這兩台截圖窄、放大到 750 後小血條細線糊掉，bar_frames 只找得到 0～3 隻（iPhone 8 同一秒 4～6 隻），
 所以另外用 ONNX enemy 補（onnx_enemies）；iPhone 7／8 不補（targets 和以前逐位元相同）。
-關卡優先序（stage_priority → decide 的 priority）：auto／mobs_first／boss_first／panels_first，見 PRIORITIES 那段。
+關卡優先序（stage_priority → decide 的 priority）：auto／mobs_first／boss_first／panels_first／weakpoint_first，見 PRIORITIES 那段。
 門檻都是暫定值（沒有實測），集中在下面。
 """
 import json
@@ -57,8 +57,15 @@ PLAN_TOP = 6                # 從 plan 拿幾個候選（前面的不穩或路�
 # 標稱線一致性（2026-12-07）：選中的方向、零誤差重跑 planner._simulate，路程＝畫出的線的總長＋這麼多（u；trace 把轉折點
 # 四捨五入到 4 位小數，最後一個接觸點差不到 0.1u，加 1u 免得剛好算不到；遠小於球半徑，不會多算到畫面上沒碰到的東西）。
 NOMINAL_SLACK_U = 1.0
+# 多弱點同時打（multi_wp，關卡 smart_rules.priority＝weakpoint_first 才用；2026-12-10，暫定、沒有實測）：
+# plan(wp_all_enemies=True, focus="multi_wp") 的 distinct_wp（平均打到幾個不同弱點）。看得到 ≥2 個弱點時要 ≥MWP_MULTI_MIN（平均至少打到 1.5 個
+# 不同的＝多數線打到 2 個以上）；只看到 1 個時要 ≥MWP_SINGLE_MIN（同反射卡點的 PIN_WP_MIN）。最差四分之一（p25_distinct_wp）也要 ≥MWP_P25_MIN，
+# 碰到敵人的機率 ≥CLEAR_REACH_MIN。
+MWP_MULTI_MIN = 1.5
+MWP_SINGLE_MIN = 0.7
+MWP_P25_MIN = 1.0
 
-MODES = ("combo", "clear_balance", "pierce_weakpoint", "pierce_boss", "bounce_pin", "unknown_balance", "heal_heart")
+MODES = ("combo", "clear_balance", "pierce_weakpoint", "pierce_boss", "bounce_pin", "unknown_balance", "heal_heart", "multi_wp")
 KIND_ZH = {"pierce": "貫通", "bounce": "反射", "": "球型未知"}
 TIER_ZH = {"short": "路線開頭", "long": "貫通延長到 1200u", "bounce": "碰敵人反彈後"}
 
@@ -87,8 +94,14 @@ THREAT_W = 2.5
 #   門檻多一條平均碰小怪 ≥ CLEAR_HITS_MIN、標稱線要碰到小怪），都不行才照原本的 BOSS 戰情境。
 # - boss_first：有 BOSS 時 BOSS 權重 × BOSS_FIRST_W；球型未知時先找打 BOSS 的線（unknown_balance）再找友情（原本反過來）。
 # - panels_first：有亮著的弱點板時，plan 的層排在撞兩個隊友前面（plan 本身踩板前打敵人只算 planner.DRY 倍，會偏好先踩板的線）。
-PRIORITIES = ("auto", "mobs_first", "boss_first", "panels_first")
-PRIORITY_ZH = {"auto": "自動", "mobs_first": "先清小怪", "boss_first": "先打 BOSS", "panels_first": "先踩弱點板"}
+# - weakpoint_first（2026-12-10；**只**由 smart_rules.priority 打開，GUIDE_RULES 不會推出它）：
+#   · 小怪波、球型已知（反射／貫通）、看得到弱點：multi_wp（planner.plan(wp_all_enemies=True)、FOCUS["multi_wp"]：打到最多不同弱點／不同敵人，
+#     反射球撞小怪的弱點側也算）→ clear_balance → combo → 無解。標稱線要真的打到弱點（或帶弱點的敵人）才用（claim＝mwp）。
+#   · BOSS 戰＋反射：bounce_pin（和 auto 一模一樣；pin 本來就有弱點權重）→ combo → clear_balance → 無解（auto 是 combo 後就無解）。
+#   · 其他（BOSS 戰＋貫通／球型未知、小怪波沒看到弱點或球型未知）：不適用，照 auto。
+PRIORITIES = ("auto", "mobs_first", "boss_first", "panels_first", "weakpoint_first")
+PRIORITY_ZH = {"auto": "自動", "mobs_first": "先清小怪", "boss_first": "先打 BOSS", "panels_first": "先踩弱點板",
+               "weakpoint_first": "多弱點同時打"}
 MOBS_FIRST_BOSS_W = 0.25    # 先清小怪：BOSS 的權重乘這個（balance 的 boss 2.0 × 0.25＝0.5，低於小怪的 1.0）。暫定
 BOSS_FIRST_W = 2.0          # 先打 BOSS：BOSS 的權重乘這個。暫定
 # 攻略原句 → 優先序（比對前去掉空白、轉大寫；一句只取第一個對上的）。只收「沒有條件」的明確說法，目前 stages/*.json 的真實句子：
@@ -300,7 +313,7 @@ def degenerate(path: Sequence[Tuple[float, float]], aspect: float) -> str:
 
 def nominal(start: Tuple[float, float], deg: float, targets: List[Dict[str, Any]], kind: str, aspect: float,
             field: Sequence[float], land: Dict[str, Any], skills: Sequence[str],
-            path: Sequence[Tuple[float, float]]) -> Dict[str, Any]:
+            path: Sequence[Tuple[float, float]], wp_all_enemies: bool = False) -> Dict[str, Any]:
     """標稱線（這個方向、零誤差）實際碰到什麼。重用 planner._simulate（per=1、角度／位置／大小誤差全 0），其他輸入和 planner.plan
     完全一樣（起點夾進牆內、方塊／洞／弱點板／轉送牆／弱點）；路程＝畫出的這條線（_plan_path）的幾何總長＋NOMINAL_SLACK_U，
     所以只算畫面上那條線上的碰撞（trace 最多 6 段，模擬不會算到畫出的線之後）。kind：pierce／bounce（球型未知時兩種各呼叫一次）。
@@ -308,7 +321,9 @@ def nominal(start: Tuple[float, float], deg: float, targets: List[Dict[str, Any]
     先停（kemono_boss1 第 3 顆 61°：畫的線離弱點 35u，帶重力重跑卻算 0 下）。
     盾（反射球才彈開）、傷害壁、愛心（land 的 hearts）、地雷（land 的 mines；反地雷／飛行不算、起點就碰到的不算）也和 plan 一樣算。
     回 {hits（碰敵人次數）, boss（碰 BOSS 次數）, wp（弱點命中次數）, per（每隻敵人的碰撞次數，和 targets 同順序）,
-    dw（撞傷害壁次數）, heart（吃到幾個愛心）, mine（踩到幾個地雷）}，全是 Python 數字。"""
+    dw（撞傷害壁次數）, heart（吃到幾個愛心）, mine（踩到幾個地雷）}，全是 Python 數字。
+    wp_all_enemies（multi_wp 用；預設關＝和以前逐字相同、沒有新鍵）：模擬同 plan(wp_all_enemies=True)，另外回 dwp（打到幾個不同弱點）、
+    de（碰到幾隻不同敵人）、dte（碰到幾隻「帶弱點的」敵人，planner.wp_hosts 配對）。"""
     import numpy as np
     from ms.battle import planner as RP
     box = RP.bounds(aspect, field)
@@ -322,13 +337,18 @@ def nominal(start: Tuple[float, float], deg: float, targets: List[Dict[str, Any]
     mns = [m for m in RP.mines_of(land, skills) if math.dist(st, m[:2]) > m[2] + RP.BALL_R]      # 同 plan：起點就碰到的不算
     r = RP._simulate(st, np.array([float(deg)]), 1, boxes, kind, box, path_len(path, aspect) + NOMINAL_SLACK_U,
                      np.random.default_rng(0), dict(deg=0.0, pos=0.0, r=0.0), [], blocks + RP.shields_of(land, kind), holes, panels,
-                     RP.gates_of(land, skills), (), wv, isb, (), RP.dwalls_of(land, skills), hv, mns)
+                     RP.gates_of(land, skills), (), wv, isb, (), RP.dwalls_of(land, skills), hv, mns, wp_all_enemies=wp_all_enemies)
     per = [int(round(float(h))) for h in r[0][0]]
-    return {"hits": int(sum(per)), "boss": int(sum(h for h, b in zip(per, isb) if b)), "wp": int(round(float(r[7][0]))), "per": per,
-            "dw": int(round(float(r[8][0]))), "heart": int(r[9][0].sum()), "mine": int(r[10][0].sum())}
+    out = {"hits": int(sum(per)), "boss": int(sum(h for h, b in zip(per, isb) if b)), "wp": int(round(float(r[7][0]))), "per": per,
+           "dw": int(round(float(r[8][0]))), "heart": int(r[9][0].sum()), "mine": int(r[10][0].sum())}
+    if wp_all_enemies:
+        hosts = {j for j in RP.wp_hosts(wv, boxes) if j >= 0}
+        out.update(dwp=int(r[11][0].sum()), de=sum(1 for h in per if h > 0), dte=sum(1 for j in hosts if per[j] > 0))
+    return out
 
 
-CLAIM_ZH = {"boss": "BOSS", "pin": "卡點的那隻 BOSS", "wp": "弱點", "enemy": "敵人", "mob": "小怪", "heart": "愛心"}
+CLAIM_ZH = {"boss": "BOSS", "pin": "卡點的那隻 BOSS", "wp": "弱點", "enemy": "敵人", "mob": "小怪", "heart": "愛心",
+            "mwp": "弱點（或帶弱點的敵人）"}
 
 
 def nom_count(nom: Dict[str, Any], claim: str, p: Dict[str, Any]) -> int:
@@ -338,6 +358,8 @@ def nom_count(nom: Dict[str, Any], claim: str, p: Dict[str, Any]) -> int:
         return nom["per"][b] if 0 <= b < len(nom["per"]) else 0
     if claim == "mob":
         return int(nom["hits"]) - int(nom["boss"])
+    if claim == "mwp":          # 多弱點：打到的不同弱點數；一個都沒打到時看碰到幾隻帶弱點的敵人（兩個都 0 才算沒碰到）
+        return int(nom["dwp"]) or int(nom["dte"])
     return int(nom[{"boss": "boss", "wp": "wp", "enemy": "hits", "heart": "heart"}[claim]])
 
 
@@ -347,14 +369,20 @@ def nom_text(p: Dict[str, Any]) -> str:
     if not nm:
         return ""
     bk = nm["by_kind"]
+    if nm["claim"] == "mwp":
+        s = "／".join((f"{KIND_ZH[k]} " if len(bk) > 1 else "") + f"打到不同弱點 {v['dwp']} 個、不同敵人 {v['de']} 隻（帶弱點的 {v['dte']} 隻）"
+                     for k, v in bk.items())
+        return f"；標稱線（{p['deg']:.0f}°、零誤差）{s}（畫出的就是這條）"
     s = "／".join((f"{KIND_ZH[k]} " if len(bk) > 1 else "") + f"{nom_count(v, nm['claim'], p)} 下" for k, v in bk.items())
     two = "貫通、反射兩條標稱線都碰到；指揮艙畫的是反射那條" if len(bk) > 1 else "畫出的就是這條"
     return f"；標稱線（{p['deg']:.0f}°、零誤差）碰 {CLAIM_ZH[nm['claim']]}：{s}（{two}）"
 
 
-def _plan(start, allies, targets, kind, aspect, focus, field, land, skills, hearts=()) -> List[Dict[str, Any]]:
+def _plan(start, allies, targets, kind, aspect, focus, field, land, skills, hearts=(), wp_all=False) -> List[Dict[str, Any]]:
     from ms.battle import planner as RP
     kw = dict(hearts=hearts, heart_w=HEART_W) if hearts else {}
+    if wp_all:
+        kw["wp_all_enemies"] = True
     got = RP.plan(start, allies, targets, kind, aspect, focus, field=field, land=land, skills=skills, robust=True, top=PLAN_TOP, **kw)
     # 有傷害壁／地雷扣分時看扣分前的 gain（planner.plan 同）：扣分只影響排序、不擋線；沒有時 gain 鍵不存在，和以前一樣看 score
     return [g for g in got if all(math.isfinite(g[k]) for k in ("deg", "score")) and g.get("gain", g["score"]) > 0]
@@ -377,6 +405,8 @@ def _stats(p: Dict[str, Any]) -> str:
         s += f"（BOSS {p['boss']:.1f}）"
     if "wp_hits" in p:
         s += f"、刷弱點 {p['wp_hits']:.2f} 次"
+    if "distinct_wp" in p:
+        s += f"、不同弱點 {p['distinct_wp']:.2f} 個、不同敵人 {p['distinct_enemies']:.2f} 隻"
     if p.get("best_hits", 0) >= 2:
         s += f"、同一隻最多 {p['best_hits']:.1f} 次"
     s += f"、經過隊友 {p['allies']:.1f} 顆、碰到敵人機率 {p['reach']:.0%}"
@@ -425,14 +455,16 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
     pri = priority if priority in PRIORITIES else "auto"
     mobs = any(not e.get("boss") for e in targets)
     lit = any(isinstance(q, dict) and q.get("lit", True) for q in land.get("panels") or ())
-    act = pri if ((pri == "mobs_first" and boss and mobs) or (pri == "boss_first" and boss) or (pri == "panels_first" and lit)) else "auto"
+    act = pri if ((pri == "mobs_first" and boss and mobs) or (pri == "boss_first" and boss) or (pri == "panels_first" and lit)
+                  or (pri == "weakpoint_first" and ((not boss and wps and kind) or (boss and kind == "bounce")))) else "auto"
     pt = targets                    # 給 planner.plan 的敵人（權重）；auto 就是 targets 本身
     if act in ("mobs_first", "boss_first"):
         mul = MOBS_FIRST_BOSS_W if act == "mobs_first" else BOSS_FIRST_W
         pt = [dict(e, weight=RP._threat(e) * mul) if e.get("boss") else e for e in targets]
     if pri != "auto":
         head += f"［關卡優先序：{PRIORITY_ZH[pri]}（{rule_src or '呼叫端指定'}）" + ("" if act != "auto" else "，這一發不適用（" + (
-            "沒看到亮著的弱點板" if pri == "panels_first" else "沒有 BOSS" if not boss else "場上沒有小怪") + "），照自動") + "］"
+            "沒看到亮著的弱點板" if pri == "panels_first" else _wf_skip(boss, wps, kind) if pri == "weakpoint_first"
+            else "沒有 BOSS" if not boss else "場上沒有小怪") + "），照自動") + "］"
     urg = [i for i, e in enumerate(targets) if e.get("urgent") is True and not e.get("boss")]
     if urg:
         ws = sorted({RP._threat(targets[i]) for i in urg})
@@ -484,7 +516,8 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
     def first_ok(ok: List[Dict[str, Any]], claim: str) -> Tuple[Optional[Dict[str, Any]], List[Tuple[float, float]], List[Dict[str, Any]]]:
         """門檻都過的候選裡，第一個「畫出的路線不退化、標稱線也真的碰到 why 主張的目標」的 → (候選＋nominal 欄位, path, 其他過門檻的)。
         球型未知時貫通、反射兩條線都要不退化、標稱線都要碰到（不知道實際是哪一種）；path 畫的是反射的。
-        claim：boss（碰到任一 BOSS）／pin（碰到 best_boss 那一隻）／wp（貫通球心進到弱點 WP_R）／enemy（碰到任一敵人）／mob（碰到非 BOSS 敵人）。"""
+        claim：boss（碰到任一 BOSS）／pin（碰到 best_boss 那一隻）／wp（貫通球心進到弱點 WP_R）／enemy（碰到任一敵人）／mob（碰到非 BOSS 敵人）／
+        mwp（wp_all_enemies 重跑：打到 ≥1 個弱點——反射球撞宿主敵人時在弱點側也算——或碰到 ≥1 隻帶弱點的敵人）。"""
         bad: List[str] = []
         miss: List[str] = []
         for p in ok:
@@ -498,7 +531,8 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
             if why:
                 bad.append(f"{p['deg']:.0f}° {why}")
                 continue
-            nom = {k: nominal(start, p["deg"], targets, k, aspect, field, land, skills, paths[k]) for k in sorted(paths)}
+            nom = {k: nominal(start, p["deg"], targets, k, aspect, field, land, skills, paths[k], **({"wp_all_enemies": True} if claim == "mwp" else {}))
+                   for k in sorted(paths)}
             got = {k: nom_count(v, claim, p) for k, v in nom.items()}
             if not all(c >= 1 for c in got.values()):
                 miss.append(f"{p['deg']:.0f}°（" + "／".join(f"{KIND_ZH[k]} {c} 下" for k, c in got.items()) + "）")
@@ -521,7 +555,8 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
             return True
         return all(v[key] >= mn and v["reach"] >= reach for v in bk.values())
 
-    def layer(kd: str, focus: str, gate: Any, claim: str, tg: Optional[List[Dict[str, Any]]] = None, hearts: Sequence[Any] = ()):
+    def layer(kd: str, focus: str, gate: Any, claim: str, tg: Optional[List[Dict[str, Any]]] = None, hearts: Sequence[Any] = (),
+              wp_all: bool = False):
         """plan 來的一層：planner.plan（敵人用 tg，預設 pt）→ 門檻 gate → first_ok(claim)。回 (p, path, others, ps, ok)。
         有倒數 1 威脅怪加權、但加權後沒有任何線能用時，拿掉威脅怪的 weight 再找一次（加權只用來排先後，不能讓原本有的穩健線消失：
         小怪加權會把打 BOSS 的候選擠出 PLAN_TOP）；找到時 why 寫明。沒有加權時只跑一次，和原本一樣。
@@ -530,7 +565,7 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
         tg = pt if tg is None else tg
 
         def attempt(tg_: List[Dict[str, Any]], land_: Dict[str, Any]):
-            ps_ = _plan(start, allies, tg_, kd, aspect, focus, field, land_, skills, hearts) if (targets or hearts) else []
+            ps_ = _plan(start, allies, tg_, kd, aspect, focus, field, land_, skills, hearts, wp_all) if (targets or hearts) else []
             ok_ = [q for q in ps_ if gate(q)]
             return (*first_ok(ok_, claim), ps_, ok_)
 
@@ -584,7 +619,21 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
             tried.append("清怪線不夠穩" + (f"（最好的 {fmt(ps[0])}）" if ps else "（畫面上沒有敵人）" if not targets else "（算不出路線）"))
             return None
 
-        for step in ((clear, lambda: try_combo("小怪清場：")) if act == "panels_first" else (lambda: try_combo("小怪清場："), clear)):
+        def multi() -> Optional[Tuple[Optional[Dict[str, Any]], str]]:
+            need = MWP_MULTI_MIN if len(wps) >= 2 else MWP_SINGLE_MIN
+            p, path, others, ps, ok = layer(kind, "multi_wp", lambda q: q["reach"] >= CLEAR_REACH_MIN and q.get("distinct_wp", 0.0) >= need
+                                            and q.get("p25_distinct_wp", 0.0) >= MWP_P25_MIN, "mwp", wp_all=True)
+            if p:
+                return done("multi_wp", p, f"多弱點同時打（看到弱點 {len(wps)} 個；" + ("反射球撞任何敵人都看牠自己的弱點側" if kind == "bounce" else "貫通球心穿進弱點才算")
+                            + f"）{fmt(p)}"
+                            f"（門檻：平均打到不同弱點 ≥{need:g} 個、最差四分之一 ≥{MWP_P25_MIN:g} 個、碰到敵人機率 ≥{CLEAR_REACH_MIN:.0%}）",
+                            path, others=others)
+            tried.append("多弱點線不夠穩" + (f"（最好的 {fmt(ps[0])}）" if ps else "（算不出路線）"))
+            return None
+
+        order = ((clear, lambda: try_combo("小怪清場：")) if act == "panels_first" else
+                 (multi, clear, lambda: try_combo("小怪清場：")) if act == "weakpoint_first" else (lambda: try_combo("小怪清場："), clear))
+        for step in order:
             got = step()
             if got:
                 return got
@@ -636,7 +685,17 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
                         path, target=[tgt.get("x"), tgt.get("y")], others=others)
         tried.append("沒有穩健的 BOSS 卡點，不賭針孔反射" + (f"（最好的 {fmt(ps[0])}）" if ps else ""))
         got = try_combo("改")
-        return got if got else (None, head + "：" + "；".join(tried))
+        if got or act != "weakpoint_first":
+            return got if got else (None, head + "：" + "；".join(tried))
+        # 關卡規則多弱點同時打：卡點、撞兩個隊友都不行，再找清怪的穩健線（auto 到這裡就無解）
+        p, path, others, ps, ok = layer(kind, "balance", lambda q: q["reach"] >= CLEAR_REACH_MIN and q["hits"] >= CLEAR_HITS_MIN
+                                        and q.get("p25_hits", 0.0) >= CLEAR_P25_HITS_MIN, "enemy")
+        if p:
+            return done("clear_balance", p, f"改打敵人＋帶隊友的穩健線 {fmt(p)}"
+                        f"（門檻：碰敵人 ≥{CLEAR_HITS_MIN:g} 次、機率 ≥{CLEAR_REACH_MIN:.0%}、最差四分之一 ≥{CLEAR_P25_HITS_MIN:g} 次）",
+                        path, others=others)
+        tried.append("清怪線不夠穩" + (f"（最好的 {fmt(ps[0])}）" if ps else ""))
+        return None, head + "：" + "；".join(tried)
 
     # ---------- BOSS 戰＋球型未知：先撞兩個隊友，找不到才找兩種球型都過門檻的線（先打 BOSS／先踩板時反過來） ----------
     combo_first = act not in ("boss_first", "panels_first")
@@ -655,6 +714,13 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
         if got:
             return got
     return None, head + "：" + "；".join(tried)
+
+
+def _wf_skip(boss: bool, wps: Sequence[Any], kind: str) -> str:
+    """weakpoint_first 這一發不適用的原因（decide 的 head 用）。"""
+    if boss:
+        return "BOSS 戰只有反射球才改順序" if kind else "BOSS 戰球型未知"
+    return "沒看到弱點" if not wps else "球型未知"
 
 
 def _heart_target(hearts: List[Dict[str, Any]], path: Sequence[Tuple[float, float]], aspect: float) -> List[float]:

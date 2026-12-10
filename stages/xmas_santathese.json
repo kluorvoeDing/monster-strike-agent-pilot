@@ -1,0 +1,42 @@
+{
+  "id": "xmas_santathese",
+  "quest_name": "神聖反律 聖塔鐵桀 · 超究極",
+  "engine": "unified",
+  "scenario": "farm",
+  "difficulty": "超究極",
+  "nav": {
+    "source": "event",
+    "list_kw": [
+      "神聖反律",
+      "聖反律",
+      "聖塔鐵桀",
+      "塔鐵桀"
+    ],
+    "title_kw": "聖反律"
+  },
+  "aim": "smart",
+  "aim_slot": 3,
+  "lucifer_slots": [],
+  "shot_ms": 440,
+  "ss": false,
+  "route": {
+    "focus": "balance",
+    "kinds": ["bounce", "bounce", "bounce", "bounce"]
+  },
+  "smart_rules": {
+    "priority": "weakpoint_first"
+  },
+  "notes": "2026-12-10 20:00 iPhone 8（A02）實機盤點：活動冒險清單「期間限定！ 神聖反律 聖塔鐵桀」，持有時間 3 小時、清單寫「還有7日」；只有「超究極」一列，消耗體力 40。四台 1P～4P 隊伍使用者已在遊戲裡排好，全部反射角；不寫 team、不換隊。iPhone 8＝A02（房主）、iPhone 7＝A03。ended 沒寫（台版結束時間未確認，不猜）。",
+  "guide": {
+    "gimmicks": {
+      "傷害護罩": "設置在敵人周圍或關卡中，碰到就受傷（陷阱詳情原文）。",
+      "減速板": "配置在關卡上，碰到就減速（陷阱詳情原文）；引擎目前不模擬減速。",
+      "貫通限制": "貫通球打這些敵人會變反射；本關全隊反射，不受影響。"
+    },
+    "rules": [
+      "關卡情報：0接關專用（打輸不接關、直接撤退）、弱點效果提升、無補血愛心。",
+      "第 2 關：4 隻小怪各帶弱點、會互相復活，要盡量同一輪內打倒；反射球優先撞不同小怪的弱點側（smart_rules.priority＝weakpoint_first）。"
+    ],
+    "source": "2026-12-10 iPhone 8 實機盤點（tools/fixtures/event_santathese_1210/11_santathese_open、12_detail、13_gimmick）；第 2 關機制為使用者提供"
+  }
+}

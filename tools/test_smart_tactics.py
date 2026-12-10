@@ -100,7 +100,7 @@ def keep(r):
 
 # ---------------------------------------------------------------- 介面常數
 check('"smart" 在 tactics.AIMS、AIM_NAME["smart"]＝智慧戰術', "smart" in TC.AIMS and TC.AIM_NAME["smart"] == "智慧戰術", (TC.AIMS, TC.AIM_NAME))
-check("smart.MODES 的名稱齊全（2026-12-08 加 heal_heart：殘血吃愛心）", set(SM.MODES) == {"combo", "clear_balance", "pierce_weakpoint", "pierce_boss", "bounce_pin", "unknown_balance", "heal_heart"}, SM.MODES)
+check("smart.MODES 的名稱齊全（2026-12-08 加 heal_heart：殘血吃愛心；2026-12-10 加 multi_wp：多弱點同時打）", set(SM.MODES) == {"combo", "clear_balance", "pierce_weakpoint", "pierce_boss", "bounce_pin", "unknown_balance", "heal_heart", "multi_wp"}, SM.MODES)
 
 # ---------------------------------------------------------------- 小怪波：combo 或清怪
 kn = Board("board/kemono_none.jpg", "kemono")

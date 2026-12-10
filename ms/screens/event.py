@@ -86,6 +86,10 @@ def load_stage(sid: str) -> Optional[Dict[str, Any]]:
                                      "skills": [[s for s in (sk if isinstance(sk, list) else []) if s in ("block", "warp", "wall")]
                                                 for sk in (list(v.get("skills") or []) + [[]] * 4)[:4]]}
                          for code, v in bt.items() if isinstance(v, dict)}      # 帳號代號 → 看影片確認過的球型和能力（撞兩個隊友用）
+    if isinstance(d.get("smart_rules"), dict):
+        # 智慧戰術的關卡優先序（smart.stage_priority 讀；單人 loop、連線 farm_coop 都拿這份 dict 呼叫 plan_smart）。
+        # 只在關卡檔有寫時才帶，沒寫的關卡 dict 和以前一樣。guide 刻意不帶：帶了會讓 roa／maou／kemono 從 auto 變成攻略推導的優先序（行為改變）。
+        out["smart_rules"] = dict(d["smart_rules"])
     it = d.get("items") if isinstance(d.get("items"), dict) else {}
     out["items"] = {"chest": it.get("chest") is not False, "hp10": it.get("hp10") is True}   # 寶箱+2 預設開（和舊腳本一樣）、HP−10% 預設關
     out["stamina_cans"] = _config().get("allow_stamina_cans") is not False                    # 指揮艙的「體力罐」開關（全部關卡共用）

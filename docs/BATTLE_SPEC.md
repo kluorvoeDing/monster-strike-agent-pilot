@@ -103,7 +103,8 @@
   - `plan_smart` 對倒數 1 的非 BOSS 怪呼叫 `smart.mark_threats` 設 `weight=2.5`（`THREAT_W`），`planner.plan` 把 `e["weight"]` 乘進該敵人的權重；不影響撞兩隊友那層。
   - 已知限制：數字被球或畫面邊緣擋住就看不到（cd 可能是較大的值）；血條被蓋住的小怪沒有 cd；兩位數的 1 被擋住時 13 會讀成 3。
 - **連線 smart**：`farm_coop.py` 傳 `smart=`（`SM.plan_smart(dev, tgt, turn, balls, "", "")`），account、helper 為空字串，球型走關卡 `route.kinds[turn-1]`；連線不放 SS。
-- **關卡優先序**：`smart_rules.priority`（`auto`／`mobs_first`／`boss_first`／`panels_first`）；沒寫時 `smart.stage_priority` 從 `guide.rules` 原句推導（先踩弱點板→panels_first、清完小怪再→mobs_first、先打 BOSS→boss_first；指定 BOSS 階段、實測紀錄的句子不用，互相衝突回 auto）。權重常數（`THREAT_W`、`MOBS_FIRST_BOSS_W`、`BOSS_FIRST_W`）都是暫定值，沒有實測。
+- **關卡優先序**：`smart_rules.priority`（`auto`／`mobs_first`／`boss_first`／`panels_first`／`weakpoint_first`，最後一個見 §6「多弱點同時打」）；沒寫時 `smart.stage_priority` 從 `guide.rules` 原句推導（先踩弱點板→panels_first、清完小怪再→mobs_first、先打 BOSS→boss_first；指定 BOSS 階段、實測紀錄的句子不用，互相衝突回 auto）。權重常數（`THREAT_W`、`MOBS_FIRST_BOSS_W`、`BOSS_FIRST_W`）都是暫定值，沒有實測。
+  - 單人（`farm_event`→`loop`）、連線（`farm_coop`）拿的關卡 dict 都是 `event.load_stage`：只帶 `smart_rules`（有寫才帶），**不帶 `guide`**，所以實機上攻略原句推導不會生效（roa／maou／kemono 實際照 auto；要打開得另外決定）。
 - **反射球起點在框內**（ONNX 框估大、球貼著 BOSS）：`planner._simulate`、`trace`、`_first_enemy` 一致——方向往外就忽略該框直到離開，往內就當場以最近框邊反彈並算一次命中。
 - **收工檢討**（`battle_review`）：至少 10 發、敵人變多比例 ≤10% 才列效果；不能拿來說哪種打法比較好。
 - 換預設打法前，要同關、同隊、同台數交錯比較；有過關不代表比較好。
@@ -151,7 +152,7 @@
   - 撞兩隊友那層（`planner.combo`）不看地雷／傷害壁，`why` 註明。
   - 離線評估（`tools/eval_trap_plan.py`，279 張 12/9–12/10 xmas、v3，非獨立）：無解率 4.3%→3.2%、平均撞傷害壁 0.98→0.77（−21%）、踩雷 1.01→0.94（queen 2.22→2.06，−7%，未達 10% KPI）、有解變無解 0；`decide` 耗時 queen 平均 405→585 ms。**沒有實機驗證**，`MINE_PENALTY`／`MINE_CAP`／`DW_PENALTY` 都是暫定值。
 - **每發單次 ONNX**：`smart.scene()` 只呼叫一次 `view.detect_board(a, smart.det_conf())`，同一份結果給 `view.targets(..., det=)`（BOSS）和 `terrain.find_universal(..., det=)`；`MS_USE_ONNX=0` 為 0 次。
-- **四種情境（mode）**
+- **四種情境（mode）**（關卡 `weakpoint_first` 時另見下方「多弱點同時打」）
   - 小怪波（沒 BOSS）：`combo`（撞 ≥2 隊友）→ `clear_balance`（清怪＋帶隊友）→ 無解。
   - BOSS＋貫通：`pierce_weakpoint`（穿弱點）→ `pierce_boss`（打 BOSS 本體）→ `combo` → 無解。
   - BOSS＋反射：`bounce_pin`（卡 BOSS，`target` 指向 BOSS）→ `combo` → 無解；沒有穩健卡點就不硬賭針孔反射；把小怪打很多下不算卡點。
@@ -173,8 +174,16 @@
   - 門檻與權重都是暫定值，沒有實機驗證；不要把它們當成已調準。
   - 刷羈絆還沒接 smart（`tactics.choose` 沒給 `smart` 就退回最近隊友）。
   - 抽檢：`python3 tools/smart_preview.py` 產 `.debug_captures/vision_audit/smart_preview.jpg`（12 格）；曾看到反射卡點是「球貼著 BOSS／牆來回彈」的窄軌跡，貼牆處對位置誤差很敏感（現在卡點須同時過 `p25_boss` 門檻，仍是模擬、沒實機驗證）。 Milestone 5 另有 `python3 tools/vision/milestone5_preview.py` 產 `milestone5_preview.jpg`（三台各 4 格：11 類框＋路線＋why）。
+- **多弱點同時打 `weakpoint_first`（2026-12-10；只由關卡檔 `smart_rules.priority` 打開，攻略原句推不出；**未實機驗證**）**：
+  - `planner.plan(wp_all_enemies=True)`（`_simulate`、`smart.nominal` 同一個參數；預設關＝輸出逐位元不變、沒有新鍵）：反射球撞「任何」敵人的瞬間，球心離「這隻的弱點」≤ `WP_R`＋`BALL_R` 算一次 `wp_hits`（同一段和「球心進 `WP_R`」只算一次；BOSS 照舊看所有弱點）；貫通仍只算球心進 `WP_R`。
+  - 弱點→宿主（`planner.wp_hosts`）：用沒加誤差的碰撞框，離框邊（框內＝0）≤ `WP_HOST_PAD_U`＝40u 的裡面取最近的（一樣近取離框中心近的）；都不夠近＝沒有宿主，只算進 `WP_R`。40＝terrain 的 `WP_HOST_PAD` 20u＋ONNX 框比 planner 小怪框大約 20u。
+  - 結果多 `distinct_wp`（平均碰到幾個不同弱點，進圈或弱點側都算）、`distinct_enemies`（平均碰到幾隻不同敵人）；`robust=True` 再多 `p25_distinct_wp`／`p25_distinct_enemies`。
+  - `FOCUS["multi_wp"]`＝enemy 1.0、boss 2.0、repeat 0.3、ally 0.8、wp 0.5、`dwp` 3.0（每個不同弱點）、`de` 1.0（每隻不同敵人，另加在 enemy 上）；**暫定、未實測**。
+  - 小怪波、球型已知、看得到弱點：`multi_wp`（門檻 `MWP_MULTI_MIN`＝1.5（看到 ≥2 個弱點；只看到 1 個用 `MWP_SINGLE_MIN`＝0.7）、`p25_distinct_wp` ≥ `MWP_P25_MIN`＝1、碰到敵人機率 ≥0.8；標稱線 claim＝`mwp`：零誤差重跑打到 ≥1 個弱點，或碰到 ≥1 隻帶弱點的敵人）→ `clear_balance` → `combo` → 無解。貫通也走 `multi_wp`（穿最多不同弱點）。`why` 寫平均與標稱線打到的不同弱點／敵人數。
+  - BOSS＋反射：`bounce_pin`（和 auto 完全相同；pin 本來就有弱點權重）→ `combo` → `clear_balance` → 無解。BOSS＋貫通、球型未知、小怪波沒看到弱點：不適用，照 auto（`why` 寫原因）。
+  - 已知限制：弱點在小怪正中間時，反射球撞框的球心離弱點 > 85u（小怪框半寬約 54u＋`BALL_R`），弱點側永遠算不到，多半退回 `clear_balance`；只有手動合成盤面測過（`tools/test_weakpoint_first.py`）；`smart_1207`（19 張）、`smart_1208`（12 張）裡的小怪波 ONNX 都沒認到弱點，BOSS 戰有弱點的 18 張中 17 張配到 BOSS（1 張離框太遠＝沒宿主，BOSS 照舊看所有弱點）；`event_santathese_1210` 只有導航畫面，沒有戰鬥截圖。
 - **弱關 BOSS 友情試打**：見第 7 節（只限書庫「極」）。
-- **測試**：`tools/test_smart_tactics.py`（真實截圖，不碰手機）、`tools/test_smart_live_1207.py`（12/7 實機 19 張出手前截圖：卡點否決、弱點召回／誤報、球上特效不當洞）；`tools/test_board_v2.py`（v2 模型選擇、盾／愛心／傷害壁、HP 條、主手機／iPad 離線決策）、`tools/test_device_y.py`（y 平移）；`check_nav.py --fast` 改到 `smart.py`、`terrain.py`、`planner.py`、`tactics.py`、`web_console.py` 會觸發。
+- **測試**：`tools/test_smart_tactics.py`（真實截圖，不碰手機）、`tools/test_smart_live_1207.py`（12/7 實機 19 張出手前截圖：卡點否決、弱點召回／誤報、球上特效不當洞）；`tools/test_board_v2.py`（v2 模型選擇、盾／愛心／傷害壁、HP 條、主手機／iPad 離線決策）、`tools/test_device_y.py`（y 平移）、`tools/test_weakpoint_first.py`（多弱點同時打、load_stage 帶 smart_rules）；`check_nav.py --fast` 改到 `smart.py`、`terrain.py`、`planner.py`、`tactics.py`、`web_console.py` 會觸發。
 
 ## 7. 弱關 BOSS 友情試打（2026-12-08，`ms/battle/friend_trial.py`）
 
