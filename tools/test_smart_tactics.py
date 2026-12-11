@@ -759,8 +759,10 @@ def ss_items(rel, dev):
 
 
 _lp_src = open(os.path.join(ROOT, "ms", "battle", "ss.py"), encoding="utf-8").read()
-check("ms/battle/ss.py：lit_tap 和 auto 都走 lit（同一條判斷式）",
-      _lp_src.count("and lit(items, ss, slot):") == 2 and "def lit(" in _lp_src)
+# 2026-12-11：lit 多了圖形比對（給截圖時），lit_tap／auto／lit 三處都走同一個 _lit_how（文字 OK 或 OK 圖形比對）
+check("ms/battle/ss.py：lit_tap 和 auto 都走 lit（同一條判斷式 _lit_how，帶 dev 的最後一張截圖）",
+      _lp_src.count("_lit_how(items, ss, slot, *_shot(dev))") == 2 and "return _lit_how(items, ss, slot, png, rect)[0]" in _lp_src
+      and "def lit(" in _lp_src)
 l8 = ss_lamps(ss_items("coop/iphone8_battle_ss_ready.vision.json", "iphone8"), PROFILES["iphone8"]["ss"])
 check("真實 iphone8_battle_ss_ready：四格 OK 都亮（第 2 格是 OK＋紅圈 5，OCR 讀成「OK®」也算；第 5 個 x 0.84 的 OK 不屬於任何格）",
       l8 == [True, True, True, True], l8)

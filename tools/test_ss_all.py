@@ -583,5 +583,123 @@ check("指揮艙新關卡預設 ss=True", pre is not None and pre.get("ss") is T
 _html = open(os.path.join(ROOT, "console.html"), encoding="utf-8").read()
 check("console.html：拿掉「連線時不會放 SS」", "連線時不會放 SS" not in _html and "連線也放" in _html)
 
+# ======================================================================= ⑦ OK 圖形比對（2026-12-11 09:19～09:23 實測後加）
+# 真實：tools/fixtures/ss_1211/（.debug_captures/bond/<裝置>/gauge/20261211-0919～0922 放手後的驗證圖，JPG q85；iPhone 7／8 是 375x667 小圖、
+# iPad 1200x838 有黑邊）；.vision.json＝同一張圖的 Mac Vision OCR（ms.core.devices.vision_ocr）。每一格亮不亮是看圖逐格標的（不是看 OCR）：
+#   OK＝白字 OK＋右上角回合數紅圈；數字＝只有倒數紅圈；GO＝「GO!」特效蓋住（剛放完 SS 的那顆，沒亮）
+# 實測時 OCR 把亮著的 OK＋紅圈讀成「ONO」(iPhone 8 第 1 格)、「O1」(iPad 第 2 格)，這幾張圖的 OCR 則是第 2 格什麼都沒讀到；
+# 舊規則（只看文字）兩台都沒放 SS。bond/20261104-224806/ipad/130 第 2 格讀成「◎1」也是同一種漏。
+SS_TRUTH = {  # 檔名 → (裝置, 四格亮不亮)；註解是看圖的內容
+    "ss_1211/iphone8_lit_ok10_0921.jpg": ("iphone8", [True, True, False, False]),     # OK10 OK10 4 11
+    "ss_1211/iphone8_slot4_ok12_0920.jpg": ("iphone8", [False, False, False, True]),  # 6 6 8 OK12
+    "ss_1211/iphone8_unlit_12_0919.jpg": ("iphone8", [False, False, False, False]),   # 12 12 12 12
+    "ss_1211/iphone8_go_overlay_0921.jpg": ("iphone8", [False, False, False, False]), # 1 1 5 GO!
+    "ss_1211/iphone7_lit_ok4_0922.jpg": ("iphone7", [True, True, False, False]),      # OK4 OK4 2 9
+    "ss_1211/iphone7_slot4_ok10_0921.jpg": ("iphone7", [False, False, False, True]),  # 4 4 6 OK10
+    "ss_1211/iphone7_unlit_10_0919.jpg": ("iphone7", [False, False, False, False]),   # 10 10 10 10
+    "ss_1211/ipad_lit_ok7_0922.jpg": ("ipad", [True, True, False, False]),            # OK7 OK7 3 10
+    "ss_1211/ipad_slot4_ok11_0920.jpg": ("ipad", [False, False, False, True]),        # 5 5 7 OK11
+    "ss_1211/ipad_unlit_11_0919.jpg": ("ipad", [False, False, False, False]),         # 11 11 11 11
+    "coop/iphone8_battle_ss_badge.jpg": ("iphone8", [True, True, False, False]),      # OK12 OK8 4 1（750x1334）
+    "coop/iphone8_battle_ss_ready.png": ("iphone8", [True, True, True, True]),        # 黃 OK、OK5、OK4、黃 OK
+    "coop/ipad_battle_ss_ready.png": ("ipad", [True, True, True, True]),              # 黃 OK、OK5、OK4、黃 OK
+    "bond/20261104-224806/ipad/130.png": ("ipad", [True, True, True, True]),          # OK4 OK8（OCR「◎1」）OK6 OK8
+}
+
+
+def fx_items(rel, dev):
+    return items_of(rel.rsplit(".", 1)[0] + ".vision.json", dev)
+
+
+def lit_all(rel, dev, png=None):
+    its, ss_ = fx_items(rel, dev), PROFILES[dev]["ss"]
+    png = os.path.join(FX, rel) if png is None else png
+    return [SSM.lit(its, ss_, k, png, GAME_RECTS[dev]) for k in (1, 2, 3, 4)]
+
+
+for rel, (dv, want) in SS_TRUTH.items():
+    got = lit_all(rel, dv)
+    check(f"圖形比對 {rel}（{dv}）：四格 {want}", got == want, (got, [round(SSM.ok_pixel(os.path.join(FX, rel), GAME_RECTS[dv], PROFILES[dv]["ss"], k) or -9, 3) for k in (1, 2, 3, 4)]))
+# 分數離門檻要有餘裕（防止樣板／門檻微調後剛好擦邊）
+_marg = []
+for rel, (dv, want) in SS_TRUTH.items():
+    for k in (1, 2, 3, 4):
+        sc = SSM.ok_pixel(os.path.join(FX, rel), GAME_RECTS[dv], PROFILES[dv]["ss"], k)
+        if sc is None or (sc < SSM.OK_PIX_MIN + 0.04 if want[k - 1] else sc > SSM.OK_PIX_MIN - 0.04):
+            _marg.append((rel, k, sc))
+check(f"圖形比對：亮的格 ≥ 門檻＋0.04、沒亮的格 ≤ 門檻−0.04（門檻 {SSM.OK_PIX_MIN}）", not _marg, _marg)
+
+# 舊規則（只看文字）在實測畫面確實漏掉：沒給截圖時第 2 格不算亮（這就是 09:21／09:22 沒放 SS 的原因）
+for rel in ("ss_1211/iphone8_lit_ok10_0921.jpg", "ss_1211/ipad_lit_ok7_0922.jpg", "bond/20261104-224806/ipad/130.png"):
+    dv = SS_TRUTH[rel][0]
+    check(f"只看文字：{rel} 第 2 格認不出（要靠圖形比對）", SSM.lit(fx_items(rel, dv), PROFILES[dv]["ss"], 2) is False)
+
+# 解析度／壓縮：同一張圖縮成一半（750→375）、存成 JPG q85，結果不變（越獄機 look() 是 750 PNG，gauge 驗證圖是 375 JPG）
+from PIL import Image  # noqa: E402
+_rs = []
+for rel in ("coop/iphone8_battle_ss_badge.jpg", "coop/iphone8_battle_ss_ready.png", "ss_1211/iphone8_lit_ok10_0921.jpg",
+            "ss_1211/iphone8_unlit_12_0919.jpg", "coop/ipad_battle_ss_ready.png", "ss_1211/ipad_lit_ok7_0922.jpg"):
+    dv, want = SS_TRUTH[rel]
+    im_ = Image.open(os.path.join(FX, rel)).convert("RGB")
+    for tag, im2 in (("png", im_), ("half", im_.resize((im_.size[0] // 2, im_.size[1] // 2), Image.LANCZOS)),
+                     ("double", im_.resize((im_.size[0] * 2, im_.size[1] * 2), Image.BICUBIC))):
+        for ext in ("png", "jpg"):
+            p_ = os.path.join(_TMP, f"rs_{tag}.{ext}")
+            im2.save(p_, **({"quality": 85} if ext == "jpg" else {}))
+            got = lit_all(rel, dv, p_)
+            if got != want:
+                _rs.append((rel, tag, ext, got))
+check("圖形比對：原圖、縮一半、放大兩倍 × PNG／JPG q85，四格結果都不變", not _rs, _rs)
+
+# 實測 OCR 的亂碼（重建：照 live log 的字與座標手造文字框）：文字規則本身仍不收，亮不亮交給圖形比對
+GARBLE = {"ONO": (0.071, 0.794), "O1": (0.232, 0.789), "ON®": (0.633, 0.802), "ON2": (0.635, 0.801), "◎1": (0.232, 0.80)}
+check("ok_like：實測亂碼「ONO」「O1」「ON®」「ON2」「◎1」文字規則不收（不放寬 OCR）", not any(SSM.ok_like(t) for t in GARBLE))
+_g8 = [{"text": "ONO", "x": 0.071, "y": 0.794}, BOSS]
+check("重建「ONO」＋沒有截圖：不算亮（和以前一樣）", SSM.lit(_g8, PROFILES["iphone8"]["ss"], 1) is False)
+check("重建「ONO」＋只有倒數紅圈的真實截圖（12）：不算亮（不靠字的 O 開頭放行）",
+      SSM.lit(_g8, PROFILES["iphone8"]["ss"], 1, os.path.join(FX, "ss_1211/iphone8_unlit_12_0919.jpg"), GAME_RECTS["iphone8"]) is False)
+check("重建「ONO」＋OK 亮著的真實截圖：算亮",
+      SSM.lit(_g8, PROFILES["iphone8"]["ss"], 1, os.path.join(FX, "ss_1211/iphone8_lit_ok10_0921.jpg"), GAME_RECTS["iphone8"]) is True)
+check("ok_pixel：沒有圖、圖不存在、沒有 rect → None（只看文字）",
+      [SSM.ok_pixel(a, b, PROFILES["iphone8"]["ss"], 1) for a, b in (("", GAME_RECTS["iphone8"]), (None, GAME_RECTS["iphone8"]),
+                                                                       (os.path.join(_TMP, "nope.png"), GAME_RECTS["iphone8"]),
+                                                                       (os.path.join(FX, "ss_1211/iphone8_lit_ok10_0921.jpg"), None))] == [None] * 4)
+
+
+class ShotDev(Dev):
+    """替身裝置＋最後一張截圖（dev.last_png；items 就是從這張讀的）。"""
+    def __init__(self, name, png):
+        super().__init__(name)
+        self.last_png = os.path.join(FX, png)
+
+
+for rel, slot in (("ss_1211/iphone8_lit_ok10_0921.jpg", 2), ("ss_1211/ipad_lit_ok7_0922.jpg", 2), ("ss_1211/iphone7_lit_ok4_0922.jpg", 1)):
+    dv = SS_TRUTH[rel][0]
+    n0 = len(LOGS)
+    d = ShotDev(dv, rel)
+    r = SSM.auto(d, fx_items(rel, dv) + [BOSS], PICKS["ally"], slot, True, LOGS.append)
+    t_ = d.taps()
+    check(f"auto（{dv}，{rel}）：第 {slot} 格文字沒認出、圖形比對亮 → 點 ss.x[{slot - 1}]，日誌註明圖形比對、不寫沒亮日誌",
+          r is True and len(t_) == 1 and t_[0][1:3] == ss_tap(dv, slot)[1:3] and "文字沒認出，OK 圖形比對" in t_[0][3]
+          and t_[0][3].startswith(f"SS：第 {slot} 顆（BOSS 戰，OK 亮了") and len(LOGS) == n0 and CLK.sleeps[-1] == 0.3, (d.ev, LOGS[n0:]))
+for rel, slot in (("ss_1211/iphone8_unlit_12_0919.jpg", 1), ("ss_1211/ipad_unlit_11_0919.jpg", 2), ("ss_1211/iphone8_go_overlay_0921.jpg", 4),
+                  ("ss_1211/iphone7_unlit_10_0919.jpg", 3), ("ss_1211/iphone8_lit_ok10_0921.jpg", 3)):
+    dv = SS_TRUTH[rel][0]
+    n0 = len(LOGS)
+    d = ShotDev(dv, rel)
+    r = SSM.auto(d, fx_items(rel, dv) + [BOSS], PICKS["ally"], slot, True, LOGS.append)
+    lg = LOGS[n0:]
+    check(f"auto（{dv}，{rel}）：第 {slot} 格只有倒數紅圈／GO → 不點，沒亮日誌照舊並附圖形比對分數",
+          r is False and not d.ev and len(lg) == 1 and "想放但 OK 沒亮" in lg[0] and f"OK 圖形比對 " in lg[0] and f"（門檻 {SSM.OK_PIX_MIN}）" in lg[0], (d.ev, lg))
+d = ShotDev("iphone8", "ss_1211/iphone8_lit_ok10_0921.jpg")
+check("lit_tap（半自動勾 SS）也看圖形：第 2 格亮 → 點",
+      SSM.lit_tap(d, fx_items("ss_1211/iphone8_lit_ok10_0921.jpg", "iphone8"), 2) is True and d.taps()[0][1:3] == ss_tap("iphone8", 2)[1:3], d.ev)
+d = ShotDev("iphone8", "coop/iphone8_battle_ss_badge.jpg")
+r = SSM.auto(d, IT8B + [BOSS], PICKS["ally"], 1, True, LOGS.append)
+check("文字已認出 OK（OK3）：點擊日誌和以前逐字一樣（不附圖形比對）", r is True and d.taps() == [ss_tap("iphone8", 1)], d.ev)
+d = ShotDev("iphone8", "ss_1211/iphone8_lit_ok10_0921.jpg")
+r = SSM.auto(d, fx_items("ss_1211/iphone8_lit_ok10_0921.jpg", "iphone8"), PICKS["ally"], 2, True, LOGS.append)
+check("圖形比對亮但不是 BOSS 戰：照樣不點、不呼叫 dev.ss()", r is False and not d.ev and d.ss_calls == 0, d.ev)
+
 print("全部通過" if not bad else f"{bad} 項失敗")
 sys.exit(1 if bad else 0)

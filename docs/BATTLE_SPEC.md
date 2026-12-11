@@ -105,6 +105,7 @@
   - 開關：單人（`farm_event`→`loop`）、連線（`farm_coop`，`slot`＝`eyes.slot`）看關卡檔 `ss`（沒寫＝開，寫 false 才關；指揮艙新關卡預設開）；刷羈絆（`farm_bond.shoot`）讀 `bond_config.json` 的 `ss`（沒寫＝開）；訓練冒險（`farm_training`）固定開。
   - 半自動：只在使用者這一發勾了 SS 時放（不看開關、不看 BOSS），OK 亮才點（`ss.lit_tap`，判斷在 `loop.py`）。
   - 「OK 亮」（`ss.lit`，全自動／半自動共用）：文字 NFKC、去掉非文字字元、轉大寫後「OK 開頭且總長 ≤4」（`ss.ok_like`：亮著的 OK 右邊常疊回合數紅圈，OCR 讀成 OK3／OKE／OK！／OK®／OK12）；y 落在 `ok_y` 上下各放寬 `OK_PAD_Y`＝0.008；x 離該格 < `x_tol`。「ON？」這類沒有真實截圖的讀法不收。
+  - 文字沒認出時再看圖（`ss.ok_pixel`，2026-12-11）：紅圈壓在 K 上，OCR 會讀成「ONO」「O1」「ON®」「ON2」「◎1」、只讀到紅圈數字或什麼都沒讀到，文字規則不放寬（「O 開頭」會碰到只有倒數紅圈的卡）。改看 `dev.last_png`（items 就是從這張讀的）：這一格 `ss.x` 往左 0.06～往右 0.08、`ok_y` 上緣往上 0.03～下緣往下 0.02，縮放成遊戲寬 750、取綠色通道，和白字 OK、黃字 OK 兩張樣板（ss.py 內嵌的 0～9 灰階）做正規化相關，最高分 ≥ `OK_PIX_MIN`＝0.63 算亮。量測：`tools/fixtures`＋`recordings`＋`.debug_captures/bond` 6312 張（iPhone 7／8、iPad、主手機）25248 格，只有倒數紅圈／GO／其他畫面最高 0.561、亮的 OK（白字＋紅圈、黃字星形底、變暗、紅色濾鏡）最低 0.690；整批存成 JPG q85、iPhone 750 圖縮成 375 再存 JPG，判斷都沒有改變（最高 0.583／最低 0.686）。沒有截圖（替身、`last_png` 空）只看文字。靠圖形才亮時點擊日誌寫「文字沒認出，OK 圖形比對 0.xx」，沒亮日誌附分數與門檻。測試：`tools/test_ss_all.py` ⑦（`tools/fixtures/ss_1211/` 逐格看圖標的真實畫面）。
   - 想放卻沒找到亮的格（`want()` 成立）：`auto` 經 `log` 寫一行，列出 SS 列像 OK 的字和這一格範圍內的字（各附 x,y），不會靜靜不放；沒量過的裝置也寫一行。半自動 `lit_tap` 不寫。
   - 來源：main16pm 是 farm_373 實測值；iPhone 7／8、iPad 是 2026-12-07 由 fixture 的 OCR 量的（見 `devices.py` 註解）。iPhone 7 只有 1 張實圖，沿用 iPhone 8 的值。三台的點擊位置尚未實機驗證。
   - `x_tol`：OK 框中心離該格 x 的容許距離，預設 0.10；四台都取 0.035，擋掉 x≈0.50 的對話框 OK。main16pm 是 2026-12-11 由 fixture OCR 量的：卡片 OK 19 張 45 個離該格 x 最大 0.0177（中位數 0.0109，全部偏左），x 0.50 離第 3 格 0.06（舊的 0.10 會誤認）。
