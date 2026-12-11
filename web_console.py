@@ -14,6 +14,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlencode, urlparse
 
+from ms.battle import skills as SK          # 球能力代碼（關卡檔 route.skills；唯一的常數表）
+from ms.battle import ss_mode as SSMODE     # 自動 SS 三段（off／stage1／stage2）的正規化
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # 資料（設定、關卡、遙測、截圖）預設跟程式放一起；測試時可用 MS_CONSOLE_DATA 指到另一個資料夾，不碰正式設定。
 DATA_DIR = os.environ.get("MS_CONSOLE_DATA") or BASE_DIR
@@ -175,12 +178,26 @@ def validate_stage_aim(data: Any) -> Tuple[Optional[Dict[str, Any]], str]:
             return None, "不認得的瞄準方式"
         out["aim"] = data["aim"]
     if "route" in data:
+        # 只帶要改的鍵（focus／kinds／skills 任選）；存檔時和檔案裡原本的 route 合併（merge_route），沒帶的鍵（例如 skills）不會被洗掉
         rt = data["route"]
-        if not isinstance(rt, dict) or set(rt) != {"focus", "kinds"} or rt["focus"] not in ("enemy", "balance", "ally"):
-            return None, "打法重點要是 打敵人、平衡、撞隊友"
-        if not isinstance(rt["kinds"], list) or len(rt["kinds"]) != 4 or any(k not in ("pierce", "bounce", "") for k in rt["kinds"]):
-            return None, "球型要有 4 個，每個是 貫通、反射 或 不確定"
-        out["route"] = {"focus": rt["focus"], "kinds": rt["kinds"]}
+        if not isinstance(rt, dict) or not rt or set(rt) - {"focus", "kinds", "skills"}:
+            return None, "打法只能改 打法重點、球型、球的能力"
+        r_out: Dict[str, Any] = {}
+        if "focus" in rt:
+            if rt["focus"] not in ("enemy", "balance", "ally"):
+                return None, "打法重點要是 打敵人、平衡、撞隊友"
+            r_out["focus"] = rt["focus"]
+        if "kinds" in rt:
+            if not isinstance(rt["kinds"], list) or len(rt["kinds"]) != 4 or any(k not in ("pierce", "bounce", "") for k in rt["kinds"]):
+                return None, "球型要有 4 個，每個是 貫通、反射 或 不確定"
+            r_out["kinds"] = rt["kinds"]
+        if "skills" in rt:
+            sk = rt["skills"]
+            # 形狀不對（不是 4 格以內的清單、某格不是清單）直接拒絕：normalize_slots 會把它當成四格都沒有能力，等於默默洗掉
+            if not isinstance(sk, list) or len(sk) > SK.SLOTS or any(not isinstance(x, list) for x in sk):
+                return None, "球的能力要是 4 格清單（第 1～4 顆各一個清單）"
+            r_out["skills"] = SK.normalize_slots(sk)          # 認不得的代碼丟掉（skills.normalize 寫一次警告）
+        out["route"] = r_out
     if "aim_slot" in data:
         if data["aim_slot"] not in (1, 2, 3, 4):
             return None, "指定格要是 1～4"
@@ -195,9 +212,10 @@ def validate_stage_aim(data: Any) -> Tuple[Optional[Dict[str, Any]], str]:
             return None, "聚能時間要在 100～900 ms"
         out["shot_ms"] = data["shot_ms"]
     if "ss" in data:
-        if not isinstance(data["ss"], bool):
-            return None, "自動 SS 要是開或關"
-        out["ss"] = data["ss"]
+        mode = SSMODE.parse(data["ss"])
+        if mode is None:
+            return None, "自動 SS 要是 不放、1 段就放、等 2 段"
+        out["ss"] = SSMODE.to_field(mode)          # 存檔一律 false／true／"stage2"（舊程式 bool() 讀得懂；"off" 字串絕不寫進檔案）
     if "items" in data:
         it = data["items"]
         if not isinstance(it, dict) or set(it) - {"chest", "hp10"} or any(not isinstance(v, bool) for v in it.values()):
@@ -453,13 +471,31 @@ def unified_source(sid: str) -> str:
         return "event"
 
 
+def merge_route(old: Any, patch: Dict[str, Any]) -> Dict[str, Any]:
+    """/api/stage_aim 的 route：只蓋掉這次帶來的鍵，其他（skills、之後新增的鍵）照舊保留。"""
+    out = dict(old) if isinstance(old, dict) else {}
+    out.update(patch)
+    return out
+
+
 def unified_settings(sid: str) -> Dict[str, Any]:
     try:
         import event_screens
         d = event_screens.STAGES[sid]
-        return {k: d[k] for k in ("aim", "aim_slot", "lucifer_slots", "shot_ms", "ss", "team", "items", "stamina_cans", "route")}
+        out = {k: d[k] for k in ("aim", "aim_slot", "lucifer_slots", "shot_ms", "ss", "team", "items", "stamina_cans", "route")}
     except Exception:
         return {}
+    # 自動 SS 三段、球的能力：直接看關卡檔原文（event.load_stage 把 ss 轉成 bool，看不出 stage2）
+    try:
+        raw = _read_json(os.path.join(STAGES_DIR, f"{os.path.basename(sid)}.json"))
+    except (OSError, ValueError):
+        raw = {}
+    out["ss_mode"] = SSMODE.normalize(raw.get("ss") if isinstance(raw, dict) else None)
+    rt = raw.get("route") if isinstance(raw, dict) else None
+    route = dict(out.get("route") or {})
+    route["skills"] = SK.normalize_slots((rt or {}).get("skills") if isinstance(rt, dict) else None)
+    out["route"] = route
+    return out
 
 
 def list_stages() -> list:
@@ -736,7 +772,8 @@ def bond_state() -> Dict[str, Any]:
                         "account": d.get("account") if name in BOND_SMALLS else None})
     log = _tail(BOND_LOG, 60)             # bond.log 快 10 MB：從檔尾讀
     return {"running": running, "paused": bool(cfg.get("paused")), "mode": mode, "group": "、".join(groups),
-            "ss": cfg.get("ss", True) is not False,     # 全自動 SS：沒寫＝開（farm_bond 也是），只有 false 才關
+            "ss": SSMODE.enabled(cfg.get("ss")),       # 全自動 SS：沒寫＝開（farm_bond 也是），只有 false 才關
+            "ss_mode": SSMODE.normalize(cfg.get("ss")),  # 三段：off／stage1／stage2（bond_config 存 false／true／"stage2"）
             "today": today, "accounts": rows, "limit": int(cfg.get("round_limit") or 0),
             "groups": [{"name": g, "n": n, "on": g in groups} for g, n in bond_groups().items()], "extra": len(extra),
             "pool": bond_pool(accounts, groups, extra, skip),
@@ -973,14 +1010,16 @@ def assist_running() -> bool:
 
 
 def training_args(data: Dict[str, Any]) -> Tuple[Optional[List[str]], str]:
-    """/api/training/start 的參數 → (farm_training.py 參數, 錯誤訊息)。ss（自動 SS）沒帶＝開，只有 false 才帶 --no-ss。"""
+    """/api/training/start 的參數 → (farm_training.py 參數, 錯誤訊息)。
+    ss（自動 SS）：沒帶／true／"stage1"＝預設（不帶參數）；false／"off" 帶 --no-ss；"stage2" 帶 --ss-mode stage2。"""
     devs = [n for n in (data.get("devices") or []) if n in TRAINING_DEVICES]
     if not devs:
         return None, "至少勾一台裝置"
-    if "ss" in data and type(data["ss"]) is not bool:
-        return None, "自動 SS 要是開或關"
+    mode = SSMODE.parse(data["ss"]) if "ss" in data else "stage1"
+    if mode is None:
+        return None, "自動 SS 要是 不放、1 段就放、等 2 段"
     return (["--devices", ",".join(devs)] + (["--once"] if data.get("once") else [])
-            + (["--no-ss"] if data.get("ss") is False else [])), ""
+            + (["--no-ss"] if mode == "off" else (["--ss-mode", "stage2"] if mode == "stage2" else []))), ""
 
 
 def training_running() -> bool:
@@ -2167,6 +2206,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             else:
                 with CREATE_STAGE_LOCK:
                     preset = _read_json(path)
+                    if "route" in patch:
+                        patch = {**patch, "route": merge_route(preset.get("route"), patch["route"])}   # 不整份替換：保留 skills 等沒帶的鍵
                     preset.update(patch)
                     _write_json(path, preset)
                 self._json({"ok": True, "unified": unified_settings(sid)})   # 腳本每一場開始重讀：正在打的這場不變，下一場生效
@@ -2341,10 +2382,11 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                     return
                 kw["bond_skip"] = skip
             if "ss" in data:
-                if type(data["ss"]) is not bool:
-                    self._json({"ok": False, "msg": "自動 SS 要是開或關"})
+                mode = SSMODE.parse(data["ss"])
+                if mode is None:
+                    self._json({"ok": False, "msg": "自動 SS 要是 不放、1 段就放、等 2 段"})
                     return
-                kw["ss"] = data["ss"]          # 全自動 SS（farm_bond 每一發都重讀 bond_config）
+                kw["ss"] = SSMODE.to_field(mode)   # 全自動 SS（farm_bond 每一發都重讀 bond_config）；存 false／true／"stage2"
             if not kw:
                 self._json({"ok": False, "msg": "沒有要改的設定"})
                 return

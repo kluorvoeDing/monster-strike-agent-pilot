@@ -351,9 +351,10 @@ check("殘血但沒有愛心：照原本的情境，why 寫明", nh is not None 
       nh and (nh["mode"], nh["why"][:120]))
 dwl = dict(l8, damage_walls=[{"side": "top", "lo": x0u, "hi": x1u, "v": 0.9}])
 bd, _ = SM.decide(t8, dwl, "pierce", (), 1, b8, F8, 750 / 1334)
-# 2026-12-10：撞兩個隊友（combo）那層不看傷害壁，why 要照實寫「撞兩個隊友那層不看」；plan 來的層才寫「已算進扣分」
-check("why 寫明傷害壁（combo：那層不看；其他模式：已算進扣分）",
-      bd is not None and (("傷害壁 1 段：撞兩個隊友那層不看" in bd["why"] and "已算進扣分" not in bd["why"]) if bd["mode"] == "combo"
+# 2026-12-10：撞兩個隊友（combo）那層不扣傷害壁分；2026-12-11 起那層拿傷害壁排序（避開沒有對應能力的），why 寫「撞兩個隊友那層只拿來排序」；
+# plan 來的層才寫「已算進扣分」
+check("why 寫明傷害壁（combo：那層只拿來排序；其他模式：已算進扣分）",
+      bd is not None and (("傷害壁 1 段：撞兩個隊友那層只拿來排序" in bd["why"] and "已算進扣分" not in bd["why"]) if bd["mode"] == "combo"
                           else "傷害壁 1 段已算進扣分" in bd["why"]), bd and (bd["mode"], bd["why"][-80:]))
 if HAS_V2:
     rows = {r["key"]: r for r in json.load(open(os.path.join(FX, "smart_1207", "shots.json"), encoding="utf-8"))}

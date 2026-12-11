@@ -8,7 +8,8 @@
   python3 farm_training.py --devices iphone8 --accounts 1   小帳只刷 1 個帳號（實測用）
   python3 farm_training.py --recheck               連「已經沒有 NEW」的帳號也重新看一次
   python3 farm_training.py --devices iphone8 --only B43   只刷指定帳號（暱稱，逗號分隔）
-  python3 farm_training.py --no-ss                 不自動放 Strike Shot（預設開；指揮艙「自動 SS」關掉時會帶這個）
+  python3 farm_training.py --no-ss                 不自動放 Strike Shot（預設開；指揮艙「自動 SS」選「不放」時會帶這個）
+  python3 farm_training.py --ss-mode stage2        SS 等第 2 段才放（off／stage1／stage2；指揮艙選「等 2 段」時會帶這個）
   停止：touch training.stop
 
 - 越獄小帳（iPhone 8／7）：輪流切換「1 羈絆主力」「2 羈絆養成」的帳號；打到沒有 NEW、或第一次打輸就換下一個。
@@ -47,6 +48,7 @@ from bond_devices import DECK_STRIP_Y, GAME_RECTS, MSCTL_DIR, TEAM_SLOTS_X, Devi
 from ms.battle.loop import (  # noqa: E402,F401   共用戰鬥 helper（2026-12-06 搬出；這裡保留原名，F.xxx 照舊可用、可 patch）
     AIM_FRESH_S, PULL, RoundFailed, deck_fractions, deck_slot, pull_deg, pull_points, semi_candidates, semi_shot)
 from ms.battle import loop as _loop  # noqa: E402   單人主迴圈本體（2026-12-07 搬出）
+from ms.battle import ss_mode as SSMODE  # noqa: E402   自動 SS 三段（off／stage1／stage2）
 from ms.battle.loop import (  # noqa: E402,F401   主迴圈的常數、STOP、接回用的 eyes 檔（同一個物件；F.xxx 照舊可讀）
     EYES_DIR, LOOK_MAX_S, NO_BASIS_S, NO_TURN_S, RESHOOT_S, ROUND_TIMEOUT_S, SHOT_MS, STOP, ZOOM_S, _play_stage,
     eyes_file, last_eyes_file, same_name)
@@ -55,7 +57,7 @@ LEDGER = os.path.join(HERE, "training_ledger.json")
 LOG = os.path.join(HERE, "training.log")
 STOPFILE = os.path.join(HERE, "training.stop")
 ACCOUNTS_LIMIT = 0     # 小帳每台最多刷幾個帳號（0＝不限；--accounts）
-AUTO_SS = True         # 全自動 Strike Shot（預設開；--no-ss 關）。仍要 BOSS 戰、OK 亮、裝置量過 SS 位置才放（ms/battle/ss.py）
+AUTO_SS: Any = True    # 全自動 Strike Shot：False／True／"stage2"（ss_mode.to_field；預設 True＝1 段就放；--no-ss 關、--ss-mode 選段）。仍要 BOSS 戰、OK 亮、裝置量過 SS 位置才放（ms/battle/ss.py）
 ONLY: List[str] = []   # 只刷這些帳號（暱稱完全相同，例：B43；--only B43,B13）。2026-12-05 使用者要先讓 B43 拿到神殿資格
 ACCOUNTS_JSON = os.path.join(MSCTL_DIR, "accounts.json")
 # EYES_DIR（接回用的 eyes 檔位置）、SHOT_MS～ROUND_TIMEOUT_S、STOP 在 ms.battle.loop（上面 re-export）
@@ -135,7 +137,7 @@ def play_account(dev: Device, key: str, name: str, max_n: int, once: bool) -> Tu
     last = jload(LEDGER, {}).get(key, {})
     # ss：全自動 Strike Shot（訓練冒險沒有關卡檔；預設開，--no-ss 關；仍要 BOSS 戰、OK 亮、裝置量過 SS 位置才放，見 ms/battle/ss.py）
     mem_acc: Dict[str, Any] = {"key": key, "resume_risk": last.get("status") in ("lost", "failed", "fatal") and last.get("safe") is not True,
-                               "ss": AUTO_SS is not False}
+                               "ss": SSMODE.to_field(SSMODE.normalize(AUTO_SS))}   # False／True／"stage2"（ss.py 目前 bool()：stage2 暫時＝stage1）
     clears = 0
     while not stopped():
         r = play_stage(dev, mem_acc, name)
@@ -206,7 +208,11 @@ def main() -> None:
     once, recheck = "--once" in args, "--recheck" in args
     global ACCOUNTS_LIMIT, AUTO_SS
     ACCOUNTS_LIMIT = int(args[args.index("--accounts") + 1]) if "--accounts" in args else 0
-    AUTO_SS = "--no-ss" not in args
+    ss_arg = args[args.index("--ss-mode") + 1] if "--ss-mode" in args and args.index("--ss-mode") + 1 < len(args) else None
+    if ss_arg is not None and SSMODE.parse(ss_arg) is None:
+        log(f"--ss-mode 只能是 off、stage1、stage2（收到 {ss_arg}），不啟動")
+        return
+    AUTO_SS = False if "--no-ss" in args else SSMODE.to_field(SSMODE.normalize(ss_arg))
     if "--only" in args:
         ONLY[:] = [x for x in args[args.index("--only") + 1].split(",") if x]
         acc = jload(ACCOUNTS_JSON, {})
@@ -218,7 +224,7 @@ def main() -> None:
     if os.path.exists(STOPFILE):
         os.remove(STOPFILE)
     began = time.time()
-    log(f"===== 訓練冒險開始：{'、'.join(devs)}" + (f"，每個帳號最多 {max_n} 關" if max_n else "") + (" ，只打一關" if once else "") + ("" if AUTO_SS else "，不自動放 SS") + " =====")
+    log(f"===== 訓練冒險開始：{'、'.join(devs)}" + (f"，每個帳號最多 {max_n} 關" if max_n else "") + (" ，只打一關" if once else "") + ("" if AUTO_SS is True else ("，不自動放 SS" if AUTO_SS is False else "，SS 等 2 段")) + " =====")
     threads = []
     for n in devs:
         if n not in GAME_RECTS:

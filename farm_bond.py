@@ -41,6 +41,7 @@ import orb_ledger  # noqa: E402
 from bond_devices import open_device, Device, MSCTL_DIR, TEAM_NAME_Y  # noqa: E402
 from ms.battle.loop import AIM_FRESH_S, ELIM_NOTE, deck_slot, elim_used, real_seen  # noqa: E402
 from ms.battle import ss as SSM  # noqa: E402   全自動 Strike Shot（所有戰鬥腳本共用）
+from ms.battle import ss_mode as SSMODE  # noqa: E402   自動 SS 三段（off／stage1／stage2）
 if MSCTL_DIR not in sys.path:
     sys.path.insert(0, MSCTL_DIR)   # msctl.Phone（兩台小帳各一個）
 
@@ -61,7 +62,7 @@ DEFAULT_CONFIG = {
     "round_limit": 0,                     # 這一輪最多刷幾個帳號；0＝全部
     "extra_accounts": [],                 # 群組以外個別加入的帳號路徑（例如階級夠的 B 系列）
     "bond_skip": [],                      # 有資格但使用者在指揮艙點掉、這次不刷的帳號（2026-11-24）
-    "ss": True,                           # 全自動 Strike Shot（指揮艙「自動 SS」開關；只有寫 false 才關）
+    "ss": True,                           # 全自動 Strike Shot（指揮艙「自動 SS」三段：false＝不放、true＝1 段就放、"stage2"＝等 2 段；ms/battle/ss_mode.py）
     "devices": {
         # 槽位依房間人數決定（room_slots）：3 人房 房主 1P＋4P、小帳 2P、主帳 3P；
         # 4 人房（兩台小帳）房主 1P、兩個小帳 2P／3P（看誰先進房，從房間畫面讀）、主帳 4P
@@ -483,7 +484,7 @@ def shoot(dev: Device, items: List[Dict[str, Any]], mem: Dict[str, Any], slots: 
         ss_done = False
         log(f"[{dev.name}] SS：第 {me} 顆這一回合已經點過，重拉不再點")
     else:
-        ss_done = SSM.auto(dev, items, pick, me, c.get("ss", True) is not False, log)
+        ss_done = SSM.auto(dev, items, pick, me, SSMODE.to_field(SSMODE.normalize(c.get("ss"))), log)   # False／True／"stage2"（ss.py 目前 bool()：stage2 暫時＝stage1）
     if ss_done:
         mem["ss_slot"] = me
     elif not again:
@@ -951,7 +952,7 @@ def main() -> None:
     c = cfg()
     auto = c["mode"] == "auto"
     began = time.time()
-    log(f"===== 刷羈絆開始：{'全自動' if auto else '半自動'}，帳號群組 {'、'.join(groups_of(c))}{'，這一輪最多 ' + str(c['round_limit']) + ' 個' if c.get('round_limit') else ''}{'，不自動放 SS' if c.get('ss') is False else ''} =====")
+    log(f"===== 刷羈絆開始：{'全自動' if auto else '半自動'}，帳號群組 {'、'.join(groups_of(c))}{'，這一輪最多 ' + str(c['round_limit']) + ' 個' if c.get('round_limit') else ''}{'，不自動放 SS' if SSMODE.normalize(c.get('ss')) == 'off' else ('，SS 等 2 段' if SSMODE.normalize(c.get('ss')) == 'stage2' else '')} =====")
     signal.signal(signal.SIGTERM, lambda *_: STOP.set())
     if os.path.exists(STOPFILE):
         os.remove(STOPFILE)

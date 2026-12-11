@@ -597,9 +597,12 @@ for m in E.AIM_MODES:
 check("不認得的瞄準方式還是拒絕", W.validate_stage_aim({"aim": "magic"})[0] is None)
 ok_rt = {"focus": "enemy", "kinds": ["pierce", "bounce", "", ""]}
 check("打法重點和球型：存得進去", W.validate_stage_aim({"route": ok_rt})[0] == {"route": ok_rt})
-for b2 in ({"focus": "x", "kinds": [""] * 4}, {"focus": "enemy", "kinds": ["pierce"]}, {"focus": "enemy", "kinds": ["貫通"] * 4}, {"focus": "enemy"}, "enemy",
+for b2 in ({"focus": "x", "kinds": [""] * 4}, {"focus": "enemy", "kinds": ["pierce"]}, {"focus": "enemy", "kinds": ["貫通"] * 4}, "enemy",
            {"focus": "enemy", "kinds": [""] * 4, "x": 1}):
     check(f"打法重點格式不對就拒絕：{b2}", W.validate_stage_aim({"route": b2})[0] is None)
+_part = W.validate_stage_aim({"route": {"focus": "enemy"}})[0]
+check("只帶打法重點（部分更新）：接受，且不自己補 kinds", _part == {"route": {"focus": "enemy"}}, _part)
+check("只帶打法重點但值不對：還是拒絕", W.validate_stage_aim({"route": {"focus": "x"}})[0] is None)
 import tempfile  # noqa: E402
 _sd, E.STAGES_DIR = E.STAGES_DIR, tempfile.mkdtemp()
 base = {"engine": "unified", "quest_name": "x", "nav": {"source": "event", "list_kw": ["x"], "title_kw": "x"}}

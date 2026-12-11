@@ -315,9 +315,10 @@ def test_tactics_unlock_while_paused():
     body = _js_func(html, "paintTactics")
     assert "busy = tacticsLocked(ev)" in body and "evRunning()" not in body.split("busy = ")[1].split(",")[0]
     assert "下一場生效" in body and 'id="evPauseNote"' in html
-    for ctl in ("#aimSeg button", "#aimSlots button", "#routeFocus button", "r.disabled = busy", "$('evSS').disabled = busy",
-                "b.disabled = busy;"):
+    for ctl in ("#aimSeg button", "#aimSlots button", "#routeFocus button", "r.disabled = busy", "ssPaint('evSS', ssm, busy)",
+                "paintSkills(u, busy)", "b.disabled = busy;"):
         assert ctl in body, ctl                        # 所有打法控制項都跟同一把鎖
+    assert "b.disabled = busy;" in _js_func(html, "paintSkills")      # 球的能力按鈕也跟同一把鎖
     # 連線時寶箱+2／HP−10% 也能切（2026-12-10：房主照關卡設定調道具），不能再因為 coopOn() 鎖住；說明要寫「僅房主生效」
     assert "coopOn() && scope" not in body and "僅房主生效" in body
     assert "'體力罐', '全部'" in body                   # 體力罐開關也在 evTogs 裡、跟同一把鎖
@@ -344,6 +345,12 @@ def test_auto_ss_bond_and_training_default_on():
     assert W.training_args({"devices": ["iphone8", "ipad"], "ss": True}) == (["--devices", "iphone8,ipad"], "")
     assert W.training_args({"devices": ["iphone8"], "ss": False, "once": True}) == (["--devices", "iphone8", "--once", "--no-ss"], "")
     assert W.training_args({"devices": ["iphone8"], "ss": "false"})[0] is None
+    # 三段：stage1＝預設（不帶參數）、off＝--no-ss、stage2＝--ss-mode stage2；1、"on"、None 不收
+    assert W.training_args({"devices": ["iphone8"], "ss": "stage1"}) == (["--devices", "iphone8"], "")
+    assert W.training_args({"devices": ["iphone8"], "ss": "off"}) == (["--devices", "iphone8", "--no-ss"], "")
+    assert W.training_args({"devices": ["iphone8"], "ss": " Stage2 "}) == (["--devices", "iphone8", "--ss-mode", "stage2"], "")
+    for bad in (1, 0, "on", None, "stage3"):
+        assert W.training_args({"devices": ["iphone8"], "ss": bad})[0] is None, bad
     assert W.training_args({"devices": ["nope"]})[0] is None
     d = tempfile.mkdtemp()
     try:
@@ -360,9 +367,14 @@ def test_auto_ss_bond_and_training_default_on():
                     out = json.loads(c.getresponse().read().decode("utf-8"))
                     c.close()
                     return out
-                assert not post("/api/bond/opts", {"ss": "off"}).get("ok") and not os.path.exists(bcfg)
+                for bad in ("of", 1, None, "true"):
+                    assert not post("/api/bond/opts", {"ss": bad}).get("ok") and not os.path.exists(bcfg), bad
                 assert post("/api/bond/opts", {"ss": False}).get("ok") and W._read_json(bcfg)["ss"] is False
                 assert post("/api/bond/opts", {"ss": True}).get("ok") and W._read_json(bcfg)["ss"] is True
+                # 三段：存檔一律 false／true／"stage2"（"off" 字串絕不寫進檔案：舊的 is not False 會當成開）
+                assert post("/api/bond/opts", {"ss": "off"}).get("ok") and W._read_json(bcfg)["ss"] is False
+                assert post("/api/bond/opts", {"ss": "stage2"}).get("ok") and W._read_json(bcfg)["ss"] == "stage2"
+                assert post("/api/bond/opts", {"ss": "stage1"}).get("ok") and W._read_json(bcfg)["ss"] is True
             finally:
                 srv.shutdown()
                 srv.server_close()
@@ -371,11 +383,16 @@ def test_auto_ss_bond_and_training_default_on():
     import farm_bond as FB
     assert FB.DEFAULT_CONFIG.get("ss") is True
     html = open(os.path.join(ROOT, "console.html"), encoding="utf-8").read()
-    for ctl in ('id="bdSS"', 'id="trSS"', "bdOpts({ss: e.target.checked})", "JSON.stringify({devices, ss})",
-                "ss.checked = s.ss !== false", "store.get(TR_SS_KEY, '1') !== '0'"):
+    for ctl in ('id="bdSS"', 'id="trSS"', "bdOpts({ss: b.dataset.m})", "JSON.stringify({devices, ss})",
+                "ssPaint('bdSS', ssModeOf(s), s.running)", "ssPaint('trSS', trSSMode(), t.running)", "setAim({ss: b.dataset.m})"):
         assert ctl in html, ctl
+    # 三段按鈕：三個 SS 控制項都是 off／stage1／stage2 三顆
+    import re as _re
+    for sid in ("bdSS", "trSS", "evSS"):
+        m = _re.search(r'<span class="seg ss-seg" id="%s"[^>]*>(.*?)</span>' % sid, html)
+        assert m and _re.findall(r'data-m="(\w+)"', m.group(1)) == ["off", "stage1", "stage2"], sid
     # 開關的 input 是 display:none，外層一定要是 <label> 才點得動
-    for sid in ("bdSS", "trSS", "evSS", "coopDry"):
+    for sid in ("coopDry",):
         i = html.index(f'id="{sid}"')
         assert html.rfind("<label", 0, i) > html.rfind("</label>", 0, i), sid
     tr = html[html.index('id="trDevs"'):]
@@ -598,8 +615,113 @@ def test_new_stage_is_unified_and_aim_validation():
     assert W.validate_new_stage({"id": "x1", "quest_name": "某關卡", "quest_keywords": ["某關卡"], "title_kw": "獎勵關", "difficulty": "究極"}, set())[0] is None
     assert W.validate_stage_aim({"aim": "ally", "aim_slot": 2, "lucifer_slots": [4, 1, 4], "shot_ms": 440, "ss": True})[0] == \
         {"aim": "ally", "aim_slot": 2, "lucifer_slots": [1, 4], "shot_ms": 440, "ss": True}
-    for bad in ({"aim": "x"}, {"aim_slot": 5}, {"lucifer_slots": [0]}, {"shot_ms": 50}, {"shot_ms": True}, {"ss": 1}, {}):
+    for bad in ({"aim": "x"}, {"aim_slot": 5}, {"lucifer_slots": [0]}, {"shot_ms": 50}, {"shot_ms": True}, {"ss": 1}, {"ss": "on"},
+                {"ss": None}, {}):
         assert W.validate_stage_aim(bad)[0] is None, bad
+
+
+def test_ss_mode_normalize():
+    """自動 SS 三段（ms/battle/ss_mode.py）：false→off、true→stage1、沒寫→stage1；存檔值只會是 False／True／"stage2"。"""
+    from ms.battle import ss_mode as SM
+    assert [SM.normalize(v) for v in (False, True, None, "off", "stage1", "stage2", " STAGE2 ", "x", 1, 0)] == \
+        ["off", "stage1", "stage1", "off", "stage1", "stage2", "stage2", "stage1", "stage1", "stage1"]
+    assert SM.normalize(None, default="off") == "off" and SM.normalize("junk", default="off") == "off"
+    assert [SM.parse(v) for v in (False, True, "off", "Stage1", "stage2", 1, 0, None, "true", "on")] == \
+        ["off", "stage1", "off", "stage1", "stage2", None, None, None, None, None]
+    assert [SM.to_field(m) for m in ("off", "stage1", "stage2", False, True, None)] == [False, True, "stage2", False, True, True]
+    for m in SM.MODES:            # 存檔值再讀回來一樣；舊讀法（bool()、is not False）只有 off 是關
+        f = SM.to_field(m)
+        assert SM.normalize(f) == m and bool(f) == (m != "off") and (f is not False) == (m != "off") and SM.enabled(f) == (m != "off")
+    assert W.validate_stage_aim({"ss": "off"})[0] == {"ss": False}
+    assert W.validate_stage_aim({"ss": "stage2"})[0] == {"ss": "stage2"}
+    assert W.validate_stage_aim({"ss": "stage1"})[0] == {"ss": True}
+
+
+def test_route_skills_validation():
+    """/api/stage_aim 的 route：只帶要改的鍵；skills 用 skills.normalize_slots（認不得的丟掉、mine→ms、補滿 4 格），形狀不對直接拒絕。"""
+    v = W.validate_stage_aim
+    assert v({"route": {"focus": "enemy", "kinds": ["", "", "", ""]}})[0] == {"route": {"focus": "enemy", "kinds": ["", "", "", ""]}}
+    assert v({"route": {"focus": "ally"}})[0] == {"route": {"focus": "ally"}}
+    assert v({"route": {"skills": [["gravity", "bogus", "mine"], ["FLY"]]}})[0] == \
+        {"route": {"skills": [["gravity", "ms"], ["fly"], [], []]}}
+    assert v({"route": {"skills": [["decel"], [], [], []]}})[0] == {"route": {"skills": [["decel"], [], [], []]}}   # 保留代碼照留
+    for bad in ({"route": {}}, {"route": {"focus": "x"}}, {"route": {"kinds": ["", ""]}}, {"route": {"other": 1}},
+                {"route": {"skills": "gravity"}}, {"route": {"skills": [["a"]] * 5}}, {"route": {"skills": ["gravity"]}},
+                {"route": {"skills": None}}, {"route": []}):
+        assert v(bad)[0] is None, bad
+    assert W.merge_route({"focus": "balance", "kinds": ["pierce", "", "", ""], "skills": [["dw"], [], [], []]},
+                         {"focus": "enemy", "kinds": ["", "", "", ""]}) == \
+        {"focus": "enemy", "kinds": ["", "", "", ""], "skills": [["dw"], [], [], []]}
+    assert W.merge_route(None, {"skills": [[], [], [], ["fly"]]}) == {"skills": [[], [], [], ["fly"]]}
+    # 介面上的能力清單＝skills.py 的 IGNORE＋BUFF（保留代碼不顯示），中文名稱一致
+    import re as _re
+    from ms.battle import skills as SK
+    html = open(os.path.join(ROOT, "console.html"), encoding="utf-8").read()
+    blk = html[html.index("const SKILL_CODES = ["):html.index("const SKILL_BUFF")]
+    pairs = _re.findall(r"\['(\w+)', '([^']+)'\]", blk)
+    assert [c for c, _ in pairs] == list(SK.IGNORE + SK.BUFF), pairs
+    assert all(SK.ZH[c] == zh for c, zh in pairs), pairs
+    buff = _re.findall(r"'(\w+)'", html[html.index("const SKILL_BUFF = ["):html.index("\n", html.index("const SKILL_BUFF = ["))])
+    assert buff == list(SK.BUFF), buff
+
+
+def test_stage_aim_ss_and_skills_round_trip():
+    """POST /api/stage_aim（暫存關卡、隨機埠）：ss 三段存成 false／"stage2"／true，真正的 event.load_stage 讀回 False／True／True
+    （stage2 目前由 event.py 轉成 True＝和 stage1 一樣，等 ss.py／event.py 接上第 2 段偵測；TODO）；
+    存打法重點／球型不洗掉 route.skills；認不得的能力丟掉；unified_settings 帶 ss_mode 與 4 格 skills。"""
+    import http.client
+    import threading
+    from http.server import ThreadingHTTPServer
+    from ms.screens import event as E
+    d = tempfile.mkdtemp()
+    try:
+        sdir = os.path.join(d, "stages")
+        os.makedirs(sdir)
+        path = os.path.join(sdir, "tst.json")
+        W._write_json(path, {"id": "tst", "engine": "unified", "quest_name": "測試",
+                             "nav": {"source": "event", "list_kw": ["測試"], "title_kw": "測試"}, "aim": "smart",
+                             "route": {"focus": "balance", "kinds": ["pierce", "", "", ""], "skills": [["gravity"], [], ["dw", "decel"], []]}})
+        with patch.object(W, "STAGES_DIR", sdir), patch.object(E, "STAGES_DIR", sdir):
+            assert E.load_stage("tst")["ss"] is True                       # 沒寫 ss＝開（和以前一樣）
+            assert W.unified_settings("tst")["ss_mode"] == "stage1"
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), W.ConsoleHandler)     # 隨機埠，不碰 8765
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            try:
+                def post(body):
+                    c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=10)
+                    raw = json.dumps(body).encode("utf-8")
+                    c.request("POST", "/api/stage_aim", raw, {"Content-Type": "application/json", "Content-Length": str(len(raw))})
+                    out = json.loads(c.getresponse().read().decode("utf-8"))
+                    c.close()
+                    return out
+                for mode, raw_v, loaded in (("off", False, False), ("stage2", "stage2", True), ("stage1", True, True)):
+                    r = post({"id": "event:tst", "ss": mode})
+                    assert r.get("ok") and r["unified"]["ss_mode"] == mode, r
+                    assert W._read_json(path)["ss"] == raw_v and type(W._read_json(path)["ss"]) is type(raw_v), mode
+                    assert E.load_stage("tst")["ss"] is loaded, mode          # stage2→True：TODO 第 2 段偵測接上前和 stage1 一樣
+                assert post({"id": "event:tst", "ss": "on"}).get("ok") is False
+                # 存打法重點／球型（介面只送 focus、kinds）：skills 不能被洗掉
+                r = post({"id": "event:tst", "route": {"focus": "enemy", "kinds": ["", "bounce", "", ""]}})
+                assert r.get("ok"), r
+                rt = W._read_json(path)["route"]
+                assert rt == {"focus": "enemy", "kinds": ["", "bounce", "", ""], "skills": [["gravity"], [], ["dw", "decel"], []]}, rt
+                assert r["unified"]["route"]["skills"] == [["gravity"], [], ["dw", "decel"], []], r
+                # 改能力：認不得的丟掉、mine→ms；focus／kinds 不動
+                r = post({"id": "event:tst", "route": {"skills": [["fly", "nope"], ["mine"], [], ["super_dw"]]}})
+                assert r.get("ok"), r
+                rt = W._read_json(path)["route"]
+                assert rt == {"focus": "enemy", "kinds": ["", "bounce", "", ""], "skills": [["fly"], ["ms"], [], ["super_dw"]]}, rt
+                assert E.load_stage("tst")["route"]["skills"] == [["fly"], ["ms"], [], ["super_dw"]]
+                # 形狀不對：拒絕，檔案不動
+                assert post({"id": "event:tst", "route": {"skills": "fly"}}).get("ok") is False
+                assert W._read_json(path)["route"]["skills"] == [["fly"], ["ms"], [], ["super_dw"]]
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                th.join(5)
+    finally:
+        shutil.rmtree(d)
 
 
 def main():

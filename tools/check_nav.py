@@ -193,15 +193,19 @@ TEST_MAP = {
     'ms/battle/eyes.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_bond_nav.py', 'test_event_nav.py', 'test_route.py',
                           'test_device_y.py', 'test_wave_step.py', 'test_friend_trial.py', 'test_ally_elim.py'],
     'ms/battle/planner.py': ['test_battle_rules.py', 'test_route.py', 'test_smart_tactics.py', 'test_smart_live_1207.py', 'test_board_v2.py',
-                             'test_trap_collect.py', 'test_traps_v3.py', 'test_weakpoint_first.py'],
+                             'test_trap_collect.py', 'test_traps_v3.py', 'test_weakpoint_first.py', 'test_terrain_policy.py'],
     'ms/battle/review.py': ['test_battle_rules.py'],
     'ms/battle/shot_log.py': ['test_gauge.py', 'test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_bond_nav.py', 'test_event_nav.py', 'test_route.py'],
     'ms/battle/tactics.py': ['test_battle_rules.py', 'test_event_nav.py', 'test_training_nav.py', 'test_smart_tactics.py',
-                             'test_trap_collect.py', 'test_friend_trial.py'],
+                             'test_trap_collect.py', 'test_friend_trial.py', 'test_terrain_policy.py'],
+    # 2026-12-11 球能力代碼表（route.skills；tactics.ball_kind、planner.terrain_policy、指揮艙打法卡都用）
+    'ms/battle/skills.py': ['test_terrain_policy.py', 'test_console_server.py', 'test_smart_tactics.py', 'test_event_nav.py'],
+    # 2026-12-11 自動 SS 三段（off／stage1／stage2）正規化：指揮艙、farm_bond、farm_training 讀設定都用
+    'ms/battle/ss_mode.py': ['test_console_server.py', 'test_ss_all.py', 'test_bond_nav.py', 'test_training_nav.py'],
     'ms/battle/terrain.py': ['test_route.py', 'test_smart_tactics.py', 'test_smart_live_1207.py', 'test_board_v2.py', 'test_traps_v3.py', 'test_heart_panel.py'],
     # 2026-12-07 智慧戰術（aim="smart"）：smart.py（測試本身改了走「測試本身」分支）
     'ms/battle/smart.py': ['test_smart_tactics.py', 'test_smart_live_1207.py', 'test_countdown.py', 'test_board_v2.py',
-                           'test_trap_collect.py', 'test_traps_v3.py', 'test_weakpoint_first.py'],
+                           'test_trap_collect.py', 'test_traps_v3.py', 'test_weakpoint_first.py', 'test_terrain_policy.py'],
     # 2026-12-08 陷阱收集（collect.py，會決定拉弓方向；紅線檔）
     'ms/battle/collect.py': ['test_trap_collect.py', 'test_friend_trial.py', 'test_wave_step.py'],
     # 2026-12-08 弱關 BOSS 友情試打（friend_trial.py，會決定拉弓方向、不放 SS；紅線檔）
@@ -241,7 +245,8 @@ TEST_MAP = {
                              'test_bond_pw_slide.py', 'test_coop_think.py'],
     'ms/screens/coop.py': ['test_coop_nav.py', 'test_coop_think.py'],   # 2026-12-11 狀態短句、戰鬥 why
     'ms/screens/event.py': ['test_battle_rules.py', 'test_bond_nav.py', 'test_coop_nav.py', 'test_event_nav.py', 'test_library_unified_nav.py', 'test_route.py',
-                            'test_weakpoint_first.py'],      # 2026-12-10 load_stage 帶 smart_rules（多弱點同時打）
+                            'test_weakpoint_first.py',      # 2026-12-10 load_stage 帶 smart_rules（多弱點同時打）
+                            'test_terrain_policy.py'],      # 2026-12-11 load_stage 帶 route.skills
     'ms/screens/library.py': ['test_library_unified_nav.py'],
     'ms/screens/training.py': ['test_bond_nav.py', 'test_coop_nav.py', 'test_hero_check_nav.py', 'test_ios_home_nav.py', 'test_library_unified_nav.py', 'test_training_nav.py'],
     # 2026-12-10 愛心框樣板偵測（terrain.find_heart_panels）：樣板檔、建樣板工具、ONNX消除法評估工具、指揮艙頁面

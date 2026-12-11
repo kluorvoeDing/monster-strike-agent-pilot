@@ -1,5 +1,5 @@
 """地雷／傷害壁避讓（2026-12-10，board_v3 準備）：terrain 的 mines／damage_walls、planner 的軟扣分（MINE_PENALTY／DW_PENALTY）、
-能力（反地雷 "mine"、飛行 "fly"、反傷害壁 "dw"）、smart 的 why。全部用合成輸入（BoardDetections 手做、合成敵人與地形），
+能力（飛行 "fly"、反傷害壁 "dw"；舊代碼 "mine" 2026-12-11 起＝掃雷 ms，見 test_terrain_policy.py）、smart 的 why。全部用合成輸入（BoardDetections 手做、合成敵人與地形），
 只有 find_universal 需要一張真實截圖當底圖（tools/fixtures/bond/20261104-224806/iphone8/094.png，地形樣板比對用；不碰手機）。
 
 重點：
@@ -139,10 +139,15 @@ check("有等價的沒地雷路線：改選沒地雷的那條（平均踩雷變�
       mq(q1[0]["deg"]) < mq(q0[0]["deg"]) and abs((q1[0]["deg"] - q0[0]["deg"] + 180) % 360 - 180) >= 12
       and q1[0]["reach"] >= 0.8 and q1[0]["hits"] >= 1.0 and q1[0]["mine_hits"] < 0.2,
       (q0[0]["deg"], mq(q0[0]["deg"]), q1[0]))
-for sk in (("mine",), ("fly",)):
-    check(f"有能力 {sk[0]}（{'反地雷' if sk[0] == 'mine' else '飛行'}）：mines_of 是空的、plan 和沒有地雷逐位元相同",
-          RP.mines_of(MN, sk) == []
-          and json.dumps(RP.plan(START, [], foe, "pierce", ASP, "balance", field=F8, land=MN, skills=sk, robust=True)) == json.dumps(p0))
+check("有能力 fly（飛行）：mines_of 是空的、plan 和沒有地雷逐位元相同",
+      RP.mines_of(MN, ("fly",)) == []
+      and json.dumps(RP.plan(START, [], foe, "pierce", ASP, "balance", field=F8, land=MN, skills=("fly",), robust=True)) == json.dumps(p0))
+# 2026-12-11：舊代碼 "mine"（反地雷）＝掃雷 ms（ms/battle/skills.py）：地雷不扣分（mines_of 空的、沒有 mine_hits／gain），
+# 但會撿起來增傷（terrain_policy 的 damage_buff），所以 plan 和沒有地雷不再相同，多 ms_buff_hits（細節見 tools/test_terrain_policy.py）
+pm_ms = RP.plan(START, [], foe, "pierce", ASP, "balance", field=F8, land=MN, skills=("mine",), robust=True)
+check("有能力 mine（舊代碼＝掃雷）：mines_of 是空的、不扣分（沒有 mine_hits／gain），往上的線撿地雷增傷（ms_buff_hits > 0）",
+      RP.mines_of(MN, ("mine",)) == [] and "mine_hits" not in pm_ms[0] and "gain" not in pm_ms[0]
+      and pm_ms[0].get("ms_buff_hits", 0) > 0, pm_ms[:1])
 check("反傷害壁（dw）不會讓地雷失效", RP.mines_of(MN, ("dw",)) != [])
 # 起點就碰到的地雷：每個方向都一樣，不算
 MS0 = {"mines": [{"x": SU[0] + 30, "y": SU[1] - 20, "r": 28.0}]}
@@ -199,18 +204,20 @@ check("nominal：往上的標稱線 mine＝1；沒有地雷時 mine＝0、其他
 note = SM._land_note(MN, ())
 check("_land_note（模擬選線的層）：地雷 1 個已算進扣分", "地雷 1 個已算進扣分" in note, note)
 note_c = SM._land_note(dict(MN, damage_walls=[{"side": "top", "lo": 0.0, "hi": 750.0}]), (), "combo")
-check("_land_note（combo）：寫撞兩個隊友那層不看地雷、傷害壁，不說已算進扣分",
-      "撞兩個隊友那層不看" in note_c and "地雷 1 個" in note_c and "傷害壁 1 段" in note_c and "已算進扣分" not in note_c, note_c)
-check("_land_note：反地雷／飛行寫「不算」", "不算" in SM._land_note(MN, ("mine",)) and "不算" in SM._land_note(MN, ("fly",)))
+check("_land_note（combo）：寫撞兩個隊友那層只拿地雷、傷害壁排序，不說已算進扣分",
+      "撞兩個隊友那層只拿來排序" in note_c and "地雷 1 個" in note_c and "傷害壁 1 段" in note_c and "已算進扣分" not in note_c, note_c)
+check("_land_note：飛行寫「不算」；舊代碼 mine（＝掃雷）寫「掃雷：不扣分」",
+      "不算" in SM._land_note(MN, ("fly",)) and "有掃雷：不扣分" in SM._land_note(MN, ("mine",)), SM._land_note(MN, ("mine",)))
 check("_land_note：沒有地雷、傷害壁時不提", SM._land_note({"mines": [], "damage_walls": []}, ()) == "")
 b, w = SM.decide(foe, MN, "pierce", (), 1, {1: START}, F8, ASP)
 check("decide（BOSS 以外的單隻小怪＋地雷）：why 寫明地雷、選的線帶 mine_hits", b is not None and "地雷 1 個" in b["why"]
       and "mine_hits" in b, (w or (b and b["why"]))[:300])
-# combo 層：撞兩個隊友那層不看地雷／傷害壁，why 要誠實寫（不能說已算進扣分）
+# combo 層：撞兩個隊友那層不扣地雷／傷害壁分（2026-12-11 起只拿來排序），why 要誠實寫（不能說已算進扣分）
 cballs = {1: (375 / 750, 900 / 1334), 2: (375 / 750, 700 / 1334), 3: (375 / 750, 520 / 1334)}
 cb, cw = SM.decide(foe, MN, "pierce", (), 1, cballs, F8, ASP)
-check("combo 的 why：寫「撞兩個隊友那層不看地雷／傷害壁」、不說已算進扣分",
-      cb is not None and cb["mode"] == "combo" and "撞兩個隊友那層不看" in cb["why"] and "已算進扣分" not in cb["why"],
+check("combo 的 why：寫「撞兩個隊友那層只拿來排序」、不說已算進扣分；結果帶 mine_touch（只有正上方一條線，躲不掉）",
+      cb is not None and cb["mode"] == "combo" and "撞兩個隊友那層只拿來排序" in cb["why"] and "已算進扣分" not in cb["why"]
+      and cb.get("mine_touch") == 1,
       (cb and (cb["mode"], cb["why"][-200:])) or cw[:200])
 
 print("全部通過" if not bad else f"{bad} 項失敗")

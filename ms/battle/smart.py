@@ -259,14 +259,20 @@ def _r(v: Any, n: int = 2) -> float:
 
 
 def _land_note(land: Dict[str, Any], skills: Sequence[str], mode: str = "", applied: bool = True) -> str:
-    """模擬有算進去／沒算進去的地形，寫進 why。mode：這一發採用的模式；combo（撞兩個隊友）那層不看傷害壁、地雷，
-    所以那時傷害壁／地雷寫「撞兩個隊友那層不看」，不寫已算進扣分。applied：這條線的 plan 有沒有真的扣分（planner.plan 有扣分時
+    """模擬有算進去／沒算進去的地形，寫進 why（照 planner.terrain_policy：hazard／ignore／damage_buff／speed_buff）。
+    mode：這一發採用的模式；combo（撞兩個隊友）那層只拿傷害壁、地雷排序（避開沒有對應能力的、有增益的優先撿），不扣分，
+    所以那時寫「撞兩個隊友那層只拿來排序」，不寫已算進扣分。applied：這條線的 plan 有沒有真的扣分（planner.plan 有扣分時
     結果帶 gain；沒有＝扣分後沒有能用的線、改用不扣分的選線，或地雷都在起點就碰到），沒有時寫「這條線沒有扣分」。"""
     from ms.battle import planner as RP
+    from ms.battle import skills as SK
+    pol = RP.terrain_policy(skills)
+    sup_ms = SK.has(SK.normalize(skills), "super_ms")
     out: List[str] = []
     g = len(land.get("gravities") or ())
     if g:
-        out.append(f"重力護罩 {g} 個" + ("（有反重力，不算）" if "gravity" in skills else "已算進路程"))
+        out.append(f"重力護罩 {g} 個" + ({RP.IGNORE: "（有反重力，不算）",
+                                          RP.SPEED_BUFF: f"（有超反重力：不減速，第一次進圈剩下路程 ×{RP.SUPER_GRAV_DIST_MULT:g}）"}
+                                         .get(pol["gravity"], "已算進路程")))
     m = len(land.get("move_panels") or ())
     if m:
         out.append(f"移動板 {m} 個沒有模擬，路線經過會不準")
@@ -275,18 +281,22 @@ def _land_note(land: Dict[str, Any], skills: Sequence[str], mode: str = "", appl
         out.append(f"盾 {sh} 個已算進反射球的反彈（貫通穿過；框沒有校準、盾被打掉也還當成在）")
     dw = len(land.get("damage_walls") or ())
     mn = len(land.get("mines") or ())
-    no_mine = [s for s in RP.MINE_SKILLS if s in skills]
+    ms_zh = "超掃雷" if sup_ms else "掃雷"
     if mode == "combo" or not applied:
-        trap = ([f"傷害壁 {dw} 段" + ("（有反傷害壁）" if "dw" in skills else "")] if dw else []) + \
-               ([f"地雷 {mn} 個" + (f"（有{'反地雷' if 'mine' in no_mine else '飛行'}）" if no_mine else "")] if mn else [])
+        trap = ([f"傷害壁 {dw} 段" + {RP.IGNORE: "（有反傷害壁）", RP.DAMAGE_BUFF: "（有超反傷害壁）"}.get(pol["damage_wall"], "")] if dw else []) + \
+               ([f"地雷 {mn} 個" + {RP.IGNORE: "（有飛行）", RP.DAMAGE_BUFF: f"（有{ms_zh}）"}.get(pol["mine"], "")] if mn else [])
         if trap:
-            out.append("、".join(trap) + ("：撞兩個隊友那層不看（沒有扣分）" if mode == "combo" else "：這條線沒有扣分（不扣分的選線或地雷都在起點）"))
+            out.append("、".join(trap) + ("：撞兩個隊友那層只拿來排序（避開沒有對應能力的、有增益的優先撿，不扣分）" if mode == "combo"
+                                          else "：這條線沒有扣分（不扣分的選線或地雷都在起點）"))
         return "；".join(out)
     if dw:
-        out.append(f"傷害壁 {dw} 段" + ("（有反傷害壁，不算）" if "dw" in skills else f"已算進扣分（每撞一次 −{_dw_pen():g}）"))
+        out.append(f"傷害壁 {dw} 段" + {RP.IGNORE: "（有反傷害壁，不算）",
+                                        RP.DAMAGE_BUFF: f"（有超反傷害壁：不扣分，碰過之後打敵人 ×{RP.SUPER_DW_MULT:g}）"}
+                   .get(pol["damage_wall"], f"已算進扣分（每撞一次 −{_dw_pen():g}）"))
     if mn:
-        out.append(f"地雷 {mn} 個" + (f"（有{'反地雷' if 'mine' in no_mine else '飛行'}，不算）" if no_mine else
-                                      f"已算進扣分（每踩一個 −{RP.MINE_PENALTY:g}、一條路最多算 {RP.MINE_CAP} 個；起點就碰到的不算）"))
+        out.append(f"地雷 {mn} 個" + {RP.IGNORE: "（有飛行，不算）",
+                                      RP.DAMAGE_BUFF: f"（有{ms_zh}：不扣分，撿起後打敵人 ×{RP.MS_HIT_MULT:g}、最多帶 {RP.MS_MAX} 個）"}
+                   .get(pol["mine"], f"已算進扣分（每踩一個 −{RP.MINE_PENALTY:g}、一條路最多算 {RP.MINE_CAP} 個；起點就碰到的不算）"))
     return "；".join(out)
 
 
@@ -300,7 +310,7 @@ def _plan_path(start: Tuple[float, float], deg: float, targets: List[Dict[str, A
     """plan 選出的方向 → 指揮艙畫的線（和 tactics.plan_route 一樣，另外把重力護罩算進去）。球型未知時畫反射的。"""
     from ms.battle import planner as RP
     return RP.trace(start, deg, targets, "pierce" if kind == "pierce" else "bounce", aspect, field=field, land=land,
-                    skills=skills, gravities=RP.land_extra(land, skills)[0])
+                    skills=skills, gravities=RP._circles((land or {}).get("gravities", ()), None))     # 減速／無視／加速由 trace 照 terrain_policy 決定
 
 
 def path_len(path: Sequence[Tuple[float, float]], aspect: float) -> float:
@@ -332,7 +342,8 @@ def nominal(start: Tuple[float, float], deg: float, targets: List[Dict[str, Any]
     所以只算畫面上那條線上的碰撞（trace 最多 6 段，模擬不會算到畫出的線之後）。kind：pierce／bounce（球型未知時兩種各呼叫一次）。
     重力護罩**不再傳**：它只影響路程怎麼扣、不改方向，畫出的線已經停在重力扣完的地方；路程給的是幾何長度，再扣一次重力會比畫的線
     先停（kemono_boss1 第 3 顆 61°：畫的線離弱點 35u，帶重力重跑卻算 0 下）。
-    盾（反射球才彈開）、傷害壁、愛心（land 的 hearts）、地雷（land 的 mines；反地雷／飛行不算、起點就碰到的不算）也和 plan 一樣算。
+    盾（反射球才彈開）、傷害壁、愛心（land 的 hearts）、地雷（land 的 mines；飛行／掃雷不扣、起點就碰到的不算）也和 plan 一樣算。
+    增益型地形（掃雷、超反傷害壁）照路線順序重算，多 ms_buff／ms_picked、sdw_on／sdw_buff（有對應增益才有）。
     回 {hits（碰敵人次數）, boss（碰 BOSS 次數）, wp（弱點命中次數）, per（每隻敵人的碰撞次數，和 targets 同順序）,
     dw（撞傷害壁次數）, heart（吃到幾個愛心）, mine（踩到幾個地雷）}，全是 Python 數字。
     wp_all_enemies（multi_wp 用；預設關＝和以前逐字相同、沒有新鍵）：模擬同 plan(wp_all_enemies=True)，另外回 dwp（打到幾個不同弱點）、
@@ -344,16 +355,21 @@ def nominal(start: Tuple[float, float], deg: float, targets: List[Dict[str, Any]
     st = (min(max(sx, box[0]), box[1]), min(max(sy, box[2]), box[3]))
     boxes = [RP.box_of(e, aspect) for e in targets]
     isb = np.array([bool(e.get("boss")) for e in targets], bool)
-    blocks, holes, panels = RP.land_of(land, skills)
-    wv = RP.land_extra(land, skills)[1]
+    si = RP.sim_inputs(land, skills, st)      # 和 plan 同一份輸入（地形對策表）；重力圈不傳（見上），超反重力的加速也不重算
     hv = RP._circles(land.get("hearts", ()), None)
-    mns = [m for m in RP.mines_of(land, skills) if math.dist(st, m[:2]) > m[2] + RP.BALL_R]      # 同 plan：起點就碰到的不算
+    bf = {k: v for k, v in si["buffs"].items() if k != "grav"}
+    dg: Dict[str, Any] = {}
     r = RP._simulate(st, np.array([float(deg)]), 1, boxes, kind, box, path_len(path, aspect) + NOMINAL_SLACK_U,
-                     np.random.default_rng(0), dict(deg=0.0, pos=0.0, r=0.0), [], blocks + RP.shields_of(land, kind), holes, panels,
-                     RP.gates_of(land, skills), (), wv, isb, (), RP.dwalls_of(land, skills), hv, mns, wp_all_enemies=wp_all_enemies)
+                     np.random.default_rng(0), dict(deg=0.0, pos=0.0, r=0.0), [], si["blocks"] + RP.shields_of(land, kind), si["holes"],
+                     si["panels"], si["gates"], (), si["wv"], isb, (), si["dws"], hv, si["mns"], wp_all_enemies=wp_all_enemies,
+                     **({"buffs": bf, "diag": dg} if bf else {}))
+    wv = si["wv"]
     per = [int(round(float(h))) for h in r[0][0]]
     out = {"hits": int(sum(per)), "boss": int(sum(h for h, b in zip(per, isb) if b)), "wp": int(round(float(r[7][0]))), "per": per,
            "dw": int(round(float(r[8][0]))), "heart": int(r[9][0].sum()), "mine": int(r[10][0].sum())}
+    for k_, nk in (("ms_buff", "ms_buff"), ("ms_picked", "ms_picked"), ("dw_on", "sdw_on"), ("dw_buff", "sdw_buff")):
+        if k_ in dg:                          # 增益型地形（有才有這些鍵）：標稱線上掃雷增傷幾下、撿幾個；超反傷害壁有沒有蹭到、增傷幾下
+            out[nk] = int(round(float(dg[k_][0])))
     if wp_all_enemies:
         hosts = {j for j in RP.wp_hosts(wv, boxes) if j >= 0}
         out.update(dwp=int(r[11][0].sum()), de=sum(1 for h in per if h > 0), dte=sum(1 for j in hosts if per[j] > 0))
@@ -404,12 +420,12 @@ def _plan(start, allies, targets, kind, aspect, focus, field, land, skills, hear
     return [g for g in got if all(math.isfinite(g[k]) for k in ("deg", "score")) and g.get("gain", g["score"]) > 0]
 
 
-def _combo(start, allies_d, targets, kind, aspect, field, land, skills) -> Optional[Dict[str, Any]]:
+def _combo(start, allies_d, targets, kind, aspect, field, land, skills, why: Optional[List[str]] = None) -> Optional[Dict[str, Any]]:
     from ms.battle import planner as RP
     from ms.battle import tactics as TC
     if len(allies_d) < 2:
         return None
-    best = RP.combo(start, allies_d, targets, kind, aspect, field=field, land=land, skills=skills)
+    best = RP.combo(start, allies_d, targets, kind, aspect, field=field, land=land, skills=skills, why=why)
     if not best:
         return None
     return dict(best, path=TC.combo_path(start, best, targets, aspect, field, land, skills))
@@ -499,10 +515,15 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
             return ""
         return "；標稱線碰到倒數 1 威脅怪 " + "／".join((f"{KIND_ZH[k]} " if len(got) > 1 else "") + f"{c} 隻" for k, c in got.items())
 
+    def buff_tags(mode: str, p: Dict[str, Any], path: List[Tuple[float, float]]) -> str:
+        """這一發真的用上的增益（標稱線／撞隊友那段路線上）：「掃雷增傷」「超反傷先蹭牆」「超反重加速」。沒有增益時是空字串。"""
+        return _buff_tags(mode, p, path, land, skills, aspect)
+
     def done(mode: str, p: Dict[str, Any], why: str, path: List[Tuple[float, float]], target: Any = None,
              others: Sequence[Dict[str, Any]] = ()) -> Tuple[Optional[Dict[str, Any]], str]:
         note = _land_note(land, skills, mode, applied="gain" in p or not (RP.mines_of(land, skills) or RP.dwalls_of(land, skills)))
-        text = f"{head}：{'；'.join(tried) + '；' if tried else ''}{why}{nom_text(p)}{threat_text(mode, p)}" + (f"（{note}）" if note else "")
+        text = (f"{head}：{'；'.join(tried) + '；' if tried else ''}{why}{nom_text(p)}{threat_text(mode, p)}{buff_tags(mode, p, path)}"
+                + (f"（{note}）" if note else ""))
         out = dict(p, mode=mode, why=text, path=path, kind=kind or "unknown", me=me, targets=targets, target=target,
                    others=list(others), wps=list(wps), hits=p.get("hits", 0.0), boss=p.get("boss", 0.0))
         if not math.isfinite(out["deg"]):
@@ -519,9 +540,10 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
         if combo_tried:
             return None
         combo_tried.append(True)
-        c = _combo(start, allies_d, targets, kind, aspect, field, land, skills)
+        cw: List[str] = []
+        c = _combo(start, allies_d, targets, kind, aspect, field, land, skills, cw)
         if not c:
-            tried.append("撞兩個隊友找不到前後 1 度都穩的方向" if len(allies_d) >= 2 else "看到的隊友不到 2 顆，不能撞兩個")
+            tried.append(cw[0] if cw else "撞兩個隊友找不到前後 1 度都穩的方向" if len(allies_d) >= 2 else "看到的隊友不到 2 顆，不能撞兩個")
             return None
         who = "、".join(map(str, c["allies"]))
         return done("combo", c, f"{prefix}撞第 {who} 顆隊友觸發友情，{c['deg']:.1f}°（{TIER_ZH.get(c.get('tier'), '')}，"
@@ -758,6 +780,56 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
         if got:
             return got
     return None, head + "：" + "；".join(tried)
+
+
+def _buff_tags(mode: str, p: Dict[str, Any], path: Sequence[Tuple[float, float]], land: Dict[str, Any], skills: Sequence[str],
+               aspect: float) -> str:
+    """decide 的 why 標籤（2026-12-11，planner.terrain_policy 的增益型地形）：
+    - 「掃雷增傷」：標稱線（零誤差、畫出的那條）上掃雷／超掃雷的增傷真的發生（打到敵人時有存貨）；combo 看撞隊友那段撿到地雷。
+    - 「超反傷先蹭牆」：標稱線先碰傷害壁、之後打到敵人有增傷；combo 看撞隊友那段蹭到傷害壁。
+    - 「超反重加速」：畫出的線從外面進到重力圈（這一發的路程放大過）。
+    倍數都是暫定值。這顆球沒有增益型能力時一定是空字串（why 和以前一樣）。"""
+    from ms.battle import planner as RP
+    pol = RP.terrain_policy(skills)
+    if RP.DAMAGE_BUFF not in (pol["mine"], pol["damage_wall"]) and pol["gravity"] != RP.SPEED_BUFF:
+        return ""
+    tags: List[str] = []
+    if mode == "combo":
+        if p.get("buff_pick", 0) > 0:
+            if pol["mine"] == RP.DAMAGE_BUFF and land.get("mines"):
+                tags.append("掃雷增傷：撞隊友途中先撿地雷（之後打敵人增傷）")
+            if pol["damage_wall"] == RP.DAMAGE_BUFF and land.get("damage_walls"):
+                tags.append("超反傷先蹭牆：撞隊友途中先碰傷害壁")
+    else:
+        bk = ((p.get("nominal") or {}).get("by_kind") or {})
+        msb = max((v.get("ms_buff", 0) for v in bk.values()), default=0)
+        if msb:
+            pk = max((v.get("ms_picked", 0) for v in bk.values()), default=0)
+            tags.append(f"掃雷增傷：標稱線" + (f"先撿 {pk} 個地雷，" if pk else "帶著開場存貨，") + f"打敵人增傷 {msb} 下（×{RP.MS_HIT_MULT:g}）")
+        sdb = max((v.get("sdw_buff", 0) for v in bk.values()), default=0)
+        if sdb:
+            tags.append(f"超反傷先蹭牆：標稱線先碰傷害壁，之後打敵人增傷 {sdb} 下（×{RP.SUPER_DW_MULT:g}）")
+    if pol["gravity"] == RP.SPEED_BUFF and path and _enters_circle(path, land.get("gravities") or (), aspect):
+        tags.append(f"超反重加速：線進重力圈後剩下路程 ×{RP.SUPER_GRAV_DIST_MULT:g}")
+    return "".join(f"［{t}］" for t in tags)
+
+
+def _enters_circle(path: Sequence[Tuple[float, float]], circles: Sequence[Any], aspect: float) -> bool:
+    """畫出的線（遊戲座標）有沒有在某一段從外面進到任何一個圈（u）裡（同 planner 的超反重力：起點在圈裡不算，離開後再進去算）。"""
+    from ms.battle import planner as RP
+    cs = RP._circles(circles, None)
+    pts = [RP.to_u(x, y, aspect) for x, y in path]
+    for a, b in zip(pts, pts[1:]):
+        L = math.dist(a, b)
+        if L < 1e-9:
+            continue
+        vx, vy = (b[0] - a[0]) / L, (b[1] - a[1]) / L
+        for gx, gy, gr in cs:
+            m = (gx - a[0]) * vx + (gy - a[1]) * vy
+            q = m * m - ((gx - a[0]) ** 2 + (gy - a[1]) ** 2 - gr * gr)
+            if q > 0 and 0 < m - math.sqrt(q) < L:
+                return True
+    return False
 
 
 def _wf_skip(boss: bool, wps: Sequence[Any], kind: str) -> str:

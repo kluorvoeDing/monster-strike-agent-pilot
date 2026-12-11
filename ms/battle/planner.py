@@ -77,6 +77,43 @@ DW_PENALTY = 3.0
 # 起點就碰到的地雷（每個方向都一樣，排序沒有資訊）不算。
 MINE_PENALTY = 1.0
 MINE_CAP = 4
+# ---------- 地形對策表（terrain_policy，2026-12-11）：每種地形對這顆球是 hazard（照舊扣分／物理）、ignore（沒事）、
+# damage_buff（碰了打敵人更痛，順序有關）、speed_buff（碰了跑更遠）。能力代碼見 ms/battle/skills.py。下面的倍數都是**暫定值，沒有實測**：
+# - 掃雷（ms）：沿路撿地雷存著（carried，開場 0、最多 MS_MAX 個），之後打到敵人／BOSS 時有存貨就用掉 1 個、那一下 ×MS_HIT_MULT。
+#   超掃雷（super_ms）：開場就帶滿 MS_MAX 個（前 4 下直接增傷），沿路撿地雷補滿。
+#   打完最後一下之後才撿的地雷只給 MS_STORE_BONUS（每個；只在這條線至少碰到 1 隻敵人時給）：存著下一發用，不能比打到目標重要。
+# - 超反傷害壁（super_dw）：碰到任何一段傷害壁之前打敵人照常；碰過之後每一下敵人／BOSS（含弱點）×SUPER_DW_MULT；傷害壁不扣分。
+# - 超反重力（super_gravity）：重力圈不減速；每一發第一次從外面進到圈裡，剩下的路程 ×SUPER_GRAV_DIST_MULT（一發只一次）。
+#   super_decel（減速壁）保留同一個公式，減速壁還沒有偵測，表上只有對策、沒有模擬。
+MS_HIT_MULT = 1.6             # 暫定
+MS_MAX = 4
+MS_STORE_BONUS = 0.05         # 暫定：每個存著的地雷加的分（balance 碰一隻小怪 1.0）
+SUPER_DW_MULT = 1.3           # 暫定
+SUPER_GRAV_DIST_MULT = 1.35   # 暫定
+HAZARD, IGNORE, DAMAGE_BUFF, SPEED_BUFF = "hazard", "ignore", "damage_buff", "speed_buff"
+# 地形 → (增益型能力, 增益種類, 無視型能力)。同時有增益型和無視型（例如飛行＋掃雷）時增益優先（暫定，實際很少見）。
+# super_warp／super_wall 的物理和反傳送／反轉送牆一樣（增益部分不模擬）。
+POLICY_RULES = {
+    "gravity": (("super_gravity",), SPEED_BUFF, ("gravity",)),
+    "damage_wall": (("super_dw",), DAMAGE_BUFF, ("dw",)),
+    "mine": (("ms", "super_ms"), DAMAGE_BUFF, ("fly",)),
+    "warp": ((), IGNORE, ("warp", "super_warp")),
+    "block": ((), IGNORE, ("block",)),
+    "transfer_wall": ((), IGNORE, ("wall", "super_wall")),
+    "decel": (("super_decel",), SPEED_BUFF, ("decel",)),       # 減速壁：還沒有偵測、沒有模擬，只列對策
+}
+
+
+def terrain_policy(skills: Sequence[str] = ()) -> Dict[str, str]:
+    """這顆球的能力（任何代碼都先 skills.normalize：舊代碼 mine＝ms、認不得的丟掉）→ {地形: hazard／ignore／damage_buff／speed_buff}。
+    地形：gravity 重力圈、damage_wall 傷害壁、mine 地雷、warp 傳送洞、block 方塊、transfer_wall 轉送牆、decel 減速壁（保留）。
+    模擬（_simulate、trace、combo）只看這張表，不再各自寫 if "xxx" in skills。"""
+    from ms.battle import skills as SK
+    sk = set(SK.normalize(skills))
+    out: Dict[str, str] = {}
+    for t, (buff, kind_, ign) in POLICY_RULES.items():
+        out[t] = kind_ if sk.intersection(buff) else IGNORE if sk.intersection(ign) else HAZARD
+    return out
 REFINE = 24                   # 進第二輪重算的方向數
 NOISE = dict(deg=0.5, pos=14.0, r=8.0,     # 角度（度）、敵人位置與半徑（u）的標準差
              r_onnx=25.0)                  # 沒有錄影校準 hit 的 ONNX BOSS（view.onnx_bosses，src="onnx"）用的半徑標準差（u）
@@ -156,7 +193,9 @@ SIDES = ("left", "right", "top", "bottom")
 
 def gates_of(land: Optional[Dict[str, Any]], skills: Sequence[str] = ()) -> List[Tuple[int, float, float]]:
     """轉送牆 → [(第幾面：0 左、1 右、2 上、3 下, 從, 到)]；有反轉送牆就是空的。"""
-    return [] if "wall" in skills else [(SIDES.index(s), float(a), float(b)) for s, a, b in (land or {}).get("walls", ())]
+    if terrain_policy(skills)["transfer_wall"] != HAZARD:
+        return []
+    return [(SIDES.index(s), float(a), float(b)) for s, a, b in (land or {}).get("walls", ())]
 
 
 def _in_len(a: Any, b: Any, t: Any) -> Any:
@@ -185,7 +224,8 @@ def wp_hosts(wps: Sequence[Any], boxes: Sequence[Any]) -> List[int]:
 
 
 def _simulate(start, degs, per, boxes, kind, box, path_u, rng, noise, allies, blocks=(), holes=(), panels=(), gates=(),
-              gravities=(), weakpoints=(), bosses=(), loose=(), dwalls=(), hearts=(), mines=(), wp_all_enemies=False):
+              gravities=(), weakpoints=(), bosses=(), loose=(), dwalls=(), hearts=(), mines=(), wp_all_enemies=False,
+              buffs=None, diag=None):
     """每個方向各模擬 per 條。每個方向都用同一組誤差（角度、敵人位置、路程）：比較的是方向，不是誰剛好抽到好運氣
     （2026-11-30 審查：每個方向各抽各的時，只換亂數種子，15 張裡有 9 張的第一名差 30 度以上）。
     blocks：要彈開的方塊（矩形）；holes：碰到就停的洞 (x, y, r)；panels：弱點板 (x, y, 半寬)；gates：碰到就停的轉送牆（gates_of）。
@@ -200,6 +240,13 @@ def _simulate(start, degs, per, boxes, kind, box, path_u, rng, noise, allies, bl
     wp_all_enemies（2026-12-10，預設關＝逐位元不變）：反射球撞到「任何」敵人（不只 BOSS）的瞬間，球心離「這隻敵人的弱點」（wp_hosts，
     用沒加誤差的框配對）<= r + BALL_R 也算一次弱點側命中（BOSS 照舊看所有弱點）；同一段「進到 r 以內」和「撞敵人」只算一次（同 BOSS 規則）。
     開的時候回傳多第 12 個：每條碰過哪些弱點（(n, 弱點數) 真假值，進圈或弱點側都算），算「不同弱點幾個」用。不抽新的亂數。
+    buffs（2026-12-11，buffs_of；None／空＝一行都不多跑、逐位元不變）：增益型地形，**照路線順序**算——
+    mines＋ms_start：掃雷，段內新撿到的地雷先加進存貨（最多 MS_MAX），段尾撞到敵人時有存貨就用掉 1 個、那一下的加權命中 ×MS_HIT_MULT；
+    dwalls：超反傷害壁，撞到其中一段之後（之後的段）每一下敵人 ×SUPER_DW_MULT；
+    grav：超反重力，每條第一次從外面進圈時剩下的路程 ×SUPER_GRAV_DIST_MULT（在算這一段多長之前放大）。
+    增益只乘在加權命中（第 7 個回傳值，plan 的 avg 用）上，碰撞次數不變（門檻看的次數不受影響）。不抽新的亂數。
+    diag：給 dict 時寫入每條的增益紀錄（有對應增益才寫）：ms_buff（掃雷增傷幾下）、ms_picked（撿了幾個）、ms_left（最後還存幾個）、
+    dw_on（碰過傷害壁沒有）、dw_buff（超反傷害壁增傷幾下）、wp_dw（碰過傷害壁之後的弱點命中次數）、grav_boost（有沒有加速）。回傳值不變。
     回傳 (每條對每個敵人的碰撞次數, 每條碰到的隊友, 停下來的位置, 碰敵人前的路程, 敵人框的中心, 大小, 每條對每個敵人的加權碰撞,
     每條的弱點命中次數, 每條撞傷害壁的次數, 每條吃到的愛心, 每條踩到的地雷（(n, 地雷數) 真假值）)。"""
     import numpy as np
@@ -244,6 +291,33 @@ def _simulate(start, degs, per, boxes, kind, box, path_u, rng, noise, allies, bl
     hhit = np.zeros((n, len(hv)), bool)
     mv_ = np.array(mines, float).reshape(-1, 3)
     mhit = np.zeros((n, len(mv_)), bool)
+    bf = buffs or {}
+    ms_on = "ms_start" in bf                 # 掃雷／超掃雷（增益型地雷）
+    sdw = list(bf.get("dwalls") or ())       # 超反傷害壁
+    bgv = np.array(bf.get("grav") or (), float).reshape(-1, 3)      # 超反重力
+    if ms_on:
+        bmv = np.array(bf.get("mines") or (), float).reshape(-1, 3)
+        bmhit = np.zeros((n, len(bmv)), bool)
+        carried = np.full(n, float(bf.get("ms_start", 0)))
+        picked, msb = np.zeros(n), np.zeros(n)
+    if sdw:
+        dw_on, dwb, wpb = np.zeros(n, bool), np.zeros(n), np.zeros(n)
+    if len(bgv):
+        gdone = np.zeros(n, bool)
+
+    def boost(ii: Any) -> Any:
+        """第 ii 條（不重複的列號）這一下的增益倍數；掃雷順便用掉存貨。沒有增益時是 1。"""
+        mul = np.ones(len(ii))
+        if ms_on and len(ii):
+            use = carried[ii] > 0
+            mul = np.where(use, mul * MS_HIT_MULT, mul)
+            carried[ii] -= use
+            msb[ii] += use
+        if sdw and len(ii):
+            on = dw_on[ii]
+            mul = np.where(on, mul * SUPER_DW_MULT, mul)
+            dwb[ii] += on
+        return mul
     bm = np.zeros(ke, bool)
     if len(bosses):
         bm[:] = np.asarray(bosses, bool).reshape(-1)[:ke]
@@ -270,7 +344,7 @@ def _simulate(start, degs, per, boxes, kind, box, path_u, rng, noise, allies, bl
                 continue
             v[back] -= 2 * dot[back, None] * nv[back]
             hits[back, j] += 1
-            whits[back, j] += DRY if len(pn) else 1.0      # 起點還沒踩到任何弱點板
+            whits[back, j] += (DRY if len(pn) else 1.0) * (boost(np.flatnonzero(back)) if bf else 1.0)     # 起點還沒踩到任何弱點板
             first[back] = 0.0
             if side_wp and bm[j] and not wp_all_enemies:
                 near_wp = (((p[:, None, :] - wv[None, :, :2]) ** 2).sum(2) <= (wv[None, :, 2] + BALL_R) ** 2).any(1)
@@ -290,6 +364,19 @@ def _simulate(start, degs, per, boxes, kind, box, path_u, rng, noise, allies, bl
             tx = np.where(v[:, 0] > 1e-9, (x1 - p[:, 0]) / v[:, 0], np.where(v[:, 0] < -1e-9, (x0 - p[:, 0]) / v[:, 0], np.inf))
             ty = np.where(v[:, 1] > 1e-9, (y1 - p[:, 1]) / v[:, 1], np.where(v[:, 1] < -1e-9, (y0 - p[:, 1]) / v[:, 1], np.inf))
         tx, ty = np.maximum(tx, 0), np.maximum(ty, 0)
+        if len(bgv):                          # 超反重力：這一段（撞牆／敵人之前）會從外面進圈 → 先放大剩下的路程（每條一次）
+            tf = np.minimum(tx, ty)
+            if k:
+                tf = np.minimum(tf, np.where(inside, np.inf, _enter(p[:, None, :] - C, v[:, None, :], R)).min(1))
+            dg_ = bgv[None, :, :2] - p[:, None, :]
+            mg_ = (dg_ * v[:, None, :]).sum(2)
+            qg_ = mg_ * mg_ - ((dg_ ** 2).sum(2) - bgv[None, :, 2] ** 2)
+            en_ = mg_ - np.sqrt(np.maximum(qg_, 0))
+            en_ = np.where((qg_ > 0) & (en_ > 0), en_, np.inf).min(1)
+            go = live & ~gdone & (en_ < tf) & (en_ < left)
+            ef = np.where(go, en_, 0.0)       # 沒進圈的是 inf，先換掉免得 inf－inf
+            left = np.where(go, ef + (left - ef) * SUPER_GRAV_DIST_MULT, left)
+            gdone |= go
         t = np.minimum(np.minimum(tx, ty), left)
         which = np.full(n, -1)
         if k:
@@ -341,6 +428,16 @@ def _simulate(start, degs, per, boxes, kind, box, path_u, rng, noise, allies, bl
             dm = mv_[None, :, :2] - p[:, None, :]
             s = np.clip((dm * v[:, None, :]).sum(2), 0, t[:, None])
             mhit |= (((dm - s[:, :, None] * v[:, None, :]) ** 2).sum(2) <= (BALL_R + mv_[None, :, 2]) ** 2) & live[:, None]
+        if ms_on and len(bmv):                # 掃雷：這一段撿到的新地雷先存起來（段尾才撞敵人，順序對）
+            dm = bmv[None, :, :2] - p[:, None, :]
+            s = np.clip((dm * v[:, None, :]).sum(2), 0, t[:, None])
+            got_ = (((dm - s[:, :, None] * v[:, None, :]) ** 2).sum(2) <= (BALL_R + bmv[None, :, 2]) ** 2) & live[:, None] & ~bmhit
+            bmhit |= got_
+            nk = got_.sum(1)
+            picked += nk
+            carried = np.minimum(float(MS_MAX), carried + nk)
+        if sdw:
+            w0 = wph.copy()
         if len(wv):                           # 弱點：這一段起點在外、途中進到 r 以內，算一次
             dw = wv[None, :, :2] - p[:, None, :]
             s = np.clip((dw * v[:, None, :]).sum(2), 0, t[:, None])
@@ -364,6 +461,8 @@ def _simulate(start, degs, per, boxes, kind, box, path_u, rng, noise, allies, bl
             hb[hb] = bm[which[hb]]
             near_wp = ((((p[:, None, :] - wv[None, :, :2]) ** 2).sum(2)) <= (wv[None, :, 2] + BALL_R) ** 2).any(1)
             wph += np.maximum(wseg, (hb & near_wp).astype(float))
+        if sdw:                               # 碰過傷害壁之後的弱點命中（這一段的撞牆在下面才算，順序對）
+            wpb += (wph - w0) * dw_on
         if len(gv):
             left = np.where(gstop, 0.0, left - (t + (GRAV_DRAG - 1) * _in_len(ga, gb, t)))
         else:
@@ -378,6 +477,9 @@ def _simulate(start, degs, per, boxes, kind, box, path_u, rng, noise, allies, bl
         for side, lo, hi in dwalls:           # 傷害壁：照樣反彈，只數撞幾次（同轉送牆的判斷）
             k_, on = (0, hx) if side < 2 else (1, hy)
             dwh += on & ((v[:, k_] > 0) == (side % 2 == 1)) & (p[:, 1 - k_] >= lo) & (p[:, 1 - k_] <= hi)
+        for side, lo, hi in sdw:              # 超反傷害壁：撞到之後才增傷（這一段已經結束，撞敵人在之後的段）
+            k_, on = (0, hx) if side < 2 else (1, hy)
+            dw_on |= on & ((v[:, k_] > 0) == (side % 2 == 1)) & (p[:, 1 - k_] >= lo) & (p[:, 1 - k_] <= hi)
         v[hx, 0] *= -1
         v[hy, 1] *= -1
         if k:
@@ -387,7 +489,8 @@ def _simulate(start, degs, per, boxes, kind, box, path_u, rng, noise, allies, bl
                 foe = e < ke
                 hits[i[foe], e[foe]] += 1
                 c_ = step[i[foe]].sum(1)
-                whits[i[foe], e[foe]] += np.where(c_ > 0, 1 + STEP * (np.minimum(c_, MAX_STEP) - 1), DRY) if len(pn) else 1.0
+                whits[i[foe], e[foe]] += (np.where(c_ > 0, 1 + STEP * (np.minimum(c_, MAX_STEP) - 1), DRY) if len(pn) else 1.0) * \
+                    (boost(i[foe]) if bf else 1.0)
                 first[i[foe]] = np.minimum(first[i[foe]], gone[i[foe]])
                 thru = foe & (kind == "pierce")
                 inside[i[thru], e[thru]] = True
@@ -401,6 +504,13 @@ def _simulate(start, degs, per, boxes, kind, box, path_u, rng, noise, allies, bl
                 out = _gap(p[:, None, :] - C, R) > 1.0
                 moving = which[:, None] != np.arange(k)[None]
                 inside &= ~(out & moving)
+    if isinstance(diag, dict):
+        if ms_on:
+            diag.update(ms_buff=msb, ms_picked=picked, ms_left=carried)
+        if sdw:
+            diag.update(dw_on=dw_on, dw_buff=dwb, wp_dw=wpb)
+        if len(bgv):
+            diag["grav_boost"] = gdone
     if wp_all_enemies:
         return hits[:, :ke], ahit, p, first, C, R, whits[:, :ke], wph, dwh, hhit, mhit, wpd
     return hits[:, :ke], ahit, p, first, C, R, whits[:, :ke], wph, dwh, hhit, mhit
@@ -424,10 +534,10 @@ def _circles(items: Any, r: Optional[float]) -> List[Tuple[float, float, float]]
 
 
 def land_extra(land: Optional[Dict[str, Any]], skills: Sequence[str] = ()) -> Tuple[List[Tuple[float, float, float]], List[Tuple[float, float, float]]]:
-    """terrain.find_universal() 的新鍵（像素＝u）＋這顆球的能力 → (重力護罩 [(x, y, r)], 弱點 [(x, y, WP_R)])。
-    有「反重力」（"gravity"）的球，重力護罩是空的。land_of 的回傳不動（很多地方解包成三個）。"""
+    """terrain.find_universal() 的新鍵（像素＝u）＋這顆球的能力 → (會減速的重力護罩 [(x, y, r)], 弱點 [(x, y, WP_R)])。
+    重力圈對這顆球不是 hazard（反重力無視、超反重力是加速，見 buffs_of）時是空的。land_of 的回傳不動（很多地方解包成三個）。"""
     land = land or {}
-    return ([] if "gravity" in skills else _circles(land.get("gravities", ()), None),
+    return ([] if terrain_policy(skills)["gravity"] != HAZARD else _circles(land.get("gravities", ()), None),
             _circles([{"x": q.get("x"), "y": q.get("y")} for q in land.get("weakpoints", ()) if isinstance(q, dict)], WP_R))
 
 
@@ -448,9 +558,15 @@ def shields_of(land: Optional[Dict[str, Any]], kind: str) -> List[Tuple[float, f
 
 
 def dwalls_of(land: Optional[Dict[str, Any]], skills: Sequence[str] = ()) -> List[Tuple[int, float, float]]:
-    """傷害壁 → [(第幾面：0 左、1 右、2 上、3 下, 從, 到)]（u）；有「反傷害壁」（"dw"）就是空的。認不得的面、不是數字的略過。"""
-    if "dw" in skills:
+    """會扣分的傷害壁 → [(第幾面：0 左、1 右、2 上、3 下, 從, 到)]（u）；傷害壁對這顆球不是 hazard（反傷害壁、超反傷害壁）就是空的。
+    認不得的面、不是數字的略過。超反傷害壁要的位置用 wall_segs。"""
+    if terrain_policy(skills)["damage_wall"] != HAZARD:
         return []
+    return wall_segs(land)
+
+
+def wall_segs(land: Optional[Dict[str, Any]]) -> List[Tuple[int, float, float]]:
+    """land 的 damage_walls → [(第幾面, 從, 到)]（u），不看能力。"""
     out: List[Tuple[int, float, float]] = []
     for q in (land or {}).get("damage_walls", ()) or ():
         try:
@@ -462,22 +578,63 @@ def dwalls_of(land: Optional[Dict[str, Any]], skills: Sequence[str] = ()) -> Lis
     return out
 
 
-MINE_SKILLS = ("mine", "fly")     # 反地雷（踩到會撿起來、不扣血）、飛行（不會踩到）：地雷一律無視
-
-
 def mines_of(land: Optional[Dict[str, Any]], skills: Sequence[str] = ()) -> List[Tuple[float, float, float]]:
-    """terrain.find_universal 的 mines（u）→ [(x, y, r)]；有「反地雷」（"mine"）或「飛行」（"fly"）就是空的。不是數字、r <= 0 的略過。"""
-    if any(s in skills for s in MINE_SKILLS):
+    """會扣分的地雷：terrain.find_universal 的 mines（u）→ [(x, y, r)]；地雷對這顆球不是 hazard（飛行無視、掃雷／超掃雷是增益，
+    見 buffs_of；舊代碼 mine＝掃雷）就是空的。不是數字、r <= 0 的略過。"""
+    if terrain_policy(skills)["mine"] != HAZARD:
         return []
     return _circles((land or {}).get("mines", ()) or (), None)
 
 
+def buffs_of(land: Optional[Dict[str, Any]], skills: Sequence[str] = (), start: Optional[Tuple[float, float]] = None,
+             gravities: Sequence[Any] = ()) -> Dict[str, Any]:
+    """增益型地形（terrain_policy 的 damage_buff／speed_buff）→ _simulate 的 buffs。沒有任何增益要算時是空 dict（模擬一行都不多跑）。
+    - mines／ms_start：掃雷撿的地雷 [(x, y, r)]（起點就碰到的不算，同 hazard）、開場存貨（超掃雷 MS_MAX，掃雷 0）。
+      掃雷但場上沒有地雷時不放（沒有東西可撿）；超掃雷沒有地雷也放（開場就有存貨）。
+    - dwalls：超反傷害壁要碰的傷害壁 [(第幾面, 從, 到)]。
+    - grav：超反重力加速的重力圈 [(x, y, r)]（gravities 有給就用它，沒給讀 land 的 gravities，同 plan）。"""
+    from ms.battle import skills as SK
+    pol = terrain_policy(skills)
+    land = land or {}
+    out: Dict[str, Any] = {}
+    if pol["mine"] == DAMAGE_BUFF:
+        mns = _circles(land.get("mines", ()) or (), None)
+        if start is not None:
+            mns = [m for m in mns if math.dist(start, m[:2]) > m[2] + BALL_R]
+        sup = SK.has(SK.normalize(skills), "super_ms")
+        if mns or sup:
+            out.update(mines=mns, ms_start=MS_MAX if sup else 0)
+    if pol["damage_wall"] == DAMAGE_BUFF:
+        dws = wall_segs(land)
+        if dws:
+            out["dwalls"] = dws
+    if pol["gravity"] == SPEED_BUFF:
+        gv = _circles(gravities, None) or _circles(land.get("gravities", ()), None)
+        if gv:
+            out["grav"] = gv
+    return out
+
+
+def sim_inputs(land: Optional[Dict[str, Any]], skills: Sequence[str], start: Tuple[float, float],
+               gravities: Sequence[Any] = (), weakpoints: Sequence[Any] = ()) -> Dict[str, Any]:
+    """plan 和 smart.nominal 共用的模擬輸入（start：夾進牆內的起點，u）：blocks／holes／panels（land_of）、gates、gv（會減速的重力圈）、
+    wv（弱點）、dws（會扣分的傷害壁）、mns（會扣分的地雷，起點就碰到的不算）、buffs（buffs_of）。盾看球型，呼叫端自己加（shields_of）。"""
+    blocks, holes, panels = land_of(land, skills)
+    lg, lw = land_extra(land, skills)
+    gv = (_circles(gravities, None) or lg) if terrain_policy(skills)["gravity"] == HAZARD else []
+    return dict(blocks=blocks, holes=holes, panels=panels, gates=gates_of(land, skills), gv=gv,
+                wv=_circles(weakpoints, WP_R) or lw, dws=dwalls_of(land, skills),
+                mns=[m for m in mines_of(land, skills) if math.dist(start, m[:2]) > m[2] + BALL_R],
+                buffs=buffs_of(land, skills, start, gravities))
+
+
 def land_of(land: Optional[Dict[str, Any]], skills: Sequence[str] = ()) -> Tuple[List[Any], List[Any], List[Any]]:
-    """terrain.find() 的結果（像素）＋這顆球的能力（"block" 反方塊、"warp" 反傳送）→ (方塊, 洞, 亮著的弱點板)。"""
+    """terrain.find() 的結果（像素）＋這顆球的能力（terrain_policy：block 反方塊、warp／super_warp 反傳送）→ (方塊, 洞, 亮著的弱點板)。"""
     from ms.battle import terrain as TR
     land = land or {}
-    return ([] if "block" in skills else [(b["x"], b["y"], TR.BLOCK_H, TR.BLOCK_H) for b in land.get("blocks", ())],
-            [] if "warp" in skills else [(h["x"], h["y"], TR.HOLE_R) for h in land.get("holes", ())],
+    pol = terrain_policy(skills)
+    return ([] if pol["block"] != HAZARD else [(b["x"], b["y"], TR.BLOCK_H, TR.BLOCK_H) for b in land.get("blocks", ())],
+            [] if pol["warp"] != HAZARD else [(h["x"], h["y"], TR.HOLE_R) for h in land.get("holes", ())],
             [(q["x"], q["y"], TR.PANEL_H) for q in land.get("panels", ()) if q.get("lit", True)])
 
 
@@ -485,8 +642,9 @@ def trace(start: Tuple[float, float], deg: float, enemies: List[Dict[str, float]
           max_hits: int = 6, field: Sequence[float] = FIELD, path_u: float = PATH_U, land: Optional[Dict[str, Any]] = None,
           skills: Sequence[str] = (), box_scale: float = 1.0, gravities: Sequence[Any] = ()) -> List[Tuple[float, float]]:
     """理想路線（不加誤差）的轉折點，遊戲座標。給指揮艙畫線用：碰到第一隻敵人之後只是參考。box_scale 見 box_of。
-    gravities：重力護罩 {x, y, r} 或 (x, y, r)（u），圈內路程以 GRAV_DRAG 倍扣（有 "gravity" 能力就無視）。
-    **不會**自己從 land 讀（combo 等用 land 呼叫的地方行為不變）；要算就傳 land_extra(land, skills)[0]。"""
+    gravities：重力護罩 {x, y, r} 或 (x, y, r)（u），照 terrain_policy：hazard 圈內路程以 GRAV_DRAG 倍扣、ignore（反重力）無視、
+    speed_buff（超反重力）不減速，第一次從外面進圈時剩下的路程 ×SUPER_GRAV_DIST_MULT（同 _simulate 的 buffs["grav"]）。
+    **不會**自己從 land 讀（combo 等用 land 呼叫的地方行為不變）；要算就傳 land 的 gravities（smart._plan_path）。"""
     x0, x1, y0, y1 = bounds(aspect, field)
     px, py = to_u(*start, aspect)
     px, py = min(max(px, x0), x1), min(max(py, y0), y1)
@@ -494,7 +652,9 @@ def trace(start: Tuple[float, float], deg: float, enemies: List[Dict[str, float]
     import numpy as np
     blocks, holes, _ = land_of(land, skills)
     gates = gates_of(land, skills)
-    gv = [] if "gravity" in skills else _circles(gravities, None)
+    gpol = terrain_policy(skills)["gravity"]
+    gv = _circles(gravities, None) if gpol == HAZARD else []
+    boost = _circles(gravities, None) if gpol == SPEED_BUFF else []      # 超反重力：一發只加速一次
     es = ([box_of(e, aspect, box_scale) for e in enemies] if kind == "bounce" else []) + blocks + shields_of(land, kind)
     # 起點已經在框裡（ONNX 框估大、反射球貼著 BOSS 停下）：那幾個框先不算，球第一次離開（離邊 > 1u）後恢復成正常反彈體。
     # 和 _simulate 的 inside 同一個判斷（起點 _gap < 0、段尾 _gap > 1 清掉），畫的線＝模擬計分的線。
@@ -513,6 +673,20 @@ def trace(start: Tuple[float, float], deg: float, enemies: List[Dict[str, float]
     while left > 1 and n < max_hits:
         tx = (x1 - px) / vx if vx > 1e-9 else (x0 - px) / vx if vx < -1e-9 else math.inf
         ty = (y1 - py) / vy if vy > 1e-9 else (y0 - py) / vy if vy < -1e-9 else math.inf
+        if boost:                               # 超反重力：這一段（撞牆／敵人之前）會從外面進圈 → 剩下的路程放大（一發一次）
+            tf = min(max(tx, 0), max(ty, 0))
+            for j, b in enumerate(es):
+                if j not in skip:
+                    d, h = np.array([px - b[0], py - b[1]]), np.array(b[2:])
+                    tf = min(tf, float(_enter(d, np.array([vx, vy]), h)) if float(_gap(d, h)) >= -0.5 else math.inf)
+            ent = math.inf
+            for gx, gy, gr in boost:
+                m = (gx - px) * vx + (gy - py) * vy
+                q = m * m - ((gx - px) ** 2 + (gy - py) ** 2 - gr * gr)
+                if q > 0 and m - math.sqrt(q) > 0:
+                    ent = min(ent, m - math.sqrt(q))
+            if ent < tf and ent < left:
+                left, boost = ent + (left - ent) * SUPER_GRAV_DIST_MULT, []
         t, hit = min(max(tx, 0), max(ty, 0), left), None
         for j, b in enumerate(es):
             if j in skip:
@@ -604,7 +778,10 @@ def plan(me: Tuple[float, float], allies: List[Tuple[float, float]], enemies: Li
     「分數 <= 0 不收」看的是 gain（扣分只影響排序、不擋線），所以 score 可能 <= 0。都沒有時逐位元不變。
     wp_all_enemies（2026-12-10，預設關＝輸出逐位元不變、沒有新鍵）：反射球撞任何敵人時看那隻自己的弱點側（_simulate、wp_hosts）；
     結果多 distinct_wp（平均碰到幾個「不同」弱點）、distinct_enemies（平均碰到幾隻「不同」敵人），robust 時再多
-    p25_distinct_wp／p25_distinct_enemies。FOCUS 有 "dwp"／"de" 權重（multi_wp）時每條加 不同弱點數×dwp＋不同敵人數×de。"""
+    p25_distinct_wp／p25_distinct_enemies。FOCUS 有 "dwp"／"de" 權重（multi_wp）時每條加 不同弱點數×dwp＋不同敵人數×de。
+    地形對策表（terrain_policy，2026-12-11）：skills 讓地形變成增益時（掃雷／超掃雷、超反傷害壁、超反重力；buffs_of），增傷照路線順序
+    乘在加權命中上（_simulate 的 buffs），所以「先撿地雷／先蹭傷害壁再打 BOSS」的線分數自然較高；結果多 ms_buff_hits／mines_picked、
+    sdw_hits／sdw_touch、grav_boost（平均）。skills 沒有增益型能力（或場上沒有對應地形）時逐位元不變。"""
     import numpy as np
     if not enemies:
         return []
@@ -621,25 +798,25 @@ def plan(me: Tuple[float, float], allies: List[Tuple[float, float]], enemies: Li
         return []
     nz = {**NOISE, **(noise or {})}
     kinds = [kind] if kind in KINDS else list(KINDS)
-    blocks, holes, panels = land_of(land, skills)
-    gates = gates_of(land, skills)
-    lg, lw = land_extra(land, skills)
-    gv = [] if "gravity" in skills else (_circles(gravities, None) or lg)
-    wv = _circles(weakpoints, WP_R) or lw
+    si = sim_inputs(land, skills, start, gravities, weakpoints)        # 和 smart.nominal 同一份（地形對策表 terrain_policy）
+    blocks, holes, panels, gates, gv, wv = si["blocks"], si["holes"], si["panels"], si["gates"], si["gv"], si["wv"]
     ww = float(w.get("wp", 0.0))
-    dws = dwalls_of(land, skills)
+    dws = si["dws"]
     hv = _circles(hearts, None)
     hw_ = float(heart_w) if math.isfinite(float(heart_w)) else 0.0
-    mns = [m for m in mines_of(land, skills) if math.dist(start, m[:2]) > m[2] + BALL_R]     # 起點就碰到的不算
+    mns = si["mns"]                                                     # 起點就碰到的不算
     traps = bool(dws or mns)
+    bf = si["buffs"]                                                    # 增益型地形（沒有就是空的，模擬和計分都不多跑）
 
     def score(degs: Any, total: int, sd: int) -> Dict[str, Any]:
         per = max(2, total // len(kinds))
         rng = np.random.default_rng(sd)
+        dgs: List[Dict[str, Any]] = [{} for _ in kinds]
         parts = [_simulate(start, degs, per, boxes, k, box, path_u, rng, nz, al, blocks + shields_of(land, k), holes, panels, gates,
-                           gv, wv, isb, loose, dws, hv, mns, wp_all_enemies=wp_all_enemies)
-                 for k in kinds]
+                           gv, wv, isb, loose, dws, hv, mns, wp_all_enemies=wp_all_enemies, **({"buffs": bf, "diag": dg} if bf else {}))
+                 for k, dg in zip(kinds, dgs)]
         pick = lambda j: np.concatenate([p[j].reshape(len(degs), per, *p[j].shape[1:]) for p in parts], axis=1)
+        dpick = lambda key: np.concatenate([d[key].reshape(len(degs), per).astype(float) for d in dgs], axis=1)
         hits, ahit, first, wh = pick(0), pick(1), pick(3), pick(6)
         h = np.minimum(hits, 12)          # 同一隻敵人打很多下（卡點）也算分，但一隻最多算到 12 下
         avg = wh / np.maximum(hits, 1)    # 踩板前後平均每一下值多少（沒有弱點板時都是 1）
@@ -668,6 +845,18 @@ def plan(me: Tuple[float, float], allies: List[Tuple[float, float]], enemies: Li
             if ww:
                 s = s + np.minimum(wp, WP_CAP) * ww
             got["wp"] = wp.mean(1)
+        if bf:                            # 增益型地形：增傷已經乘在加權命中（avg）裡；這裡只加存貨小分、超反傷害壁的弱點增傷，記統計
+            if "ms_start" in bf:
+                hit_any = (hits.sum(2) > 0).astype(float)
+                stored = np.minimum(dpick("ms_left"), dpick("ms_picked"))     # 撿了還沒用掉的（超掃雷開場的存貨不算）
+                s = s + MS_STORE_BONUS * stored * hit_any
+                got.update(msb=dpick("ms_buff").mean(1), msp=dpick("ms_picked").mean(1))
+            if "dwalls" in bf:
+                if ww and wv:
+                    s = s + np.minimum(dpick("wp_dw"), WP_CAP) * ww * (SUPER_DW_MULT - 1)
+                got.update(sdb=dpick("dw_buff").mean(1), sdo=dpick("dw_on").mean(1))
+            if "grav" in bf:
+                got["sgb"] = dpick("grav_boost").mean(1)
         if wp_all_enemies:                # 每一條碰到幾個不同弱點、幾隻不同敵人（FOCUS 有 dwp／de 才加分）
             dwp = pick(11).sum(2).astype(float)
             den = (hits > 0).sum(2).astype(float)
@@ -726,6 +915,13 @@ def plan(me: Tuple[float, float], allies: List[Tuple[float, float]], enemies: Li
             out[-1]["heart"] = round(float(m("heart")[i][1]), 2)
         if wp_all_enemies:
             out[-1].update(distinct_wp=round(float(m("dwp")[i][1]), 2), distinct_enemies=round(float(m("den")[i][1]), 2))
+        if bf:                            # 增益統計（平均；有對應增益才有這些鍵）
+            if "ms_start" in bf:
+                out[-1].update(ms_buff_hits=round(float(m("msb")[i][1]), 2), mines_picked=round(float(m("msp")[i][1]), 2))
+            if "dwalls" in bf:
+                out[-1].update(sdw_hits=round(float(m("sdb")[i][1]), 2), sdw_touch=round(float(m("sdo")[i][1]), 2))
+            if "grav" in bf:
+                out[-1]["grav_boost"] = round(float(m("sgb")[i][1]), 2)
         if robust:
             pool = lambda key: np.concatenate([m(key)[i][0], m(key)[i][1], m(key)[i][1], m(key)[i][2]])
             q25 = lambda key: float(np.percentile(pool(key), 25))
@@ -778,13 +974,16 @@ COMBO_BOX_SCALES = (0.85, 1.0, 1.15)
 def _bounce_combo(me, allies, enemies, aspect, field, land, skills, need, reach_u):
     """第三層：反射球碰敵人後照框反彈繼續算，9 種變化都碰到的隊友才算。"""
     memo: Dict[Tuple[float, float], Dict[int, Tuple[float, float]]] = {}
+    lines: Dict[Tuple[float, float], List[Tuple[float, float]]] = {}
+    hz_on = _hazard_land(land, skills)
 
     def at(d: float, s: float) -> Dict[int, Tuple[float, float]]:
         k = (round(d % 360, 3), s)
         if k not in memo:
             path = trace(me, k[0], enemies, "bounce", aspect, max_hits=30, field=field, path_u=reach_u + 50, land=land,
                          skills=skills, box_scale=s)
-            memo[k] = _allies_on(_cut([to_u(x, y, aspect) for x, y in path], reach_u), allies, aspect)
+            lines[k] = _cut([to_u(x, y, aspect) for x, y in path], reach_u)
+            memo[k] = _allies_on(lines[k], allies, aspect)
         return memo[k]
 
     best, key = None, None
@@ -804,10 +1003,34 @@ def _bounce_combo(me, allies, enemies, aspect, field, land, skills, need, reach_
             continue
         margin = min(COMBO_D - g[n][0] for g in seen for n in common)
         reach = max(mid[n][1] for n in common)
-        k = (len(common), round(margin / 5), -reach)
+        hz = _combo_hazard(lines[(round(d % 360, 3), 1.0)], land, skills, aspect, field) if hz_on else None
+        k = _combo_key(len(common), margin, reach, hz)
         if key is None or k > key:
-            best, key = {"deg": d, "allies": sorted(common), "margin": round(margin, 1), "reach": round(reach, 1)}, k
+            best, key = _combo_out(d, common, margin, reach, hz), k
     return best
+
+
+def _hazard_land(land: Optional[Dict[str, Any]], skills: Sequence[str]) -> bool:
+    """這顆球在這個盤面上，撞兩個隊友那層要不要看地形（有傷害壁或地雷，而且不是被能力無視）。"""
+    pol = terrain_policy(skills)
+    land = land or {}
+    return bool((wall_segs(land) and pol["damage_wall"] != IGNORE) or
+                ((land.get("mines") or ()) and pol["mine"] != IGNORE))
+
+
+def _combo_key(n: int, margin: float, reach: float, hz: Optional[Dict[str, Any]]) -> Tuple:
+    """撞兩個隊友候選的排序鍵（大的好）。hz＝None（盤面沒有要看的地形）時和以前的 (幾顆, 邊界, -路程) 同順序。"""
+    if hz is None:
+        return (0, n, 0.0, round(margin / 5), 0, -reach)
+    pen = hz["dw"] * DW_PENALTY + min(hz["mine"], MINE_CAP) * MINE_PENALTY
+    return (-int(hz["dw"] > 0), n, -pen, round(margin / 5), hz["pick"], -reach)
+
+
+def _combo_out(d: float, common: Any, margin: float, reach: float, hz: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    out = {"deg": d, "allies": sorted(common), "margin": round(margin, 1), "reach": round(reach, 1)}
+    if hz is not None:                # 只有盤面有要看的地形時才多這幾個鍵（沒有時結果和以前一樣）
+        out.update(dw_touch=int(hz["dw"]), mine_touch=int(hz["mine"]), buff_pick=int(hz["pick"]))
+    return out
 
 
 def _cut(pts: List[Tuple[float, float]], s: float) -> List[Tuple[float, float]]:
@@ -862,13 +1085,57 @@ def combo_at(me: Tuple[float, float], allies: Dict[int, Tuple[float, float]], en
              aspect: float, deg: float, field: Sequence[float] = FIELD, land: Optional[Dict[str, Any]] = None,
              skills: Sequence[str] = (), reach_u: Optional[float] = None) -> Dict[int, Tuple[float, float]]:
     """這個方向在路線開頭（reach_u，預設 COMBO_U）會碰到哪幾顆隊友：{第幾顆: (球心距離, 走多遠碰到)}。"""
+    return _combo_line(me, allies, enemies, kind, aspect, deg, field, land, skills, reach_u)[0]
+
+
+def _combo_line(me, allies, enemies, kind, aspect, deg, field=FIELD, land=None, skills=(), reach_u=None):
+    """combo_at 的本體：回 (碰到的隊友, 算隊友用的那段路線（u，已經截短）)。地形避讓（_combo_hazard）看同一段路線。"""
     reach_u = COMBO_U if reach_u is None else reach_u
     path = trace(me, deg, [], "pierce", aspect, max_hits=30, field=field, path_u=reach_u + 50, land=land, skills=skills)
     pts = [to_u(x, y, aspect) for x, y in path]
     limit = reach_u
     if kind != "pierce":            # 反射或不知道球型：算到第一隻看得到的敵人（或盾：反射球會被盾彈開）為止
         limit = min(limit, COMBO_BOUNCE_U, _first_enemy(pts, [box_of(e, aspect) for e in enemies] + shields_of(land, "bounce")))
-    return _allies_on(_cut(pts, limit), allies, aspect)
+    cut = _cut(pts, limit)
+    return _allies_on(cut, allies, aspect), cut
+
+
+# 撞兩個隊友那層的地形避讓（2026-12-11）：只在「前後 1 度都穩定撞到 need 顆」的候選之間排序，不改門檻。
+# 看的是算隊友那一段路線（combo_at 截短的開頭）：沒有對應能力的傷害壁（每撞一次）、地雷（每個最多一次、最多 MINE_CAP 個，起點就碰到的不算）。
+# 排序：撞不撞傷害壁 → 撞到幾顆隊友 → 扣分（DW_PENALTY × 傷害壁次數＋MINE_PENALTY × 地雷數）→ 離碰不到多遠 → 增益（掃雷撿幾個地雷、
+# 超反傷害壁有沒有先蹭到牆）→ 越早撞到越好。沒有傷害壁、地雷時前兩個鍵都是 0，排序和以前一樣。
+# 每一層（short／long／bounce）的最好候選都撞到沒有對應能力的傷害壁 → 換下一層找；全部都撞 → 這層不給（回 None，原因寫進 why），
+# 交給下一層（smart 的清怪／BOSS 線會照傷害壁扣分選）。
+COMBO_WALL_TOL = 1.0          # 轉折點離牆 <= 這麼多（u）算撞牆（trace 的點四捨五入到 4 位小數，差不到 0.1u）
+
+
+def _combo_hazard(pts: List[Tuple[float, float]], land: Optional[Dict[str, Any]], skills: Sequence[str], aspect: float,
+                  field: Sequence[float]) -> Dict[str, Any]:
+    """撞兩個隊友那段路線（u）上：沒有對應能力的傷害壁撞幾次（dw）、地雷踩幾個（mine）、增益撿到多少（pick：掃雷撿的地雷數＋超反傷害壁蹭到牆算 1）。"""
+    pol = terrain_policy(skills)
+    segs = wall_segs(land) if pol["damage_wall"] in (HAZARD, DAMAGE_BUFF) else []
+    x0, x1, y0, y1 = bounds(aspect, field)
+    touch = 0
+    for q in pts[1:-1]:                       # 中間的轉折點才是反彈（最後一點是截斷處）
+        for side, lo, hi in segs:
+            at = q[1] if side < 2 else q[0]
+            wall = (x0, x1, y0, y1)[side]
+            if abs((q[0] if side < 2 else q[1]) - wall) <= COMBO_WALL_TOL and lo <= at <= hi:
+                touch += 1
+                break
+    mines = _circles((land or {}).get("mines", ()) or (), None) if pol["mine"] in (HAZARD, DAMAGE_BUFF) else []
+    on = 0
+    for mx, my, mr in mines:
+        if pts and math.dist(pts[0], (mx, my)) <= mr + BALL_R:
+            continue                          # 起點就碰到的不算（同 plan）
+        if any(_seg_d((mx, my), a, b)[0] <= mr + BALL_R for a, b in zip(pts, pts[1:])):
+            on += 1
+    out = {"dw": touch if pol["damage_wall"] == HAZARD else 0, "mine": on if pol["mine"] == HAZARD else 0, "pick": 0}
+    if pol["mine"] == DAMAGE_BUFF:
+        out["pick"] += min(on, MS_MAX)
+    if pol["damage_wall"] == DAMAGE_BUFF and touch:
+        out["pick"] += 1
+    return out
 
 
 def _allies_on(pts: List[Tuple[float, float]], allies: Dict[int, Tuple[float, float]], aspect: float) -> Dict[int, Tuple[float, float]]:
@@ -891,29 +1158,38 @@ def _allies_on(pts: List[Tuple[float, float]], allies: Dict[int, Tuple[float, fl
 
 def combo(me: Tuple[float, float], allies: Dict[int, Tuple[float, float]], enemies: List[Dict[str, Any]], kind: str,
           aspect: float, field: Sequence[float] = FIELD, land: Optional[Dict[str, Any]] = None,
-          skills: Sequence[str] = (), need: int = 2) -> Optional[Dict[str, Any]]:
+          skills: Sequence[str] = (), need: int = 2, why: Optional[List[str]] = None) -> Optional[Dict[str, Any]]:
     """找一個前後 1 度都會碰到 need 顆以上隊友的方向。回 {deg, allies（第幾顆）, margin（離「碰不到」還差多少 u）, reach（碰到最後一顆時走多遠）,
     tier（short＝前 COMBO_U 內；long＝貫通球算到 COMBO_LONG_U 才找到；bounce＝反射球碰敵人反彈後才找到）}，找不到回 None（呼叫端改用最近隊友，日誌寫明）。
-    排序：碰到幾顆 → 離邊界多遠 → 越早碰到越好。"""
+    排序：碰到幾顆 → 離邊界多遠 → 越早碰到越好。
+    地形避讓（2026-12-11，_combo_key）：盤面有傷害壁／地雷（而且這顆球不是無視）時，結果多 dw_touch／mine_touch／buff_pick，
+    沒有對應能力的傷害壁優先避開；每一層的最好候選都會撞到就回 None，原因加進 why（給了清單才寫）。沒有這些地形時和以前完全一樣。"""
     if not all(math.isfinite(v) for v in (*me, *(c for a in allies.values() for c in a))):
         return None
-    best = _combo(me, allies, enemies, kind, aspect, field, land, skills, need, COMBO_U)
-    if best:
-        return dict(best, tier="short")
+    tiers = [("short", lambda: _combo(me, allies, enemies, kind, aspect, field, land, skills, need, COMBO_U))]
     if kind == "pierce":
-        best = _combo(me, allies, enemies, kind, aspect, field, land, skills, need, COMBO_LONG_U)
-        if best:
-            return dict(best, tier="long")
+        tiers.append(("long", lambda: _combo(me, allies, enemies, kind, aspect, field, land, skills, need, COMBO_LONG_U)))
     if kind == "bounce":
-        best = _bounce_combo(me, allies, enemies, aspect, field, land, skills, need, COMBO_BOUNCE_U)
-        if best:
-            return dict(best, tier="bounce")
+        tiers.append(("bounce", lambda: _bounce_combo(me, allies, enemies, aspect, field, land, skills, need, COMBO_BOUNCE_U)))
+    walled: List[str] = []
+    for tier, run in tiers:
+        best = run()
+        if not best:
+            continue
+        if best.get("dw_touch", 0) > 0:        # 這一層前後 1 度都穩的候選全部會撞到沒有對應能力的傷害壁：換下一層找
+            walled.append(f"{best['deg']:.1f}°（{tier}，撞第 {'、'.join(map(str, best['allies']))} 顆，會撞傷害壁 {best['dw_touch']} 次）")
+            continue
+        return dict(best, tier=tier)
+    if walled and why is not None:
+        why.append("撞兩個隊友的穩定方向都會撞到沒有對應能力的傷害壁，這層不用：" + "、".join(walled))
     return None
 
 
 def _combo(me, allies, enemies, kind, aspect, field, land, skills, need, reach_u):
     degs = [i * 0.5 for i in range(720)]
-    got = {d: combo_at(me, allies, enemies, kind, aspect, d, field, land, skills, reach_u) for d in degs}
+    lines = {d: _combo_line(me, allies, enemies, kind, aspect, d, field, land, skills, reach_u) for d in degs}
+    got = {d: v[0] for d, v in lines.items()}
+    hz_on = _hazard_land(land, skills)
     best, key = None, None
     for d in degs:
         mid = got[d]
@@ -925,7 +1201,8 @@ def _combo(me, allies, enemies, kind, aspect, field, land, skills, need, reach_u
             continue
         margin = min(COMBO_D - g[n][0] for g in (mid, *side) for n in common)
         reach = max(mid[n][1] for n in common)
-        k = (len(common), round(margin / 5), -reach)
+        hz = _combo_hazard(lines[d][1], land, skills, aspect, field) if hz_on else None      # 只算過門檻的候選
+        k = _combo_key(len(common), margin, reach, hz)
         if key is None or k > key:
-            best, key = {"deg": d, "allies": sorted(common), "margin": round(margin, 1), "reach": round(reach, 1)}, k
+            best, key = _combo_out(d, common, margin, reach, hz), k
     return best

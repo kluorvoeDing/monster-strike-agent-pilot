@@ -1,0 +1,87 @@
+{
+ "made": "2026-12-11",
+ "coords": "balls 是遊戲座標（x 除以 750、y 除以 1334），出手紀錄 shots.jsonl 的 balls（當時球號找到的球心），不重新找球",
+ "frames": [
+  {
+   "file": "20261209-092042_002_before.jpg",
+   "src": ".debug_captures/shots/iphone8/20261209-092042_002_before.jpg",
+   "dev": "iphone8",
+   "stage": "xmas_queen",
+   "battle": 2,
+   "me_recorded": 2,
+   "balls": {
+    "1": [
+     0.6637,
+     0.3936
+    ],
+    "2": [
+     0.5151,
+     0.7009
+    ],
+    "3": [
+     0.722,
+     0.7062
+    ],
+    "4": [
+     0.788,
+     0.6529
+    ]
+   },
+   "note": "聖誕女王（xmas_queen）BATTLE 2 BOSS 戰：ONNX 認到地雷 8 個、右牆傷害壁 1 段、沒有重力圈"
+  },
+  {
+   "file": "20261209-091623_006_before.jpg",
+   "src": ".debug_captures/shots/iphone8/20261209-091623_006_before.jpg",
+   "dev": "iphone8",
+   "stage": "xmas_king",
+   "battle": 5,
+   "me_recorded": 2,
+   "balls": {
+    "2": [
+     0.0711,
+     0.4933
+    ],
+    "3": [
+     0.3713,
+     0.4288
+    ],
+    "1": [
+     0.7597,
+     0.4236
+    ],
+    "4": [
+     0.7787,
+     0.1634
+    ]
+   },
+   "note": "聖夜之王（xmas_king）BATTLE 5 BOSS 戰：重力圈 2 個、右牆＋下牆傷害壁、沒有地雷"
+  },
+  {
+   "file": "20261209-091623_001_before.jpg",
+   "src": ".debug_captures/shots/iphone8/20261209-091623_001_before.jpg",
+   "dev": "iphone8",
+   "stage": "xmas_king",
+   "battle": 1,
+   "me_recorded": 1,
+   "balls": {
+    "2": [
+     0.3991,
+     0.6994
+    ],
+    "3": [
+     0.5993,
+     0.6402
+    ],
+    "1": [
+     0.1997,
+     0.6432
+    ],
+    "4": [
+     0.8,
+     0.6424
+    ]
+   },
+   "note": "聖夜之王（xmas_king）BATTLE 1 小怪波：重力圈 3 個、上牆＋下牆傷害壁（撞兩個隊友避讓用）"
+  }
+ ]
+}

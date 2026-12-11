@@ -61,7 +61,7 @@
   - 書庫「無陷阱」篩選不會排除它；`terrain` 認不出，路線經過它就算錯。
 - **一擊穿過小怪**：反射球撞到低血量小怪常一擊打死、直接穿過，不會彈開。
   - `bar_fill` 讀到的多在 0.8～0.94，分不出會不會被一擊打死；所以反射球不延長到長層，反彈層要 9 種變化都一致才用。
-- 其他還不會：轉送牆（沒有反轉送牆的球算到就停）、傳送洞出口不固定、減速壁、重力（只扣路程）、停球位置（不能宣稱會走位）。地雷、傷害壁只扣分、不改路線（見 §6）。
+- 其他還不會：轉送牆（沒有反轉送牆的球算到就停）、傳送洞出口不固定、減速壁、重力（只扣路程）、停球位置（不能宣稱會走位）。地雷、傷害壁只扣分或增傷、不改路線（見 §6 地形對策表）。
 - 兩顆球疊在最上排、球號都被 BOSS 血條蓋住；或同一隻角色兩顆疊在一起：分不出就安全停下（正確行為）。只有單顆被蓋住、另外三顆都確認時，由 ONNX消除法補位（§4 球位）；疊球、已知 <3 顆照舊停。
 
 ## 4. 出手規則摘要（單人、連線、刷羈絆共用）
@@ -100,7 +100,11 @@
   - 都找不到就撞最近隊友，日誌寫 fallback。
 - **球型**：讀關卡檔 `ball_types`（看影片確認過的）；有寫 `team` 時鍵是「帳號/隊伍」（例 `A28/隊伍3`）。單人第 4 顆幫手讀 `training_screens.helper_kind`；讀不到當不知道。
   - `team` 是整個關卡檔一個值：A28 全反射＝隊伍3、A01 全反射＝隊伍1、兩帳號全貫通＝隊伍2，換帳號要跟著改。
-  - 能力鍵（`skills`，球帶這個就無視對應地形）：`gravity` 反重力、`warp`、`block`、`dw` 反傷害壁、`mine` 反地雷、`fly` 飛行（無視地雷，`planner.MINE_SKILLS`）。
+  - 能力（`skills`，代碼表只在 `ms/battle/skills.py`；`skills.normalize`：舊代碼 `mine`→`ms`、認不得的丟掉並警告一次、不會當掉）：
+    - 無視型：`gravity` 反重力、`dw` 反傷害壁、`warp` 反傳送、`block` 反方塊、`wall` 反轉送牆、`fly` 飛行（踩不到地雷）；保留 `decel`、`anti_mc`。
+    - 增益型：`ms` 掃雷、`super_ms` 超掃雷、`super_dw` 超反傷害壁、`super_gravity` 超反重力、`super_warp` 超反傳送（物理同反傳送）；保留 `super_decel`、`super_wall`、`mc_boost`。
+    - 來源：`ball_types`（帳號/隊伍）有就用它的；沒有就用關卡檔 `route.skills`＝`[[第 1 顆], [第 2 顆], [第 3 顆], [第 4 顆]]`（球號 1st～4th＝出手順序；四人房＝1P～4P，兩人房房主是第 1、3 顆），單人和連線共用（連線 `plan_smart(…, turn, …, "", "")` 的 `ball_kind` 退回 `route.kinds[turn-1]`／`route.skills[turn-1]`）。沒寫＝沒有能力（和以前一樣）。單人第 4 顆是幫手，`route.skills[3]` 不一定是那位幫手的能力。
+    - 指揮艙（`web_console.validate_stage_aim`）的 `route` 只收 `focus`／`kinds`、存檔時整個換掉：在指揮艙改打法會把 `route.skills` 洗掉，要手改關卡檔。
 - **SS**（全自動 Strike Shot，所有戰鬥腳本的基本功能，預設開）：共用 `ms/battle/ss.py` 的 `auto(dev, items, pick, slot, enabled, log)`，拉弓前呼叫。開關開著、BOSS 戰、這一發不是收圖（`kind="collect"`）也不是友情試打（`friend.phase="trial"`）、裝置量過位置（`PROFILES[*]["ss"]`）、這一格（`slot`＝戰鬥隊伍列第幾張卡）的 OK 亮了才點（`dev.tap`），點完等 0.3 秒再拉；每發的 `ss` 寫進 `shots.jsonl`。
   - 開關：單人（`farm_event`→`loop`）、連線（`farm_coop`，`slot`＝`eyes.slot`）看關卡檔 `ss`（沒寫＝開，寫 false 才關；指揮艙新關卡預設開）；刷羈絆（`farm_bond.shoot`）讀 `bond_config.json` 的 `ss`（沒寫＝開）；訓練冒險（`farm_training`）固定開。
   - 半自動：只在使用者這一發勾了 SS 時放（不看開關、不看 BOSS），OK 亮才點（`ss.lit_tap`，判斷在 `loop.py`）。
@@ -160,11 +164,25 @@
   - 愛心板（方形發光愛心板，2026-12-10）：`terrain.find_heart_panels` 樣板比對（NCC 門檻 0.80＝`terrain.HEART_PANEL_MIN`；樣板 `assets/terrain/heart_panel_w750.npz`，`tools/build_heart_panel_template.py` 重建），結果併進 `land["hearts"]`，`kind="panel"`；ONNX 的 warp／block 框落在愛心板上不再當洞／方塊；`heal_heart` 在 HP 確定（`hp_sure`）且 ratio < `HEAL_PANEL_LOW` 0.45 時對愛心板也觸發，一般愛心仍用 `hp.LOW` 0.35；board_v3 的 heart 類不偵測愛心板。驗證：其他關卡去重後 3562 張 0 誤報；今晚可見的 78 個愛心板抓到 70 個（漏的被球擋住）。`tools/test_heart_panel.py`。
   - 更正：`tools/fixtures/event_santathese_1210/21_main16pm_hp34_misread` 不是誤讀，畫面上的數字是 34780/104232＝33.4%，`hp.read` 讀 0.338 是對的；下一回合滿血是回合間補血。
   - **未驗證**：iPad 的殘血判斷（硬碟上沒有 iPad 半血以下的戰鬥截圖，一律未知、不觸發）；v2／v3 下的 `move_panel`。盾牌、愛心路線只有離線截圖與合成輸入測過，**沒有實機驗證**；main16pm 的 `plan_smart` 同樣只離線；iPad 2026-12-08 書庫 `lib_warp`（極）實機 1 場過關（過關不代表路線準）。
+- **地形對策表 `planner.terrain_policy(skills)`（2026-12-11）**：每種地形對這顆球是 hazard／ignore／damage_buff／speed_buff，模擬（`_simulate`、`trace`、`combo`）只查這張表；`plan` 和 `smart.nominal` 共用 `planner.sim_inputs`。
+  | 地形 | hazard（沒能力） | ignore | damage_buff／speed_buff |
+  |---|---|---|---|
+  | 重力圈 `gravity` | 圈內路程 ×`GRAV_DRAG` 扣 | `gravity` | `super_gravity`：不減速，每發第一次從外面進圈剩下路程 ×`SUPER_GRAV_DIST_MULT` 1.35（一發一次；`trace` 畫的線也放大） |
+  | 傷害壁 `damage_wall` | 每撞一次 −`DW_PENALTY` | `dw` | `super_dw`：不扣分；碰到任一段之前打敵人照常，碰過之後每下敵人／BOSS ×`SUPER_DW_MULT` 1.3（弱點命中另加同倍數的分） |
+  | 地雷 `mine` | 每踩一個 −`MINE_PENALTY`（最多 `MINE_CAP`） | `fly` | `ms`：沿路撿起存著（`carried` 開場 0、最多 `MS_MAX` 4），之後打到敵人／BOSS 有存貨就用 1 個、那一下 ×`MS_HIT_MULT` 1.6；打完最後一下才撿的只給 `MS_STORE_BONUS` 0.05／個（只給有打到敵人的線）。`super_ms`：開場就 4 個，撿到補滿 |
+  | 傳送洞 `warp` | 到洞口為止 | `warp`、`super_warp` | — |
+  | 方塊 `block` | 彈開 | `block` | — |
+  | 轉送牆 `transfer_wall` | 到牆為止 | `wall`、`super_wall` | — |
+  | 減速壁 `decel` | 沒偵測、沒模擬 | `decel` | `super_decel`（保留，同超反重力公式） |
+  - 順序：`_simulate` 每一段先算段內撿到的地雷、段尾才撞敵人；撞牆（傷害壁）和撞敵人不會在同一段，所以「先撿／先蹭再打」的順序自然成立。增傷只乘在加權命中（`plan` 的 `avg`）上，碰撞次數不變，門檻（次數）不受影響。
+  - 增益型和無視型同時有（例如飛行＋掃雷）時增益優先（暫定）。倍數 `MS_HIT_MULT`／`SUPER_DW_MULT`／`SUPER_GRAV_DIST_MULT`／`MS_STORE_BONUS` 都是**暫定、沒有實測**，不要拿來循環調參。
+  - 結果多 `ms_buff_hits`／`mines_picked`、`sdw_hits`／`sdw_touch`、`grav_boost`（有對應增益才有）；`nominal` 多 `ms_buff`／`ms_picked`、`sdw_on`／`sdw_buff`。`smart` 的 `why` 在標稱線真的用上時標「掃雷增傷」「超反傷先蹭牆」「超反重加速」。沒有增益型能力的球輸出逐位元不變（`tools/fixtures/terrain_policy_1211/head_decide.json` 是改動前的真圖輸出）。
+  - 測試 `tools/test_terrain_policy.py`（表、順序、`route.skills`、真圖 6 種能力比較；離線，**沒有實機驗證**）。
 - **傷害壁／地雷扣分（2026-12-10，v3；只軟扣分、不改路線、不擋線）**：
   - 傷害壁：沒有 `dw` 的球每撞一次扣 `DW_PENALTY` 3.0；地雷：球心離地雷中心 ≤`BALL_R`＋地雷半徑算踩到，每條路每個地雷最多一次，沒有 `mine`／`fly` 的球每踩一個扣 `MINE_PENALTY` 1.0、一條路最多算 `MINE_CAP` 4 個；起點就碰到的地雷不算。結果多 `dw_hits`、`mine_hits`、`gain`（扣分前分數）。
   - 過濾 `v <= 0` 看 `gain`，所以滿場地雷／傷害壁不會讓有解變無解。
   - smart 退路（`smart.layer`）：扣分後 `PLAN_TOP` 內沒有任何候選過門檻，就拿掉 `damage_walls`、`mines` 再找一次，`why` 寫「…扣分後沒有能用的線，這一層改用不扣分的選線」；沒有要扣分的傷害壁／地雷時不多跑。
-  - 撞兩隊友那層（`planner.combo`）不看地雷／傷害壁，`why` 註明。
+  - 撞兩隊友那層（`planner.combo`，2026-12-11 起）：不扣分、只排序——在「前後 1 度都穩定撞到 ≥2 顆」的候選之間，鍵是（撞不撞沒有對應能力的傷害壁 → 撞幾顆隊友 → 傷害壁／地雷扣分 → 離碰不到多遠 → 撿到的增益（掃雷撿雷數、超反傷害壁有沒有先蹭牆）→ 越早撞到越好），看的是算隊友那段路線；某一層的最好候選都會撞傷害壁就換下一層，全部都撞就不給（`why` 寫原因），交給後面的清怪／BOSS 層。結果多 `dw_touch`／`mine_touch`／`buff_pick`（盤面有要看的地形才有）。真圖例：聖夜之王小怪波第 1 顆原本 196°（撞 3 顆、先撞下牆傷害壁）→ 0°（撞 2 顆、不碰傷害壁）。`tactics.plan_combo`（aim＝combo、友情試打）用的 `TR.find` 盤面沒有地雷／傷害壁，不受影響。
   - 離線評估（`tools/eval_trap_plan.py`，279 張 12/9–12/10 xmas、v3，非獨立）：無解率 4.3%→3.2%、平均撞傷害壁 0.98→0.77（−21%）、踩雷 1.01→0.94（queen 2.22→2.06，−7%，未達 10% KPI）、有解變無解 0；`decide` 耗時 queen 平均 405→585 ms。**沒有實機驗證**，`MINE_PENALTY`／`MINE_CAP`／`DW_PENALTY` 都是暫定值。
 - **每發單次 ONNX**：`smart.scene()` 只呼叫一次 `view.detect_board(a, smart.det_conf())`，同一份結果給 `view.targets(..., det=)`（BOSS）和 `terrain.find_universal(..., det=)`；`MS_USE_ONNX=0` 為 0 次。
 - **四種情境（mode）**（關卡 `weakpoint_first` 時另見下方「多弱點同時打」）

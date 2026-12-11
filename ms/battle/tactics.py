@@ -157,22 +157,25 @@ def account_code(account: str) -> str:
 
 
 def ball_kind(stage: Dict[str, Any], me: int, account: str = "", helper: str = "") -> Tuple[str, Tuple[str, ...]]:
-    """這顆球的球型（pierce／bounce／""＝不知道）和能力（反方塊 block、反傳送 warp、反轉送牆 wall、反重力 gravity、
-    反傷害壁 dw、反地雷 mine、飛行 fly；ball_types 的 skills 照字串原樣傳給 planner，認不得的字串沒有作用）。
-    關卡檔 ball_types 有這個帳號（看影片確認過的）就用帳號的；沒有就用 route.kinds（指揮艙可以改），能力當成沒有。
+    """這顆球的球型（pierce／bounce／""＝不知道）和能力（代碼見 ms/battle/skills.py：無視型 gravity／dw／warp／block／wall／fly，
+    增益型 ms（舊代碼 mine）／super_ms／super_dw／super_gravity／super_warp；一律 skills.normalize 過，認不得的丟掉並警告一次）。
+    關卡檔 ball_types 有這個帳號（看影片確認過的）就用帳號的球型和能力；沒有就用 route.kinds、route.skills（第 me 顆；
+    單人和連線共用，連線的 me＝房間第幾顆；沒寫 route.skills＝沒有能力）。
     關卡檔有寫 team 時，ball_types 的鍵是「帳號/隊伍名稱」（例：A28/隊伍3），只寫帳號的那筆不用（那是別的隊伍）。
-    helper＝這一場選幫手時讀到的球型（單人第 4 顆是幫手，2026-12-05）：第 4 顆沒有寫球型時才用，能力一樣當成沒有。"""
+    helper＝這一場選幫手時讀到的球型（單人第 4 顆是幫手，2026-12-05）：第 4 顆沒有寫球型時才用；能力照關卡檔第 4 格（單人第 4 顆是幫手，關卡檔寫的能力不一定是這位幫手的）。"""
+    from ms.battle import skills as SK
     key = account_code(account)
     if key and str(stage.get("team") or "").strip():       # 關卡指定隊伍時只認「帳號/隊伍」（2026-12-05 A28 改用隊伍 3 全反射，舊的 A28 球型是另一隊）
         key = f"{key}/{str(stage.get('team')).strip()}"
     bt = (stage.get("ball_types") or {}).get(key) or {}
-    kinds = bt.get("kinds") or (stage.get("route") or {}).get("kinds") or []
-    skills = bt.get("skills") or []
+    rt = stage.get("route") or {}
+    kinds = bt.get("kinds") or rt.get("kinds") or []
+    skills = (bt.get("skills") or []) if bt else (rt.get("skills") or [])
     kind = kinds[me - 1] if 0 < me <= len(kinds) else ""
     if me == 4 and kind not in ("pierce", "bounce") and helper in ("pierce", "bounce"):
         kind = helper
     sk = skills[me - 1] if 0 < me <= len(skills) else []
-    return (kind if kind in ("pierce", "bounce") else ""), tuple(sk or ())
+    return (kind if kind in ("pierce", "bounce") else ""), SK.normalize(sk if isinstance(sk, (list, tuple)) else [])
 
 
 def plan_combo(dev: Any, stage: Dict[str, Any], me: int, balls: Dict[int, Any], account: str = "",

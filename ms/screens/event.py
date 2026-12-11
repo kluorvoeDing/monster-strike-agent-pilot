@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional
 
 from ms.screens import common as S
 from ms.battle import tactics as TC
+from ms.battle import skills as SK
 from ms.core.safety import is_continue_or_purchase
 from ms.screens import training as T
 from ms.screens.common import Item, Action, find, has, norm, ok_button, stop, tap, wait
@@ -82,10 +83,13 @@ def load_stage(sid: str) -> Optional[Dict[str, Any]]:
     kinds = rt.get("kinds") if isinstance(rt.get("kinds"), list) else []
     out["route"] = {"focus": rt.get("focus") if rt.get("focus") in ROUTE_FOCUS else "balance",
                     "kinds": [(k if k in BALL_KINDS else "") for k in (kinds + [""] * 4)[:4]]}      # 第 1～4 顆各自的球型（跟隊伍有關，換隊伍要重設）
+    if "skills" in rt:
+        # 第 1～4 顆（球號順序＝出手順序；四人房＝1P～4P）各自的能力，單人和連線共用（ms/battle/skills.py；舊代碼 mine 換成 ms、認不得的丟掉）。
+        # 只在關卡檔有寫時才帶（同 smart_rules）：沒寫的關卡 dict 和以前一樣，tactics.ball_kind 當成沒有能力。
+        out["route"]["skills"] = SK.normalize_slots(rt.get("skills"))
     bt = d.get("ball_types") if isinstance(d.get("ball_types"), dict) else {}
     out["ball_types"] = {str(code): {"kinds": [(k if k in BALL_KINDS else "") for k in (list(v.get("kinds") or []) + [""] * 4)[:4]],
-                                     "skills": [[s for s in (sk if isinstance(sk, list) else []) if s in ("block", "warp", "wall")]
-                                                for sk in (list(v.get("skills") or []) + [[]] * 4)[:4]]}
+                                     "skills": SK.normalize_slots(v.get("skills"))}
                          for code, v in bt.items() if isinstance(v, dict)}      # 帳號代號 → 看影片確認過的球型和能力（撞兩個隊友用）
     if isinstance(d.get("smart_rules"), dict):
         # 智慧戰術的關卡優先序（smart.stage_priority 讀；單人 loop、連線 farm_coop 都拿這份 dict 呼叫 plan_smart）。
