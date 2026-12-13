@@ -209,8 +209,10 @@ HUD_AUTO = object()       # see(hud=) 沒給：自己用 hud 看 png（farm_bond
 HUD_SURE_P = 0.9          # 四張卡 turn 最高機率都 ≥ 這個才算「hud 看得清楚」（2026-12-13 iPhone 8 示範 140 張：真戰鬥畫面 0.94～0.98，
                           # 過場、彈窗、暗掉的畫面 0.36～0.84）。只用在「自己生出回合」「思考中」「省 OCR」，同意／否決用 hud 自己的門檻
 HUD_LOG_S = 5.0           # hud 和既有規則不一致的日誌，同一台最多幾秒一行
-FULL_OCR_MAX_S = 1.0      # 省 OCR 時，最多隔這麼久（time.monotonic，截圖開始時）一定做一次全畫面文字辨識（結算、彈窗、CONTINUE 最多晚 1 秒看到）
-HUD_SKIP_MAX = 8          # 最多連續跳過這麼多張就一定全文辨識（不管時間；2026-12-13 審查）
+HUD_SKIP_MAX = 2          # 主要上限：最多連續跳過這麼多張，下一張一定全文辨識（至少每 3 張看一次字；結算、彈窗、CONTINUE 最多晚 2 張，
+                          # iPhone 8 約 2 秒，hud 看到彈窗／暗掉多半沒把握會更早看字）。2026-12-13 21:06 iPhone 8 實測：USB 截圖就要 971 ms，
+                          # 舊的「離上一次全文辨識 < 1 秒才跳」永遠不成立（71 張跳過 0 張），改成算張數
+FULL_OCR_MAX_S = 4.0      # 保險：離上一次全文辨識（time.monotonic，截圖開始時）滿這麼久一定全文辨識（截圖卡住、裝置很慢時不靠張數）
 SKIP_GAP_S = 0.15         # 跳過的那一張之後，下一次截圖至少隔這麼久（iPhone 7／8 的 USB 截圖不要空轉狂拍）
 HUD_STATS_N = 200         # 看畫面計時：每這麼多張戰鬥畫面寫一行（另外一場結束時寫一行總結）
 _HUD_SEEN: Dict[str, tuple] = {}   # 裝置 → (截圖指紋, HudFrame)：HudGate 看過的這一張，eyes.see 不必再看一次（同一張才用）
@@ -257,7 +259,8 @@ class HudGate:
     只在越獄機（cheap_look、截圖走 USB）而且 dev 是真的 Device（look 沒被換掉）、hud 開著時用；主手機、iPad 走 iphone-use 截圖，
     少了 OCR 會截得更密（紅線 4：不新增 iphone-use 連續截圖迴圈、會發燙），照舊每張都 dev.look()。
     呼叫端每張全文辨識看完後 arm(這張是戰鬥畫面而且接下來不急著看字)；armed 時 look() 先只截圖＋hud，下面全部成立才跳過 OCR（回 None）：
-      - 離上一次全文辨識 < FULL_OCR_MAX_S（time.monotonic）、連續跳過 < HUD_SKIP_MAX 張；hud 有結果、四張 turn 與 SS 都有把握（hud_sure）；
+      - 連續跳過 < HUD_SKIP_MAX 張（主要上限）、離上一次全文辨識 < FULL_OCR_MAX_S（保險，time.monotonic）；
+        hud 有結果、四張 turn 與 SS 都有把握（hud_sure）；
       - 四張卡的 turn 和上一張一模一樣（隊伍列一變就馬上全文辨識：輪到誰、球停、換人都不會晚）；
       - 單人：四張都在原位（idle）；連線：沒有任何一張是 active（只有隊友思考中／原位）。
     跳過的那一張呼叫端什麼都不做（不判畫面、不點、不拉、不動計數器、不 eyes.see），直接看下一張；不跳過就對同一張截圖做 OCR（不重拍）。
@@ -276,7 +279,7 @@ class HudGate:
         self.why = ""                                        # 這一張為什麼做了全文辨識
         self._pend: Any = None
         self.skipped = False                                 # 這一張跳過了全文辨識（look 回 None）
-        self.stats: List[tuple] = []                         # (ocr／hud, 整張 ms, 截圖 ms, OCR ms, hud ms)
+        self.stats: List[tuple] = []                         # (ocr／hud, 整張 ms, 截圖 ms, OCR ms, hud ms, 全文辨識原因)
         self.total: List[tuple] = []
         self.polls = 0
 
@@ -294,10 +297,10 @@ class HudGate:
 
     def _skip_why(self, fr: Any, sig: Any, m0: float) -> str:
         """回空字串＝可以跳過 OCR；否則回要做全文辨識的原因。m0：這一張截圖開始時的 self.clock()。"""
-        if m0 - self.ocr_t >= FULL_OCR_MAX_S:
-            return f"滿 {FULL_OCR_MAX_S:.0f} 秒"
         if self.nskip >= HUD_SKIP_MAX:
             return f"連續跳過 {HUD_SKIP_MAX} 張"
+        if m0 - self.ocr_t >= FULL_OCR_MAX_S:
+            return f"滿 {FULL_OCR_MAX_S:.0f} 秒"
         if fr is None:
             return "hud 沒結果"
         if not hud_sure(fr):
@@ -320,8 +323,9 @@ class HudGate:
             t0 = time.perf_counter()
             items = self.dev.look()
             ms = (time.perf_counter() - t0) * 1000
-            self.ocr_t, self.sig, self.why, self.nskip = m0, None, "沒啟用", 0
-            self._pend = ("ocr", ms, getattr(self.dev, "last_snap_s", 0.0) * 1000, getattr(self.dev, "last_ocr_s", 0.0) * 1000, 0.0)
+            self.ocr_t, self.sig, self.why, self.nskip = m0, None, ("不可用" if self.armed else "沒 arm"), 0
+            self._pend = ("ocr", ms, getattr(self.dev, "last_snap_s", 0.0) * 1000, getattr(self.dev, "last_ocr_s", 0.0) * 1000, 0.0,
+                          self.why)
             return items
         if was_skip:
             wait = SKIP_GAP_S - (self.clock() - self.skip_t)
@@ -343,14 +347,14 @@ class HudGate:
         self.sig = sig
         snap_ms, hud_ms = (t1 - t0) * 1000, (t2 - t1) * 1000
         if not why:
-            self._pend = ("hud", (t2 - t0) * 1000, snap_ms, 0.0, hud_ms)
+            self._pend = ("hud", (t2 - t0) * 1000, snap_ms, 0.0, hud_ms, "")
             self.seen("battle")                             # 跳過的一定是戰鬥畫面（上一張全文辨識是戰鬥、隊伍列沒變）
             self.skipped, self.skip_t = True, m0
             self.nskip += 1
             return None
         items = self.dev.read()                              # 同一張截圖做全文辨識（不重拍）
         self.ocr_t, self.why, self.nskip = m0, why, 0
-        self._pend = ("ocr", (time.perf_counter() - t0) * 1000, snap_ms, getattr(self.dev, "last_ocr_s", 0.0) * 1000, hud_ms)
+        self._pend = ("ocr", (time.perf_counter() - t0) * 1000, snap_ms, getattr(self.dev, "last_ocr_s", 0.0) * 1000, hud_ms, why)
         return items
 
     def hud_now(self) -> Any:
@@ -387,11 +391,17 @@ class HudGate:
         med = lambda xs: f"{statistics.median(xs):.0f}" if xs else "－"
         o = [r for r in rows if r[0] == "ocr"]
         h = [r for r in rows if r[0] == "hud"]
+        whys: Dict[str, int] = {}
+        for r in o:                                          # 全文辨識的原因（下次實測一看就知道是哪個條件擋住跳過）
+            k = r[5] if len(r) > 5 and r[5] else "?"
+            whys[k] = whys.get(k, 0) + 1
+        why_s = "、".join(f"{k} {n}" for k, n in sorted(whys.items(), key=lambda x: -x[1]))
         try:
             self.log(f"[{getattr(self.dev, 'name', '?')}] 看畫面計時（{what}；hud 省 OCR {'開' if self.usable() else '關'}）："
                      f"全文辨識 {len(o)} 張，每張中位 {med([r[1] for r in o])} ms（截圖 {med([r[2] for r in o])}＋OCR {med([r[3] for r in o])} ms）；"
                      f"只看隊伍列 {len(h)} 張，每張中位 {med([r[1] for r in h])} ms（截圖 {med([r[2] for r in h])}＋hud {med([r[4] for r in h])} ms）；"
-                     f"跳過 OCR {100.0 * len(h) / len(rows):.0f}%")
+                     f"跳過 OCR {100.0 * len(h) / len(rows):.0f}%"
+                     f"（全文辨識原因：{why_s or '－'}）")
         except Exception:
             pass
 

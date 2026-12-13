@@ -292,7 +292,7 @@ def think_turn(dev_name: str, slots: List[int], eyes: Any, own_think: bool, now:
                     tail.insert(0, (t, s))
                 spaced = [x for x in tail if x[0] <= tail[-1][0] - THINK_PAIR_S] if tail else []
                 if len(tail) >= THINK_DUO_N and spaced and now - tail[-1][0] <= THINK_FRESH_S:
-                    sup.append((d, spaced[-1][0], tail[-1][0]))
+                    sup.append((d, tail[0][0], tail[-1][0]))     # 依據時間＝這段連續讀數最早那一張（turn_balls 的時間窗從這裡起算）
             ok = bool(sup)
         else:
             for d, rs in reads.items():
@@ -650,7 +650,7 @@ def _play_round(dev: Any, acc: Dict[str, Any], key: str, mem: Dict[str, Any], re
     ss_slot: Optional[int] = None         # 這一回合已點過 SS 的那顆（同一回合重拉不再點；不是重拉就清掉，見 ss.repeat）
     eyes = new_eyes(dev)
     SSM.reset(dev.name)                   # SS 連續兩張確認的 hud 紀錄：每一場重來，上一場的不能拿來配對
-    # 戰鬥中省全文辨識（2026-12-13，BE.HudGate）：只有越獄機、hud 開著才會跳過；不是我的回合、隊伍列沒變才跳，最多 1 秒一定全文辨識
+    # 戰鬥中省全文辨識（2026-12-13，BE.HudGate）：只有越獄機、hud 開著才會跳過；不是我的回合、隊伍列沒變才跳，最多連續跳 HUD_SKIP_MAX 張（另有 4 秒保險）
     gate = mem["hud_gate"] = BE.HudGate(dev, log, "coop")
     guard = TG.TapGuard()                 # 同一點第 5 次、兩點交替第 5 輪（screen 沒換）就停，那一下不送出
     kept: set = set()
@@ -744,9 +744,9 @@ def _play_round(dev: Any, acc: Dict[str, Any], key: str, mem: Dict[str, Any], re
         if screen == "battle":
             bar = S.team_bar(items, D.TEAM_NAME_Y[dev.name])
             th, my_think = bar["thinking"], own_thinking(items, bar)
-            hok, hth = BE.hud_thinking(gate.hud_now())     # 隊伍列 hud 看得清楚就用它的「第 k 格思考中」（OCR 會讀成「思老中」漏掉）；
-            if hok:                                         # 看不清楚、hud 關掉 → 照舊用 OCR。自己畫面有沒有思考中：兩個任一個有就算
-                th, my_think = hth, my_think or hth is not None
+            hok, hth = BE.hud_thinking(gate.hud_now())     # 隊伍列 hud 看得清楚、而且看到「第 k 格思考中」就用它（OCR 會讀成「思老中」漏掉）；
+            if hok and hth is not None:                     # hud 說沒有人思考中 → 不蓋掉 OCR 讀到的格（照舊用 OCR）；看不清楚、hud 關掉也照舊用 OCR
+                th, my_think = hth, True
             note_think(dev.name, t_cap, th, now)     # 在 coop_screens 的「別人思考中就等」之前：每張戰鬥畫面都記（隊友互報、excl、診斷）
             items = drop_shared_labels(items)
             strip = None
@@ -990,6 +990,8 @@ def _play_round(dev: Any, acc: Dict[str, Any], key: str, mem: Dict[str, Any], re
                 # SS 等 2 段（關卡 ss＝"stage2"）：hud 剛看到黃字 OK、還沒連續兩張確認（或 ok1／ok2 互換）→ 這一張先不拉，多看一張
                 # （同一格同一回合最多 ss.STAGE2_HOLD_S 秒，過了照常拉、不放 SS）
                 if not again and SSM.hold(dev, items, pick, turn, tgt.get("ss"), log):
+                    if not dev.cheap_look:       # 主手機／iPad（iphone-use 截圖）照樣隔 0.4 秒再看下一張，不連續截圖（紅線 4：發燙）
+                        time.sleep(0.4)
                     continue
                 # 全自動 SS（和單人同一套 ms/battle/ss.py）：關卡開了 ss、BOSS 戰、這一格（turn＝戰鬥隊伍列第幾張卡）的 OK 亮了才點，再拉弓
                 if SSM.repeat(again, ss_slot, turn):

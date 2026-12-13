@@ -3,7 +3,7 @@
 涵蓋：
 1. 輪到誰（eyes.Eyes._hud_turn）：hud 和既有規則同意／既有規則認不出／衝突／hud 沒把握／hud 沒結果；真實畫面＋真模型（模型檔在才跑）。
 2. 省 OCR（eyes.HudGate）：只在越獄機、真的 Device、hud 開著、上一張是戰鬥時才跳；隊伍列有變、hud 沒把握、有卡浮起（單人）／
-   有 active（連線）、滿 FULL_OCR_MAX_S 都一定全文辨識；不重拍；MS_USE_HUD_ONNX=0 每張都 dev.look()。
+   有 active（連線）、連續跳過滿 HUD_SKIP_MAX 張、滿 FULL_OCR_MAX_S（保險）都一定全文辨識；不重拍；MS_USE_HUD_ONNX=0 每張都 dev.look()。
 3. 單人 loop._play_stage、連線 farm_coop._play_round 實跑（替身 Device 子類別＋真實截圖）：跳過的那一張不判畫面、不跑 step、不 eyes.see、
    不點不拉；連線跳過的那一張只記 hud 讀到的思考中（絕不寫 None）。MS_USE_HUD_ONNX=0：每張都全文辨識（和以前一樣）。
 4. 離線計時：tools/fixtures 的 iPhone 8 真實戰鬥截圖，Mac Vision OCR（devices.vision_ocr）vs hud.classify 的中位 ms（只印，不設門檻：
@@ -209,18 +209,30 @@ def gate_run(frames, mode, ts, arm=True, dev=None, wall=None):
     return out, d, g
 
 
+# 2026-12-13 21:06 iPhone 8 實測：USB 截圖 971 ms＋OCR 283 ms，每張從開始到開始約 1.25～1.3 秒 → 舊的「離上一次全文辨識 < 1 秒才跳」
+# 永遠不成立，71 張跳過 0 張。改成「連續跳過 < HUD_SKIP_MAX 張」為主、FULL_OCR_MAX_S 4 秒只當保險。
+got, d, g = gate_run([(IMG, "battle", IDLE)] * 8, "solo", [0.0, 1.25, 2.25, 3.25, 4.5, 5.5, 6.5, 7.75])
+check("iPhone 8 實測重現（每張約 1 秒以上）：第 2 張隊伍列第一次看要全文辨識，之後 OCR、跳、跳、OCR…（舊的 1 秒規則一張都跳不到）",
+      got == [True, True, False, False, True, False, False, True], got)
 fr = [(IMG, "battle", IDLE)] * 8
 got, d, g = gate_run(fr, "solo", [0.0, 0.3, 0.6, 0.9, 1.2, 1.35, 1.6, 2.4])
-check("單人：四張都在原位、沒變 → 第 1 張（還沒 arm）、第 2 張（隊伍列第一次看）全文辨識，之後跳過；離上一次全文辨識滿 1 秒（0.3→1.35→2.4）一定全文辨識",
-      got == [True, True, False, False, False, True, False, True], got)
+check(f"單人：四張都在原位、沒變 → 第 1 張（還沒 arm）、第 2 張（隊伍列第一次看）全文辨識，之後跳過；連續跳過 {BE.HUD_SKIP_MAX} 張下一張一定全文辨識（不看時間）",
+      got == [True, True, False, False, True, False, False, True], got)
 check("　跳過的不重拍：截圖次數＝張數、OCR 次數＝全文辨識張數", d.shots == 8 and d.ocrs == sum(got), (d.shots, d.ocrs))
 # 2026-12-13 審查修正（先寫會失敗的測試）
-got, _, _ = gate_run([(IMG, "battle", IDLE)] * 6, "solo", [0.0, 0.3, 0.6, 0.9, 1.2, 1.5], wall=[100.0, 100.3, 50.0, 50.3, 50.6, 50.9])
-check("1 秒強制全文辨識用 time.monotonic：呼叫端的 time.time() 往回跳（校時）也照樣在 0.3→1.5 強制看字",
-      got == [True, True, False, False, False, True], got)
+got, _, _ = gate_run([(IMG, "battle", IDLE)] * 4, "solo", [0.0, 0.3, 3.0, 4.4], wall=[100.0, 100.3, 50.0, 50.1])
+check(f"保險 {BE.FULL_OCR_MAX_S:.0f} 秒（time.monotonic）：只跳過 1 張（< {BE.HUD_SKIP_MAX}）但離上一次全文辨識 0.3→4.4 滿 4 秒 → 全文辨識；"
+      "呼叫端的 time.time() 往回跳（校時）不影響",
+      got == [True, True, False, True], got)
+got, _, _ = gate_run([(IMG, "battle", IDLE)] * 4, "solo", [0.0, 0.3, 3.0, 4.2])
+check("　離上一次全文辨識 3.9 秒（未滿 4 秒）、只跳過 1 張 → 還可以再跳", got == [True, True, False, False], got)
+got, _, _ = gate_run([(IMG, "battle", IDLE)] * 3, "solo", [0.0, 0.3, 4.4])
+check("　截圖卡住（兩張隔 4 秒以上）：一張都還沒跳也一定全文辨識", got == [True, True, True], got)
 got, _, g = gate_run([(IMG, "battle", IDLE)] * 12, "solo", [0.0] + [0.01 + 0.05 * i for i in range(11)])
 check(f"最多連續跳過 {BE.HUD_SKIP_MAX} 張就一定全文辨識（不管時間）", got[2:2 + BE.HUD_SKIP_MAX] == [False] * BE.HUD_SKIP_MAX
       and got[2 + BE.HUD_SKIP_MAX] is True, got)
+check(f"　HUD_SKIP_MAX＝2：快的截圖也是 OCR、跳、跳、OCR、跳、跳…（至少每 3 張看一次字）",
+      BE.HUD_SKIP_MAX == 2 and got == [True, True] + [False, False, True] * 3 + [False], got)
 del SLEEPS[:]
 got, _, g = gate_run([(IMG, "battle", IDLE)] * 5, "solo", [0.0, 0.3, 0.35, 0.40, 0.70])
 check(f"跳過之後下一次截圖至少隔 {BE.SKIP_GAP_S} 秒：0.35 跳過→0.40 要拍前先睡 0.10 秒；0.70 不用睡",
@@ -273,8 +285,10 @@ check("hud_thinking：四張有把握、一格思考中 → (True, 2)；沒有�
 n0 = len(LOGS)
 _, _, g = gate_run([(IMG, "battle", IDLE)] * 6, "solo", [0, 0.2, 0.4, 0.6, 0.8, 1.2])
 g.summary()
-check("看畫面計時：一場結束寫一行（全文辨識／只看隊伍列各幾張、中位 ms、跳過比例）",
-      any("看畫面計時" in x and "全文辨識 3 張" in x and "只看隊伍列 3 張" in x and "跳過 OCR 50%" in x for x in LOGS[n0:]), LOGS[n0:])
+check("看畫面計時：一場結束寫一行（全文辨識／只看隊伍列各幾張、中位 ms、跳過比例、全文辨識原因）",
+      any("看畫面計時" in x and "全文辨識 3 張" in x and "只看隊伍列 3 張" in x and "跳過 OCR 50%" in x
+          and "全文辨識原因：" in x and "沒 arm 1" in x and "隊伍列變了 1" in x and f"連續跳過 {BE.HUD_SKIP_MAX} 張 1" in x
+          for x in LOGS[n0:]), LOGS[n0:])
 
 
 # ======================================================================= 3. 實跑單人 loop 與連線 farm_coop
@@ -342,8 +356,54 @@ check("單人 loop（30 張戰鬥、四張都在原位）：有跳過；判畫�
       why == "看完" and skipped > 0 and CNT["cls"] == CNT["step"] == CNT["see"] == d.ocrs and not d.ev, (why, d.shots, d.ocrs, CNT, d.ev))
 check("　一場結束（finally）寫看畫面計時總結", any("看畫面計時（這一場" in x for x in lg), lg[-3:])
 d, why, lg = solo([(IMG, "battle", IDLE)] * 14, delay=0.12)
-check("單人 loop：每張截圖 0.12 秒、14 張（約 1.7 秒）→ 至少 2 張全文辨識（滿 1 秒一定看字）、也有跳過",
-      d.ocrs >= 2 and d.shots - d.ocrs > 0, (d.shots, d.ocrs))
+check(f"單人 loop：每張截圖 0.12 秒、14 張 → 至少每 {BE.HUD_SKIP_MAX + 1} 張一次全文辨識、也有跳過",
+      d.ocrs >= 14 // (BE.HUD_SKIP_MAX + 1) and d.shots - d.ocrs > 0, (d.shots, d.ocrs))
+# iPhone 8 實測重現（loop 層）：假時鐘，截圖一張 +0.971 秒、OCR 一次 +0.283 秒（不真的睡）
+FAKE_NOW = [0.0]
+
+
+class SlowGDev(GDev):
+    def _shot(self, png):
+        super()._shot(png)
+        FAKE_NOW[0] += 0.971
+
+
+class FakeClockGate(BE.HudGate):
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.clock = lambda: FAKE_NOW[0]
+
+
+_gate_cls, _ocr = BE.HudGate, D.vision_ocr
+
+
+def slow_ocr(png):
+    FAKE_NOW[0] += 0.283
+    return _ocr(png)
+
+
+BE.HudGate, D.vision_ocr = FakeClockGate, slow_ocr
+try:
+    _d = SlowGDev([(IMG, "battle", IDLE)] * 12)
+    GDEV[0] = _d
+    for k in CNT:
+        CNT[k] = 0
+    BE.Eyes.see = see_count
+    n0 = len(LOGS)
+    try:
+        LP.play_stage(_d, {"target": {"id": "hudtest"}}, "", screens=Scr, timeout_s=600, stopped_fn=lambda: False, log_fn=LOGS.append)
+    except Done:
+        pass
+    finally:
+        BE.Eyes.see = _see
+finally:
+    BE.HudGate, D.vision_ocr = _gate_cls, _ocr
+check("單人 loop、模擬 iPhone 8（截圖 0.971 秒＋OCR 0.283 秒）12 張：有跳過（舊規則 0 張）、全文辨識 ≤ 2＋10/3 張、"
+      "判畫面／step／eyes.see 次數＝全文辨識張數、沒點沒拉",
+      _d.shots == 12 and 0 < _d.shots - _d.ocrs and _d.ocrs <= 2 + -(-10 // (BE.HUD_SKIP_MAX + 1))
+      and CNT["cls"] == CNT["step"] == CNT["see"] == _d.ocrs and not _d.ev, (_d.shots, _d.ocrs, CNT, _d.ev))
+check("　總結那一行：跳過比例 > 0、全文辨識原因有「連續跳過 2 張」",
+      any("看畫面計時（這一場" in x and "跳過 OCR 0%" not in x and f"連續跳過 {BE.HUD_SKIP_MAX} 張" in x for x in LOGS[n0:]), LOGS[n0:])
 os.environ["MS_USE_HUD_ONNX"] = "0"
 d, why, lg = solo([(IMG, "battle", IDLE)] * 12)
 check("單人 loop、MS_USE_HUD_ONNX=0：每張都全文辨識（和以前一樣）", d.ocrs == d.shots == 12 and CNT["cls"] == 12, (d.shots, d.ocrs, CNT))
@@ -415,8 +475,10 @@ check("　每一張（全文辨識的、跳過的）都記第 1 格思考中，�
 d, ncls, th = coop([(B96, "battle", T1)] + [(B96, "battle", IDLE)] * 11)
 check("連線：hud 看不到思考中的跳過張不記（絕不寫 None）；記的筆數＝全文辨識張數",
       d.shots - d.ocrs > 0 and len(th) == d.ocrs, (d.shots, d.ocrs, th))
-check("　hud 有把握時用 hud 的思考中（OCR 讀到第 1 格、hud 說沒有 → 記 None；第一張 hud 說第 1 格 → 記 1）",
-      th[0][1] == 1 and all(s is None for _, s in th[1:]), th)
+check("　hud 說「沒有人思考中」不蓋掉 OCR 的第 1 格（全文辨識那幾張都記 1，沒有任何一筆 None）",
+      len(th) == d.ocrs and all(s == 1 for _, s in th), th)
+check("　全文辨識那幾張讀到 OCR 的第 1 格（hud 說沒有）、同台連續兩張 → 照樣寫 excl（佐證來自全文辨識）",
+      P.TEAM["excl"].get("iphone8") == {1}, P.TEAM["excl"])
 os.environ["MS_USE_HUD_ONNX"] = "0"
 d, ncls, th = coop([(B96, "battle", T1)] * 8)
 check("連線、MS_USE_HUD_ONNX=0：每張全文辨識，思考中照舊用 OCR（第 1 格）", d.ocrs == d.shots == 8 and all(s == 1 for _, s in th) and len(th) == 8,
@@ -451,9 +513,19 @@ check("兩人房：對方兩張都讀到第 2 格但只隔 0.2 秒（hud 省 OCR
       P.think_turn("iphone8", [2], _Ey(), False, T0, None, 0.0) is None)
 P.note_think("ipad", T0 - 1.0, 2, T0 - 1.0)
 P.TEAM["think"]["ipad"].sort()
-check("　再早 1 秒也讀到第 2 格（頭尾隔 0.9 秒、中間都是 2）→ 確認第 2 格，依據時間是 0.5 秒前以前的那一張",
+check("　再早 1 秒也讀到第 2 格（頭尾隔 0.9 秒、中間都是 2）→ 確認第 2 格，依據時間是這段連續讀數最早那一張",
       (P.think_turn("iphone8", [2], _Ey(), False, T0, None, 0.0) or (None,))[0] == 2
       and P.think_turn("iphone8", [2], _Ey(), False, T0, None, 0.0)[1] == T0 - 1.0, P.TEAM["think"]["ipad"])
+P.note_think("ipad", T0 - 2.0, 2, T0 - 2.0)
+P.TEAM["think"]["ipad"].sort()
+check("　連續讀數再往前一張（T0-2.0、T0-1.0、T0-0.3、T0-0.1）→ 依據時間是最早的 T0-2.0（turn_balls 的時間窗不縮小）",
+      (P.think_turn("iphone8", [2], _Ey(), False, T0, None, 0.0) or (None, None))[1] == T0 - 2.0, P.TEAM["think"]["ipad"])
+P.new_room()
+P.note_think("ipad", T0 - 0.4, 3, T0 - 0.4)
+P.note_think("ipad", T0 - 0.2, 2, T0 - 0.2)
+P.note_think("ipad", T0 - 0.1, 2, T0 - 0.1)
+check("　中間換過格（較早一張是第 3 格）、第 2 格的連續段只隔 0.1 秒 → 不確認（0.5 秒門檻照舊）",
+      P.think_turn("iphone8", [2], _Ey(), False, T0, None, 0.0) is None, P.TEAM["think"]["ipad"])
 P.PARTY[:] = _party
 P.new_room()
 
@@ -463,6 +535,10 @@ _i = _cs.find("if items is None and gate.skipped:")
 _blk = _cs[_i:_cs.find("continue", _i)]
 check("farm_coop 原始碼：跳過那一段只有 note_think(…hth…, full=False)，而且要 hok and hth",
       _i > 0 and "if hok and hth:" in _blk and _blk.count("note_think(") == 1 and "full=False" in _blk, _blk)
+_i = _cs.find("SSM.hold(")
+_blk = _cs[_i:_cs.find("continue", _i)]
+check("farm_coop 原始碼：SS 等 2 段 hold 之後 continue 前，主手機／iPad（不 cheap_look）先睡 0.4 秒（不連續截圖）",
+      _i > 0 and "if not dev.cheap_look:" in _blk and "time.sleep(0.4)" in _blk, _blk)
 _ls = open(os.path.join(ROOT, "ms", "battle", "loop.py"), encoding="utf-8").read()
 check("loop 原始碼：gate.look 回 None 就 continue，在 screens.classify 之前",
       0 < _ls.find("items = gate.look(t_cap)") < _ls.find("continue                       # 這一張只看了隊伍列") < _ls.find("screen = screens.classify(items)"))
