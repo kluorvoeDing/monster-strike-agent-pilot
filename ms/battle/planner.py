@@ -77,6 +77,14 @@ DW_PENALTY = 3.0
 # 起點就碰到的地雷（每個方向都一樣，排序沒有資訊）不算。
 MINE_PENALTY = 1.0
 MINE_CAP = 4
+# ---------- 傷害壁血量預算（2026-12-13；關卡檔有寫 dw_damage 才啟用，見 dw_table） ----------
+# PATHS／PATH_U（中位 1650u）是別關別隊量的，拿來數傷害壁會嚴重低估，所以**只有傷害壁計次**另外用這個長球程；打怪命中、地雷、停點照舊。
+# DW_LONG_U：2026-12-09～12-13 iPhone 8 xmas_queen 第 2、3 顆 8 發的實際掉血（每撞一次 20000；4、≥3、1、≥5、≥5、0、4、≥1 次）對照
+# _simulate（含誤差）各球程的平均次數：5000u 貫通平均差 0.41 次、反射 0.89 次（兩種都偏高）；1650u 差 1.88／2.01 次（偏低）。
+# 同一批資料定值也同一批量誤差、有 4 發只知道「至少幾次」，不是獨立驗證。
+DW_LONG_U = 5000.0
+DW_SAMPLES = 16               # 每個整數角度、每種球型模擬幾條；統計時前後 1 度一起算（1:2:1）
+DW_LOSS_W = 15.0              # 選線扣分＝「預估扣掉現有血量的比例（扣光＝1）」× 這個。滿血撞 1 次（20%）扣 3 分＝DW_PENALTY；血越少扣越重。暫定
 # ---------- 地形對策表（terrain_policy，2026-12-11）：每種地形對這顆球是 hazard（照舊扣分／物理）、ignore（沒事）、
 # damage_buff（碰了打敵人更痛，順序有關）、speed_buff（碰了跑更遠）。能力代碼見 ms/battle/skills.py。下面的倍數都是**暫定值，沒有實測**：
 # - 掃雷（ms）：沿路撿地雷存著（carried，開場 0、最多 MS_MAX 個），之後打到敵人／BOSS 時有存貨就用掉 1 個、那一下 ×MS_HIT_MULT。
@@ -578,6 +586,62 @@ def wall_segs(land: Optional[Dict[str, Any]]) -> List[Tuple[int, float, float]]:
     return out
 
 
+def dw_table(me: Tuple[float, float], enemies: List[Dict[str, Any]], kind: str, aspect: float, field: Sequence[float],
+             land: Optional[Dict[str, Any]], skills: Sequence[str], damage: float, hp: float,
+             samples: int = DW_SAMPLES, seed: int = 23) -> Optional[Dict[str, Any]]:
+    """傷害壁血量預算：360 個整數角度各自「這一發總共撞幾次傷害壁、會扣多少血」（球程 DW_LONG_U，盤面和 plan 一樣）。
+    沒有會扣血的傷害壁（盤面沒有、或球有 dw／super_dw）、damage／hp 不是正數時回 None，一條都不模擬。亂數自己一組，不影響 plan。
+    kind 不是 pierce／bounce：兩種各算一半。回長度 360 的陣列：mean（平均次數）、p75（75 百分位，取整數次）、
+    die（這一發就扣光血的機率）、frac（平均扣掉現有血量的比例，扣光＝1）、pen（plan 用的扣分）、veto（p75 × damage >= hp）。
+    每個角度把前後 1 度一起算（1:2:1，同 plan 的排序：出手方向誤差約 1 度）。"""
+    import numpy as np
+    dws = dwalls_of(land, skills)
+    if not dws or not (math.isfinite(damage) and damage > 0 and math.isfinite(hp) and hp > 0):
+        return None
+    box = bounds(aspect, field)
+    sx, sy = to_u(*me, aspect)
+    start = (min(max(sx, box[0]), box[1]), min(max(sy, box[2]), box[3]))
+    boxes = [box_of(e, aspect) for e in enemies]
+    if not all(math.isfinite(v) for v in (sx, sy, *(x for c in boxes for x in c))):
+        return None
+    si = sim_inputs(land, skills, start)
+    loose = [loose_box(e) for e in enemies]
+    grav = {k: v for k, v in si["buffs"].items() if k == "grav"}          # 超反重力會跑更遠，其他增益和撞幾次無關
+    rng = np.random.default_rng(seed)
+    n = np.concatenate([_simulate(start, np.arange(0, 360, 1.0), samples, boxes, k, box, DW_LONG_U, rng, NOISE, [],
+                                  si["blocks"] + shields_of(land, k), si["holes"], (), si["gates"], si["gv"], (), (), loose, dws,
+                                  **({"buffs": grav} if grav else {}))[8].reshape(360, samples)
+                        for k in ([kind] if kind in KINDS else KINDS)], axis=1)
+    n = np.concatenate([np.roll(n, 1, 0), n, n, np.roll(n, -1, 0)], axis=1)
+    p75 = np.percentile(n, 75, axis=1, method="higher")
+    frac = np.minimum(n * damage / hp, 1.0).mean(1)
+    return {"mean": n.mean(1), "p75": p75, "die": (n * damage >= hp).mean(1), "frac": frac, "pen": frac * DW_LOSS_W,
+            "veto": p75 * damage >= hp, "damage": float(damage), "hp": float(hp)}
+
+
+def dw_at(tab: Dict[str, Any], deg: float) -> int:
+    """角度 → dw_table 的第幾格（撞兩個隊友那層是 0.5 度一格：取比較危險的那個整數角度）。"""
+    a, b = int(math.floor(deg)) % 360, int(math.ceil(deg)) % 360
+    return a if tab["frac"][a] >= tab["frac"][b] else b
+
+
+def reach_map(me: Tuple[float, float], enemies: List[Dict[str, Any]], kind: str, aspect: float, field: Sequence[float],
+              land: Optional[Dict[str, Any]], skills: Sequence[str], samples: int = DW_SAMPLES, seed: int = 29) -> Any:
+    """360 個整數角度碰得到任一隻敵人的機率（球程照舊用 PATHS；球型未知取兩種裡比較低的）。只給傷害壁預算的最後退路用。"""
+    import numpy as np
+    if not enemies:
+        return np.zeros(360)
+    box = bounds(aspect, field)
+    sx, sy = to_u(*me, aspect)
+    start = (min(max(sx, box[0]), box[1]), min(max(sy, box[2]), box[3]))
+    si = sim_inputs(land, skills, start)
+    rng = np.random.default_rng(seed)
+    return np.min([np.isfinite(_simulate(start, np.arange(0, 360, 1.0), samples, [box_of(e, aspect) for e in enemies], k, box, None, rng,
+                                         NOISE, [], si["blocks"] + shields_of(land, k), si["holes"], (), si["gates"], si["gv"], (), (),
+                                         [loose_box(e) for e in enemies])[3].reshape(360, samples)).mean(1)
+                   for k in ([kind] if kind in KINDS else KINDS)], axis=0)
+
+
 def mines_of(land: Optional[Dict[str, Any]], skills: Sequence[str] = ()) -> List[Tuple[float, float, float]]:
     """會扣分的地雷：terrain.find_universal 的 mines（u）→ [(x, y, r)]；地雷對這顆球不是 hazard（飛行無視、掃雷／超掃雷是增益，
     見 buffs_of；舊代碼 mine＝掃雷）就是空的。不是數字、r <= 0 的略過。"""
@@ -752,7 +816,7 @@ def plan(me: Tuple[float, float], allies: List[Tuple[float, float]], enemies: Li
          field: Sequence[float] = FIELD, path_u: Optional[float] = None, noise: Optional[Dict[str, float]] = None,
          land: Optional[Dict[str, Any]] = None, skills: Sequence[str] = (), gravities: Sequence[Any] = (),
          weakpoints: Sequence[Any] = (), robust: bool = False, hearts: Sequence[Any] = (),
-         heart_w: float = 0.0, wp_all_enemies: bool = False) -> List[Dict[str, Any]]:
+         heart_w: float = 0.0, wp_all_enemies: bool = False, dw_tab: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     """回傳最多 top 個差很多（至少差 12 度）的方向，分數高的在前：
     [{deg, score, hits（平均碰敵人幾次）, best（碰最多次的是第幾個敵人）, best_hits, allies（平均碰到幾個隊友）, boss（平均碰 BOSS 幾次）, reach（會碰到敵人的機率）}]。
     kind 不是 pierce／bounce（還不知道球型）：兩種各算一半，選兩種都不差的方向。沒有敵人時回空的（呼叫端改用別的瞄準）。
@@ -781,7 +845,9 @@ def plan(me: Tuple[float, float], allies: List[Tuple[float, float]], enemies: Li
     p25_distinct_wp／p25_distinct_enemies。FOCUS 有 "dwp"／"de" 權重（multi_wp）時每條加 不同弱點數×dwp＋不同敵人數×de。
     地形對策表（terrain_policy，2026-12-11）：skills 讓地形變成增益時（掃雷／超掃雷、超反傷害壁、超反重力；buffs_of），增傷照路線順序
     乘在加權命中上（_simulate 的 buffs），所以「先撿地雷／先蹭傷害壁再打 BOSS」的線分數自然較高；結果多 ms_buff_hits／mines_picked、
-    sdw_hits／sdw_touch、grav_boost（平均）。skills 沒有增益型能力（或場上沒有對應地形）時逐位元不變。"""
+    sdw_hits／sdw_touch、grav_boost（平均）。skills 沒有增益型能力（或場上沒有對應地形）時逐位元不變。
+    dw_tab（dw_table 的結果；None＝逐位元不變）：傷害壁改用長球程的血量預算——每個方向扣 dw_tab["pen"]（取代短球程的 DW_PENALTY × 次數，
+    不重複扣），dw_tab["veto"] 的方向（這一發可能扣光血）不進候選。gain 仍是扣分前的分數；dw_hits 仍是短球程的次數。"""
     import numpy as np
     if not enemies:
         return []
@@ -795,6 +861,8 @@ def plan(me: Tuple[float, float], allies: List[Tuple[float, float]], enemies: Li
     ew = np.where(isb, w["boss"], w["enemy"]) * np.array([_threat(e) for e in enemies], float)
     al = [to_u(*a, aspect) for a in allies]
     if not all(math.isfinite(v) for v in (sx, sy, *(x for c in boxes for x in c), *(x for a in al for x in a))):
+        return []
+    if dw_tab is not None and dw_tab["veto"].all():       # 每個方向都可能扣光血：不用模擬
         return []
     nz = {**NOISE, **(noise or {})}
     kinds = [kind] if kind in KINDS else list(KINDS)
@@ -825,8 +893,9 @@ def plan(me: Tuple[float, float], allies: List[Tuple[float, float]], enemies: Li
         pen = 0.0                         # 傷害壁＋地雷的扣分（每一條），算 gain 用
         if dws:
             dw = pick(8)
-            s = s - dw * DW_PENALTY
-            pen = pen + dw * DW_PENALTY
+            if dw_tab is None:                # 有血量預算時在外面照方向扣（長球程），這裡不重複扣
+                s = s - dw * DW_PENALTY
+                pen = pen + dw * DW_PENALTY
             got["dw"] = dw.mean(1)
         if mns:
             mh = pick(10).sum(2).astype(float)
@@ -881,7 +950,11 @@ def plan(me: Tuple[float, float], allies: List[Tuple[float, float]], enemies: Li
     rough = score(degs, samples, seed)["s"]
     rough = (np.roll(rough, 1) + 2 * rough + np.roll(rough, -1)) / 4
     short: List[float] = []
+    if dw_tab is not None:                    # 第一輪就要扣：不然撞得少的方向進不了第二輪
+        rough = np.where(dw_tab["veto"], -np.inf, rough - dw_tab["pen"])
     for i in np.argsort(-rough):
+        if not np.isfinite(rough[i]):
+            break
         if all(abs((degs[i] - d + 180) % 360 - 180) >= 4 for d in short):
             short.append(float(degs[i]))
         if len(short) >= REFINE:
@@ -891,6 +964,8 @@ def plan(me: Tuple[float, float], allies: List[Tuple[float, float]], enemies: Li
     m = lambda key: fine[key].reshape(len(short), 3, *fine[key].shape[1:])
     val = (m("s") * np.array([1, 2, 1])).sum(1) / 4
     val0 = (m("s0") * np.array([1, 2, 1])).sum(1) / 4 if traps else val
+    if dw_tab is not None:
+        val = val - dw_tab["pen"][[int(d) for d in short]]
     out: List[Dict[str, Any]] = []
     for i in np.argsort(-val):
         dg, v = short[int(i)], float(val[i])
@@ -971,7 +1046,7 @@ COMBO_LONG_U = 1200.0
 COMBO_BOX_SCALES = (0.85, 1.0, 1.15)
 
 
-def _bounce_combo(me, allies, enemies, aspect, field, land, skills, need, reach_u):
+def _bounce_combo(me, allies, enemies, aspect, field, land, skills, need, reach_u, dw_tab=None):
     """第三層：反射球碰敵人後照框反彈繼續算，9 種變化都碰到的隊友才算。"""
     memo: Dict[Tuple[float, float], Dict[int, Tuple[float, float]]] = {}
     lines: Dict[Tuple[float, float], List[Tuple[float, float]]] = {}
@@ -988,6 +1063,8 @@ def _bounce_combo(me, allies, enemies, aspect, field, land, skills, need, reach_
 
     best, key = None, None
     for d in [i * 0.5 for i in range(720)]:
+        if _combo_dw_bad(dw_tab, d):
+            continue
         mid = at(d, 1.0)
         if len(mid) < need:
             continue
@@ -1004,7 +1081,7 @@ def _bounce_combo(me, allies, enemies, aspect, field, land, skills, need, reach_
         margin = min(COMBO_D - g[n][0] for g in seen for n in common)
         reach = max(mid[n][1] for n in common)
         hz = _combo_hazard(lines[(round(d % 360, 3), 1.0)], land, skills, aspect, field) if hz_on else None
-        k = _combo_key(len(common), margin, reach, hz)
+        k = _combo_key(len(common), margin, reach, hz, None if dw_tab is None else float(dw_tab["pen"][dw_at(dw_tab, d)]))
         if key is None or k > key:
             best, key = _combo_out(d, common, margin, reach, hz), k
     return best
@@ -1018,12 +1095,23 @@ def _hazard_land(land: Optional[Dict[str, Any]], skills: Sequence[str]) -> bool:
                 ((land.get("mines") or ()) and pol["mine"] != IGNORE))
 
 
-def _combo_key(n: int, margin: float, reach: float, hz: Optional[Dict[str, Any]]) -> Tuple:
-    """撞兩個隊友候選的排序鍵（大的好）。hz＝None（盤面沒有要看的地形）時和以前的 (幾顆, 邊界, -路程) 同順序。"""
+def _combo_key(n: int, margin: float, reach: float, hz: Optional[Dict[str, Any]], dw_pen: Optional[float] = None) -> Tuple:
+    """撞兩個隊友候選的排序鍵（大的好）。hz＝None（盤面沒有要看的地形）時和以前的 (幾顆, 邊界, -路程) 同順序。
+    dw_pen：傷害壁血量預算的扣分（dw_table 的 pen，滿血撞 1 次約 3 分）；有給時「顆數 − 扣分」以 0.5 分一級取代單看顆數。"""
+    if hz is not None and dw_pen is not None:
+        return (-int(hz["dw"] > 0), round((n - dw_pen) * 2), -min(hz["mine"], MINE_CAP) * MINE_PENALTY, round(margin / 5), hz["pick"], -reach)
     if hz is None:
         return (0, n, 0.0, round(margin / 5), 0, -reach)
     pen = hz["dw"] * DW_PENALTY + min(hz["mine"], MINE_CAP) * MINE_PENALTY
     return (-int(hz["dw"] > 0), n, -pen, round(margin / 5), hz["pick"], -reach)
+
+
+def _combo_dw_bad(dw_tab: Optional[Dict[str, Any]], d: float) -> bool:
+    """血量預算不准這個撞隊友方向：可能扣光血，或比全方向撞得最少的多扣超過 COMBO_DW_SLACK 的現有血量。"""
+    if dw_tab is None:
+        return False
+    i = dw_at(dw_tab, d)
+    return bool(dw_tab["veto"][i]) or float(dw_tab["frac"][i]) > float(dw_tab["frac"].min()) + COMBO_DW_SLACK
 
 
 def _combo_out(d: float, common: Any, margin: float, reach: float, hz: Optional[Dict[str, Any]]) -> Dict[str, Any]:
@@ -1106,6 +1194,7 @@ def _combo_line(me, allies, enemies, kind, aspect, deg, field=FIELD, land=None, 
 # 超反傷害壁有沒有先蹭到牆）→ 越早撞到越好。沒有傷害壁、地雷時前兩個鍵都是 0，排序和以前一樣。
 # 每一層（short／long／bounce）的最好候選都撞到沒有對應能力的傷害壁 → 換下一層找；全部都撞 → 這層不給（回 None，原因寫進 why），
 # 交給下一層（smart 的清怪／BOSS 線會照傷害壁扣分選）。
+COMBO_DW_SLACK = 0.1          # 傷害壁血量預算：撞隊友那條線最多比「全方向撞得最少的」多扣這麼多比例的現有血量（滿血約多撞半次）。暫定
 COMBO_WALL_TOL = 1.0          # 轉折點離牆 <= 這麼多（u）算撞牆（trace 的點四捨五入到 4 位小數，差不到 0.1u）
 
 
@@ -1158,19 +1247,21 @@ def _allies_on(pts: List[Tuple[float, float]], allies: Dict[int, Tuple[float, fl
 
 def combo(me: Tuple[float, float], allies: Dict[int, Tuple[float, float]], enemies: List[Dict[str, Any]], kind: str,
           aspect: float, field: Sequence[float] = FIELD, land: Optional[Dict[str, Any]] = None,
-          skills: Sequence[str] = (), need: int = 2, why: Optional[List[str]] = None) -> Optional[Dict[str, Any]]:
+          skills: Sequence[str] = (), need: int = 2, why: Optional[List[str]] = None,
+          dw_tab: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
     """找一個前後 1 度都會碰到 need 顆以上隊友的方向。回 {deg, allies（第幾顆）, margin（離「碰不到」還差多少 u）, reach（碰到最後一顆時走多遠）,
     tier（short＝前 COMBO_U 內；long＝貫通球算到 COMBO_LONG_U 才找到；bounce＝反射球碰敵人反彈後才找到）}，找不到回 None（呼叫端改用最近隊友，日誌寫明）。
     排序：碰到幾顆 → 離邊界多遠 → 越早碰到越好。
     地形避讓（2026-12-11，_combo_key）：盤面有傷害壁／地雷（而且這顆球不是無視）時，結果多 dw_touch／mine_touch／buff_pick，
-    沒有對應能力的傷害壁優先避開；每一層的最好候選都會撞到就回 None，原因加進 why（給了清單才寫）。沒有這些地形時和以前完全一樣。"""
+    沒有對應能力的傷害壁優先避開；每一層的最好候選都會撞到就回 None，原因加進 why（給了清單才寫）。沒有這些地形時和以前完全一樣。
+    dw_tab（dw_table；None＝和以前一樣）：整條長球程會撞太多次傷害壁的方向不用（_combo_dw_bad），其餘照扣血比例排序。"""
     if not all(math.isfinite(v) for v in (*me, *(c for a in allies.values() for c in a))):
         return None
-    tiers = [("short", lambda: _combo(me, allies, enemies, kind, aspect, field, land, skills, need, COMBO_U))]
+    tiers = [("short", lambda: _combo(me, allies, enemies, kind, aspect, field, land, skills, need, COMBO_U, dw_tab))]
     if kind == "pierce":
-        tiers.append(("long", lambda: _combo(me, allies, enemies, kind, aspect, field, land, skills, need, COMBO_LONG_U)))
+        tiers.append(("long", lambda: _combo(me, allies, enemies, kind, aspect, field, land, skills, need, COMBO_LONG_U, dw_tab)))
     if kind == "bounce":
-        tiers.append(("bounce", lambda: _bounce_combo(me, allies, enemies, aspect, field, land, skills, need, COMBO_BOUNCE_U)))
+        tiers.append(("bounce", lambda: _bounce_combo(me, allies, enemies, aspect, field, land, skills, need, COMBO_BOUNCE_U, dw_tab)))
     walled: List[str] = []
     for tier, run in tiers:
         best = run()
@@ -1182,10 +1273,12 @@ def combo(me: Tuple[float, float], allies: Dict[int, Tuple[float, float]], enemi
         return dict(best, tier=tier)
     if walled and why is not None:
         why.append("撞兩個隊友的穩定方向都會撞到沒有對應能力的傷害壁，這層不用：" + "、".join(walled))
+    elif dw_tab is not None and why is not None:
+        why.append("撞兩個隊友找不到「前後 1 度都穩、整條線又不會撞太多次傷害壁」的方向")
     return None
 
 
-def _combo(me, allies, enemies, kind, aspect, field, land, skills, need, reach_u):
+def _combo(me, allies, enemies, kind, aspect, field, land, skills, need, reach_u, dw_tab=None):
     degs = [i * 0.5 for i in range(720)]
     lines = {d: _combo_line(me, allies, enemies, kind, aspect, d, field, land, skills, reach_u) for d in degs}
     got = {d: v[0] for d, v in lines.items()}
@@ -1197,12 +1290,12 @@ def _combo(me, allies, enemies, kind, aspect, field, land, skills, need, reach_u
             continue
         side = [got[(d - COMBO_JITTER) % 360], got[(d + COMBO_JITTER) % 360]]
         common = set(mid).intersection(*side)
-        if len(common) < need:
+        if len(common) < need or _combo_dw_bad(dw_tab, d):
             continue
         margin = min(COMBO_D - g[n][0] for g in (mid, *side) for n in common)
         reach = max(mid[n][1] for n in common)
         hz = _combo_hazard(lines[d][1], land, skills, aspect, field) if hz_on else None      # 只算過門檻的候選
-        k = _combo_key(len(common), margin, reach, hz)
+        k = _combo_key(len(common), margin, reach, hz, None if dw_tab is None else float(dw_tab["pen"][dw_at(dw_tab, d)]))
         if key is None or k > key:
             best, key = _combo_out(d, common, margin, reach, hz), k
     return best

@@ -412,6 +412,7 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
             # 換算過的波次：讀不到 None、不合理（變小、跳太多）沿用目前這一波；開場、收圖、友情試打都用這個（BE.wave_read）
             # 新的一場還沒有人射過（eyes.fresh；射過、中斷、兩張不像開場都會關掉）：波次不可能變，目前波次不動
             mem["wave"], wave = BE.wave_read(mem.get("wave"), battle, hold=bool(mem.get("wave_fresh")) and eyes.fresh)
+            SM.dw_ctx(target, items, mem, dev, shooting=False)      # 關卡有 dw_damage：記住這張的 HP 數字（沒有就什麼都不做）
             slot = eyes.see(dev.last_png, items, t_cap, strip, wave=wave)
             save_eyes()
             if eyes.used_old and not mem.get("old_logged"):
@@ -525,7 +526,8 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
                 choose = lambda: TC.choose(slot, balls, aim, dev.aspect(), foes, int(mem_acc.get("aim_slot") or 3),
                                            mem_acc.get("lucifer_slots") or (), lambda: TC.plan_route(dev, target, slot, balls), combo,
                                            smart=lambda: SM.plan_smart(dev, target, slot, balls, mem_acc.get("key") or "",
-                                                                       mem.get("helper_kind") or ""))
+                                                                       mem.get("helper_kind") or "",
+                                                                       **SM.dw_ctx(target, items, mem, dev)))
                 if stall:
                     pick, why = stall, ""
                 elif FT.in_scope(screens, target, aim):

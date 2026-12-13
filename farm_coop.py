@@ -749,6 +749,7 @@ def _play_round(dev: Any, acc: Dict[str, Any], key: str, mem: Dict[str, Any], re
                 th, my_think = hth, True
             note_think(dev.name, t_cap, th, now)     # 在 coop_screens 的「別人思考中就等」之前：每張戰鬥畫面都記（隊友互報、excl、診斷）
             items = drop_shared_labels(items)
+            SM.dw_ctx(tgt, items, mem, dev, shooting=False)     # 關卡有 dw_damage：記住這張的 HP 數字（同單人；沒有就什麼都不做）
             strip = None
             try:
                 strip = F.deck_slot(dev.last_png, dev.name) if dev.last_png else None
@@ -979,7 +980,7 @@ def _play_round(dev: Any, acc: Dict[str, Any], key: str, mem: Dict[str, Any], re
                                   int(tgt.get("aim_slot") or 3), tgt.get("lucifer_slots") or (), lambda: route_shot(dev, tgt, turn, balls),
                                   # 智慧戰術：account 傳空字串。ball_types 是「帳號單人隊伍第幾格」的球型，連線的 turn 是房間第幾顆，
                                   # 兩者對不上；空字串時 ball_kind 退回關卡 route.kinds[turn-1]，和連線 route 模式一樣。連線沒有幫手
-                                  smart=lambda: SM.plan_smart(dev, tgt, turn, balls, "", ""))
+                                  smart=lambda: SM.plan_smart(dev, tgt, turn, balls, "", "", **SM.dw_ctx(tgt, items, mem, dev)))
             if not pick:
                 if why != mem.get("no_basis_why"):
                     mem["no_basis_why"] = why

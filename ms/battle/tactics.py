@@ -45,7 +45,8 @@ def choose(me: Optional[int], balls: Dict[int, Any], aim: str, aspect: float, en
     """回 ({deg, kind, target, why, fallback, route}, "")，或 (None, 為什麼不出手)。
     balls：{第幾顆: (x, y, …)}，只放這一回合看到的。enemies：畫面上的敵人，或回傳敵人的函式（用到才算）。
     route：aim＝route 時用來算路線，回 (路線, 不能用的原因)。combo：aim＝combo 時找會撞到 2 顆以上隊友的方向（plan_combo）。
-    smart：aim＝smart 時看盤面自動選打法（smart.plan_smart，回 {deg, mode, why, path, …}）；沒給（連線、刷羈絆）就照樣退回最近隊友。"""
+    smart：aim＝smart 時看盤面自動選打法（smart.plan_smart，回 {deg, mode, why, path, …}）；沒給（刷羈絆）就照樣退回最近隊友。
+    下面的退路（最近隊友／最近敵人）不看傷害壁：關卡有 dw_damage 時 smart 自己會給看過傷害壁的備用線（mode dw_safe），不會走到這裡。"""
     if me is None:
         return None, "不確定輪到哪一顆"
     if me not in balls:

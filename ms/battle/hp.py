@@ -19,8 +19,14 @@
 回傳 read(a)：{ratio, low, device, why}
 - ratio：0～1，看不清楚是 None；填色超過 XT 時是下限（at_least=True）。
 - low：ratio < LOW（0.35）；看不清楚或這台沒驗證過是 None（不觸發）。
+
+HP 數字（2026-12-13，傷害壁血量預算用；read 和殘血判斷不受影響）：parse(items, h) 從這張圖**已經做好的**全文辨識結果讀「目前/上限」，
+note(state, …) 每張戰鬥畫面記住最近一次可靠的數字，now(state, …) 出手前給一個能用的血量和來源（數字 → 血條 → 最近一次 → 保守值）。
 """
-from typing import Any, Dict, Optional
+import math
+import re
+import unicodedata
+from typing import Any, Dict, List, Optional, Tuple
 
 REF_ROWS = (1005, 1012)       # iPhone 8 的 u（含），三台都是填色的列
 XL, XR = 104.0, 569.0         # 條內左右端（u）
@@ -99,3 +105,112 @@ def read(a: Any, device: Optional[str] = None) -> Dict[str, Any]:
     except Exception as e:             # 讀不到就是未知，不能擋出手
         out["why"] = f"讀 HP 失敗（{type(e).__name__}: {e}）"
         return out
+
+
+# ---------- HP 數字（全文辨識） ----------
+NUM_Y, NUM_DY = 1016.5, 14.0      # 數字那一行的中心（iPhone 8 的 u；32 張出手前後的辨識框中心都是 1014～1018）和容許差；別台用 view.y_shift 平移
+NUM_X = (0.40, 0.80)              # 數字的 x 範圍（遊戲座標）。目前值在左、上限在右
+MAX_GUESS = 100000.0              # 這一場還沒讀到上限時的假設（這幾關的隊伍滿血 9.3～10.5 萬）
+TOP_RANGE = (20000, 300000)       # 合理的 HP 上限
+NOW_GUESS = 0.5                   # 什麼都讀不到時假設剩一半（保守）
+BAR_TOL = 0.05                    # 數字和血條比例差超過這麼多就不信數字（文字辨識常掉一位：49677/ 讀成 4967/）
+DROP = 0.5                        # 血條讀不到時，數字掉到上一次的這個比例以下要連續兩張一樣才信
+_SEP = re.compile(r"[/|]")
+
+
+def _digits(t: str) -> str:
+    """一段文字 → 數字串：-、.、:、空白是雜訊；開頭的 1 常被看成 J、I、l、L。看到別的字元就當讀壞（回空字串）。"""
+    t = re.sub(r"[-_.,:;\s()\[\]【】「」'\"`~·]", "", t)
+    t = re.sub(r"^[JIlLi]", "1", t)
+    return t if re.fullmatch(r"[0-9]{1,6}", t) else ""
+
+
+def parse(items: Any, h: int) -> Tuple[Optional[int], Optional[int]]:
+    """全文辨識結果（{text, x, y}，遊戲座標）＋遊戲畫面高（寬 750 的 u）→ (目前 HP, 上限)；讀不到的是 None。
+    有分隔線（/ 或 |）才分得出哪個是目前值；兩段文字時左邊是目前值。只有一段又沒有分隔線的不猜。"""
+    from ms.battle import view as V
+    sh = V.y_shift(int(h))
+    if sh is None:
+        return None, None
+    row = sorted((float(i["x"]), unicodedata.normalize("NFKC", str(i["text"]))) for i in items or ()
+                 if NUM_X[0] < float(i["x"]) < NUM_X[1] and abs(float(i["y"]) * h - NUM_Y - sh) <= NUM_DY and re.search(r"\d", str(i["text"])))
+    if not row or len(row) > 2:
+        return None, None
+    if len(row) == 2:
+        a, b = row[0][1], row[1][1]
+    elif _SEP.search(row[0][1]):
+        a, b = _SEP.split(row[0][1], maxsplit=1)
+    else:
+        return None, None
+    cur, top = _digits(_SEP.sub("", a)), _digits(_SEP.sub("", b))
+    return (int(cur) if cur else None), (int(top) if len(top) >= 4 else None)
+
+
+def _top(state: Dict[str, Any], top: Optional[int]) -> Optional[int]:
+    """這一場的 HP 上限：讀到最多次的那個。上限的最後一位常被切掉（102598 → 10259）：太小的補一位當近似值，只在沒讀過完整的時才用；
+    不在 TOP_RANGE 裡的（多讀一位：993152）不收。"""
+    key = "tops"
+    if top and top < TOP_RANGE[0]:
+        top, key = top * 10, "tops10"
+    if top and TOP_RANGE[0] <= top <= TOP_RANGE[1]:
+        d = state.setdefault(key, {})
+        d[top] = d.get(top, 0) + 1
+    d = state.get("tops") or state.get("tops10")
+    return max(d, key=lambda k: d[k]) if d else None
+
+
+def note(state: Dict[str, Any], items: Any, h: int, bar: Any = None) -> Optional[int]:
+    """讀這張的 HP 數字；可靠就記進 state（"now"、"max"）並回傳，不可靠回 None、不動 "now"。
+    bar：同一張圖的 read() 結果，或回傳它的函式（數字和上一次一樣就不呼叫，省一次讀圖）。血條讀得到就拿來核對；
+    讀不到時，比上一次少一半以上的要連續兩張讀到同一個數字才收（同一張圖呼叫兩次不算兩張），先記在 state["pend"]。
+    讀到 0（打光了，接著可能復活）：忘掉之前的數字，不能再當成「最近一次」；之後拿「復活大約剩一半」當比較的基準。"""
+    cur, top = parse(items, h)
+    mx = _top(state, top)
+    if mx:
+        state["max"] = mx
+    pend = state.pop("pend", None)
+    if cur == 0:
+        state.pop("now", None)
+        state["zero"] = True
+        return None
+    if not cur or not mx or cur > mx * 1.001:
+        return None
+    last = state.get("now")
+    if cur != last:
+        b = bar() if callable(bar) else bar
+        r = (b or {}).get("ratio")
+        if isinstance(r, (int, float)):
+            if (cur / mx < r - BAR_TOL) if b.get("at_least") else abs(cur / mx - r) > BAR_TOL:
+                return None
+        else:
+            ref = last or (NOW_GUESS * mx if state.get("zero") else None)
+            if last and cur < last and str(last).startswith(str(cur)):      # 49677 → 4967：少讀最後一位
+                return None
+            if ref and cur < ref * DROP and not (pend and pend[0] == cur and pend[1] is not items):
+                state["pend"] = pend if pend and pend[0] == cur else (cur, items)
+                return None
+    state["now"] = cur
+    state.pop("zero", None)
+    return cur
+
+
+def now(state: Optional[Dict[str, Any]], items: Any, h: int, bar: Any = None) -> Dict[str, Any]:
+    """出手前的血量 {now, max, src}，一定給得出一個正數（給傷害壁血量預算用）。src：
+    ocr＝這張的數字；bar＝血條比例 × 上限；last＝這一場最近一次可靠的數字；bar_min＝血條只知道「至少 52%」，取那個下限；guess＝都沒有，當作剩一半。"""
+    state = state if isinstance(state, dict) else {}
+    cur = note(state, items, h, bar)
+    mx = float(state.get("max") or MAX_GUESS)
+    if cur:
+        return {"now": float(cur), "max": mx, "src": "ocr"}
+    r, last = (bar or {}).get("ratio"), state.get("now")
+    if isinstance(r, (int, float)) and not bar.get("at_least") and r > 0:
+        return {"now": round(r * mx), "max": mx, "src": "bar"}
+    if state.get("pend"):             # 血條讀不到、數字突然掉很多又還沒有第二張確認：不拿之前的高血量，最多當作剩一半
+        last = min(last or mx, NOW_GUESS * mx)
+        return {"now": float(last), "max": mx, "src": "guess"}
+    floor = r * mx if isinstance(r, (int, float)) and math.isfinite(r) and r > 0 else 0.0
+    if last and last >= floor:
+        return {"now": float(last), "max": mx, "src": "last"}
+    if floor:
+        return {"now": round(floor), "max": mx, "src": "bar_min"}
+    return {"now": NOW_GUESS * mx, "max": mx, "src": "guess"}

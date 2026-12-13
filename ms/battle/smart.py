@@ -29,6 +29,9 @@ plan 來的路線（clear_balance／pierce_*／bounce_pin／unknown_balance）�
 愛心板（2026-12-10，land["hearts"] 裡 kind＝"panel"，可重複踩）：HP 讀值確定（hp_sure）而且 < HEAL_PANEL_LOW 時也試 heal_heart，只看愛心板。
 主手機／iPad 的小怪（2026-12-08，targets_in）：這兩台截圖窄、放大到 750 後小血條細線糊掉，bar_frames 只找得到 0～3 隻（iPhone 8 同一秒 4～6 隻），
 所以另外用 ONNX enemy 補（onnx_enemies）；iPhone 7／8 不補（targets 和以前逐位元相同）。
+傷害壁血量預算（2026-12-13，關卡檔有 dw_damage 才啟用；decide 的 dw）：每個方向用長球程估「這一發撞幾次傷害壁、扣多少血」（planner.dw_table），
+可能扣光血的方向每一層都不用，其餘照扣血比例扣分；原本的層都沒有線時走 dw_safe（撞得少、仍碰得到敵人 → 目標附近幾度 → 都會死就挑撞得最少的），
+不退回 tactics 沒看傷害壁的最近隊友／最近敵人。單人、連線都從 plan_smart 進來，同一套。
 關卡優先序（stage_priority → decide 的 priority）：auto／mobs_first／boss_first／panels_first／weakpoint_first，見 PRIORITIES 那段。
 門檻都是暫定值（沒有實測），集中在下面。
 """
@@ -73,7 +76,7 @@ MWP_P25_MIN = 1.0
 MWP_RELAX_WP_HITS = 1.0
 MWP_RELAX_DWP = 1.0
 
-MODES = ("combo", "clear_balance", "pierce_weakpoint", "pierce_boss", "bounce_pin", "unknown_balance", "heal_heart", "multi_wp")
+MODES = ("combo", "clear_balance", "pierce_weakpoint", "pierce_boss", "bounce_pin", "unknown_balance", "heal_heart", "multi_wp", "dw_safe")
 KIND_ZH = {"pierce": "貫通", "bounce": "反射", "": "球型未知"}
 TIER_ZH = {"short": "路線開頭", "long": "貫通延長到 1200u", "bounce": "碰敵人反彈後"}
 
@@ -84,6 +87,13 @@ HEART_REACH_MIN = 0.6       # heal_heart：吃到愛心的機率（plan 的 hear
 # HP 讀值確定（ratio 是有限數、不是「至少」、這台驗證過＝low 不是 None）而且 < HEAL_PANEL_LOW 時，只拿愛心板當 heal_heart 的目標
 # （plan 的 hearts、標稱線的愛心計數、target 都只看板）。一般愛心照舊只在 hp.low（< hp.LOW 0.35）時觸發。暫定值，沒有實測。
 HEAL_PANEL_LOW = 0.45
+
+# ---------- 傷害壁血量預算（2026-12-13；球程、扣分的常數在 planner.DW_*） ----------
+DW_SAFE_REACH = 0.8         # dw_safe：碰到敵人的機率至少這麼多（同 CLEAR_REACH_MIN，只放掉 BOSS 次數、25 百分位、撞兩個隊友）
+DW_AIM_DEG = 5              # dw_safe：直接瞄最近隊友／敵人時，往兩邊各找這麼多度（仍要碰得到那個目標）
+DW_DIE_TIE = 0.1            # 扣光血的機率差不到這麼多當作一樣（每個角度只模擬 64～128 條）
+DW_LAST_REACH = 0.5         # 每條線都可能扣光血時，碰到敵人機率至少這麼多的方向才列入比較（射出去要有目標）
+HP_SRC_ZH = {"ocr": "畫面數字", "bar": "血條", "last": "最近一次讀到的", "bar_min": "血條下限", "guess": "讀不到，當作剩一半"}
 
 # ---------- 主手機／iPad 的 ONNX 小怪（2026-12-08） ----------
 # 門檻 0.50：board_v2 val 146 張（Gemini 標註、IoU≥0.5）enemy 0.30 時 P 0.971／R 0.969、0.50 時 P 0.975／R 0.960（取較嚴的）。
@@ -258,11 +268,52 @@ def _r(v: Any, n: int = 2) -> float:
     return round(float(v), n)
 
 
-def _land_note(land: Dict[str, Any], skills: Sequence[str], mode: str = "", applied: bool = True) -> str:
+def stage_dw_damage(stage: Optional[Dict[str, Any]]) -> float:
+    """關卡設定「沒有反傷害壁的球每撞一次傷害壁扣多少血」（關卡檔 dw_damage）；沒寫、不是正數回 0（＝不啟用血量預算）。
+    event.load_stage 只帶固定的鍵，所以 dict 裡沒有時照 id 讀關卡檔原文。"""
+    import os
+    from ms import ROOT
+    stage = stage if isinstance(stage, dict) else {}
+    v = stage.get("dw_damage")
+    sid = str(stage.get("id") or "")
+    if v is None and sid and os.path.basename(sid) == sid:
+        try:
+            with open(os.path.join(ROOT, "stages", f"{sid}.json"), encoding="utf-8") as f:
+                d = json.load(f)
+            v = d.get("dw_damage") if isinstance(d, dict) else None
+        except (OSError, ValueError):
+            v = None
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v <= 0:
+        return 0.0
+    return float(v)
+
+
+def dw_ctx(stage: Dict[str, Any], items: Any, mem: Dict[str, Any], dev: Any, shooting: bool = True) -> Dict[str, Any]:
+    """單人 loop、連線 farm_coop 每張戰鬥畫面呼叫：關卡有 dw_damage 時把這張的 HP 數字記進 mem["hp_state"]（這一場最近一次可靠的值），
+    出手前（shooting）另外回 plan_smart 要的 {"items", "hp_state"}。沒有 dw_damage 的關卡什麼都不做、回空 dict。不多做文字辨識；
+    數字和上一次不一樣時才讀這張圖的血條核對（約 15 ms）。關卡檔一場只讀一次。"""
+    if "dw_damage" not in mem:
+        mem["dw_damage"] = stage_dw_damage(stage)
+    if not mem["dw_damage"]:
+        return {}
+    st = mem.setdefault("hp_state", {})
+    if shooting:
+        return {"items": items, "hp_state": st}
+    try:
+        from ms.battle import hp as HP
+        from ms.battle import view as V
+        HP.note(st, items, V.game_h(dev.aspect()), lambda: HP.read(V.load(dev.last_png, dev.rect)))
+    except Exception:                # 讀不到就沒有新的值，不能擋出手
+        pass
+    return {}
+
+
+def _land_note(land: Dict[str, Any], skills: Sequence[str], mode: str = "", applied: bool = True, dw_long: bool = False) -> str:
     """模擬有算進去／沒算進去的地形，寫進 why（照 planner.terrain_policy：hazard／ignore／damage_buff／speed_buff）。
     mode：這一發採用的模式；combo（撞兩個隊友）那層只拿傷害壁、地雷排序（避開沒有對應能力的、有增益的優先撿），不扣分，
     所以那時寫「撞兩個隊友那層只拿來排序」，不寫已算進扣分。applied：這條線的 plan 有沒有真的扣分（planner.plan 有扣分時
-    結果帶 gain；沒有＝扣分後沒有能用的線、改用不扣分的選線，或地雷都在起點就碰到），沒有時寫「這條線沒有扣分」。"""
+    結果帶 gain；沒有＝扣分後沒有能用的線、改用不扣分的選線，或地雷都在起點就碰到），沒有時寫「這條線沒有扣分」。
+    dw_long：傷害壁已改用血量預算（長球程），不寫「每撞一次 −3」。"""
     from ms.battle import planner as RP
     from ms.battle import skills as SK
     pol = RP.terrain_policy(skills)
@@ -282,6 +333,9 @@ def _land_note(land: Dict[str, Any], skills: Sequence[str], mode: str = "", appl
     dw = len(land.get("damage_walls") or ())
     mn = len(land.get("mines") or ())
     ms_zh = "超掃雷" if sup_ms else "掃雷"
+    if dw_long:
+        out.append(f"傷害壁 {dw} 段照血量預算")
+        dw = 0
     if mode == "combo" or not applied:
         trap = ([f"傷害壁 {dw} 段" + {RP.IGNORE: "（有反傷害壁）", RP.DAMAGE_BUFF: "（有超反傷害壁）"}.get(pol["damage_wall"], "")] if dw else []) + \
                ([f"地雷 {mn} 個" + {RP.IGNORE: "（有飛行）", RP.DAMAGE_BUFF: f"（有{ms_zh}）"}.get(pol["mine"], "")] if mn else [])
@@ -410,22 +464,25 @@ def nom_text(p: Dict[str, Any]) -> str:
     return f"；標稱線（{p['deg']:.0f}°、零誤差）碰 {CLAIM_ZH[nm['claim']]}：{s}（{two}）"
 
 
-def _plan(start, allies, targets, kind, aspect, focus, field, land, skills, hearts=(), wp_all=False) -> List[Dict[str, Any]]:
+def _plan(start, allies, targets, kind, aspect, focus, field, land, skills, hearts=(), wp_all=False, dw_tab=None) -> List[Dict[str, Any]]:
     from ms.battle import planner as RP
     kw = dict(hearts=hearts, heart_w=HEART_W) if hearts else {}
     if wp_all:
         kw["wp_all_enemies"] = True
+    if dw_tab is not None:
+        kw["dw_tab"] = dw_tab
     got = RP.plan(start, allies, targets, kind, aspect, focus, field=field, land=land, skills=skills, robust=True, top=PLAN_TOP, **kw)
     # 有傷害壁／地雷扣分時看扣分前的 gain（planner.plan 同）：扣分只影響排序、不擋線；沒有時 gain 鍵不存在，和以前一樣看 score
     return [g for g in got if all(math.isfinite(g[k]) for k in ("deg", "score")) and g.get("gain", g["score"]) > 0]
 
 
-def _combo(start, allies_d, targets, kind, aspect, field, land, skills, why: Optional[List[str]] = None) -> Optional[Dict[str, Any]]:
+def _combo(start, allies_d, targets, kind, aspect, field, land, skills, why: Optional[List[str]] = None,
+           dw_tab: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
     from ms.battle import planner as RP
     from ms.battle import tactics as TC
     if len(allies_d) < 2:
         return None
-    best = RP.combo(start, allies_d, targets, kind, aspect, field=field, land=land, skills=skills, why=why)
+    best = RP.combo(start, allies_d, targets, kind, aspect, field=field, land=land, skills=skills, why=why, **({} if dw_tab is None else {"dw_tab": dw_tab}))
     if not best:
         return None
     return dict(best, path=TC.combo_path(start, best, targets, aspect, field, land, skills))
@@ -458,7 +515,8 @@ def _stats(p: Dict[str, Any]) -> str:
 
 def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: str, skills: Sequence[str], me: int,
            balls: Dict[int, Any], field: Sequence[float], aspect: float, priority: str = "auto",
-           rule_src: str = "", hp: Optional[Dict[str, Any]] = None) -> Tuple[Optional[Dict[str, Any]], str]:
+           rule_src: str = "", hp: Optional[Dict[str, Any]] = None,
+           dw: Optional[Dict[str, Any]] = None) -> Tuple[Optional[Dict[str, Any]], str]:
     """拿到盤面之後的純決策。
     targets：view.targets 格式（遊戲座標，BOSS 有 boss=True）；land：terrain.find_universal 的結果（像素＝u）；
     kind：pierce／bounce／""（不知道）；skills：tactics.ball_kind 的能力；me：第幾顆；balls：{第幾顆: (x, y, …)}（遊戲座標、球心）；
@@ -467,6 +525,8 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
     targets 裡的 urgent（倒數 1，countdown.attach_countdowns）／weight（mark_threats）照原樣傳給 planner.plan，why 會寫明。
     hp：hp.read 的結果（{ratio, low, …}）；low 是 True 而且 land 有 hearts 時最先試 heal_heart。None／low 不是 True：和沒有這個參數時逐字相同，
     除非 land 有愛心板（kind＝"panel"）而且 HP 讀值確定 < HEAL_PANEL_LOW（只看愛心板試 heal_heart）。
+    dw：傷害壁血量預算 {damage（撞一次扣多少血）, now（目前血量）, src（血量怎麼來的，hp.now）}。None、盤面沒有傷害壁、或球有 dw／super_dw 時
+    整段不啟用、結果逐字相同。啟用時結果多 dw_long（預估平均撞幾次）、dw_p75、dw_dmg（p75 次的傷害）、dw_die（扣光血的機率）、hp_now、hp_src。
     回 ({deg, mode, why, path, kind, me, targets, target, others, …}, "")，或 (None, 為什麼沒有穩健的路線)。
     plan 來的模式另外帶 planner.plan(robust=True) 的 p25_hits／p25_boss／p25_score／best_boss／best_boss_hits（球型未知再加 by_kind）。"""
     from ms.battle import planner as RP
@@ -483,6 +543,7 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
     boss = any(e.get("boss") for e in targets)
     wps = land.get("weakpoints") or []
     tried: List[str] = []           # 沒採用的層和原因，寫進 why
+    tab = RP.dw_table(start, targets, kind, aspect, field, land, skills, float(dw["damage"]), float(dw["now"])) if dw else None
     head = f"{'BOSS 戰' if boss else '小怪波'}（{KIND_ZH[kind]}）"
     # 關卡優先序：這一發適不適用（不適用＝照 auto 走，why 寫明）
     pri = priority if priority in PRIORITIES else "auto"
@@ -521,7 +582,15 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
 
     def done(mode: str, p: Dict[str, Any], why: str, path: List[Tuple[float, float]], target: Any = None,
              others: Sequence[Dict[str, Any]] = ()) -> Tuple[Optional[Dict[str, Any]], str]:
-        note = _land_note(land, skills, mode, applied="gain" in p or not (RP.mines_of(land, skills) or RP.dwalls_of(land, skills)))
+        note = _land_note(land, skills, mode, applied="gain" in p or not (RP.mines_of(land, skills) or RP.dwalls_of(land, skills)),
+                          **({} if tab is None else {"dw_long": True}))
+        if tab is not None:
+            i = RP.dw_at(tab, p["deg"])
+            dmg = float(tab["p75"][i]) * tab["damage"]
+            p = dict(p, dw_long=_r(tab["mean"][i]), dw_p75=int(tab["p75"][i]), dw_dmg=round(dmg), dw_die=_r(tab["die"][i]),
+                     hp_now=round(tab["hp"]), hp_src=str(dw.get("src") or ""))
+            why += (f"；預估整發撞傷害壁 {p['dw_long']:.1f} 次（偏多時 {p['dw_p75']} 次＝−{p['dw_dmg']}），現有血量 {p['hp_now']}"
+                    f"（{HP_SRC_ZH.get(p['hp_src'], p['hp_src'])}）" + ("，可能扣光" if tab["veto"][i] else ""))
         text = (f"{head}：{'；'.join(tried) + '；' if tried else ''}{why}{nom_text(p)}{threat_text(mode, p)}{buff_tags(mode, p, path)}"
                 + (f"（{note}）" if note else ""))
         out = dict(p, mode=mode, why=text, path=path, kind=kind or "unknown", me=me, targets=targets, target=target,
@@ -541,7 +610,7 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
             return None
         combo_tried.append(True)
         cw: List[str] = []
-        c = _combo(start, allies_d, targets, kind, aspect, field, land, skills, cw)
+        c = _combo(start, allies_d, targets, kind, aspect, field, land, skills, cw, **({} if tab is None else {"dw_tab": tab}))
         if not c:
             tried.append(cw[0] if cw else "撞兩個隊友找不到前後 1 度都穩的方向" if len(allies_d) >= 2 else "看到的隊友不到 2 顆，不能撞兩個")
             return None
@@ -608,7 +677,8 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
         tg = pt if tg is None else tg
 
         def attempt(tg_: List[Dict[str, Any]], land_: Dict[str, Any]):
-            ps_ = _plan(start, allies, tg_, kd, aspect, focus, field, land_, skills, hearts, wp_all) if (targets or hearts) else []
+            ps_ = _plan(start, allies, tg_, kd, aspect, focus, field, land_, skills, hearts, wp_all,
+                        **({} if tab is None else {"dw_tab": tab})) if (targets or hearts) else []
             ok_ = [q for q in ps_ if gate(q)]
             return (*first_ok(ok_, claim), ps_, ok_)
 
@@ -620,13 +690,15 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
         weighted = not hearts and not all(a is b for a, b in zip(tg, tg0))
         if weighted:
             retry.append((tg0, land, "倒數 1 威脅怪加權後沒有能用的線，這一層改用不加權的選線"))
-        if RP.mines_of(land, skills) or RP.dwalls_of(land, skills):
+        if RP.mines_of(land, skills) or (RP.dwalls_of(land, skills) and tab is None):
+            # 有血量預算時傷害壁的扣分和否決看 tab：damage_walls 留著，plan 才會另外算扣分前的 gain（不然變成扣分擋線）。
             # 只拿掉對這顆球是 hazard（會扣分）的那一種：另一種若是增益（掃雷撿地雷、超反傷害壁蹭牆）要留著，
             # 不然重找時 buffs_of 拿不到、排序和 why 的增益標籤對不上
             pol = RP.terrain_policy(skills)
-            drop = {k for k, t in (("mines", "mine"), ("damage_walls", "damage_wall")) if pol[t] == RP.HAZARD}
+            drop = {k for k, t in (("mines", "mine"), ("damage_walls", "damage_wall")) if pol[t] == RP.HAZARD and (tab is None or k == "mines")}
             nt = {k: v for k, v in land.items() if k not in drop}
-            msg = "傷害壁／地雷扣分後沒有能用的線，這一層改用不扣分的選線（線上的傷害壁／地雷照樣會碰到" + (
+            msg = ("傷害壁／地雷" if tab is None else "地雷") + "扣分後沒有能用的線，這一層改用不扣分的選線（線上的" + (
+                "傷害壁／地雷" if tab is None else "地雷") + "照樣會碰到" + (
                 "；掃雷／超反傷害壁的增益照樣算）" if RP.DAMAGE_BUFF in (pol["mine"], pol["damage_wall"]) else "）")
             retry.append((tg, nt, msg))
             if weighted:
@@ -639,6 +711,75 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
         return first
 
     unknown_note = "（球型未知：貫通、反射各自都過門檻，兩種的標稱線也都要碰到目標；畫的是反射的路線）" if not kind else ""
+
+    def give_up() -> Tuple[Optional[Dict[str, Any]], str]:
+        """上面的層都沒有線。沒有血量預算：回 None（tactics 退回最近隊友／最近敵人，和以前一樣）。
+        有血量預算時那條退路不看傷害壁，所以在這裡自己挑（dw_safe），每一條都有看得到的目標：
+        1. 不會扣光血、碰得到敵人（機率 ≥DW_SAFE_REACH、標稱線也碰到）的線裡分數最高的（分數已扣掉撞壁的血）；
+        2. 直接瞄每一顆隊友、每一隻敵人，往兩邊各 DW_AIM_DEG 度，不會扣光血的裡面撞得最少的；
+        3. 全部都可能扣光血：扣光機率最低的（碰敵人機率 ≥DW_LAST_REACH 而且標稱線碰到敵人的方向，加上第 2 項那些）；
+           扣光機率差不到 DW_DIE_TIE 的（模擬誤差內）先選穩定碰得到敵人的，再選撞得最少的。"""
+        fail = (None, head + "：" + "；".join(tried))
+        if tab is None:
+            return fail
+        p, path, others, ps, ok = layer(kind, "balance", lambda q: q["reach"] >= DW_SAFE_REACH and both_kinds(q, "hits", 0.0, DW_SAFE_REACH), "enemy")
+        if p:
+            return done("dw_safe", p, f"改找撞傷害壁少、仍碰得到敵人的線 {fmt(p)}{unknown_note}", path, others=others)
+        kds = [kind] if kind else ["bounce", "pierce"]
+
+        def foe(deg: float, j: Optional[int] = None) -> Optional[Dict[str, Any]]:
+            """標稱線（每種球型）都碰到敵人（j：指定那一隻）而且不退化 → 候選；不然 None。"""
+            paths = {k: _plan_path(start, deg, targets, k, aspect, field, land, skills) for k in kds}
+            if any(degenerate(q, aspect) for q in paths.values()):
+                return None
+            nom = {k: nominal(start, deg, targets, k, aspect, field, land, skills, paths[k]) for k in kds}
+            if not all((v["hits"] if j is None else v["per"][j]) >= 1 for v in nom.values()):
+                return None
+            return {"p": {"deg": deg, "allies": 0.0, "nominal": dict(claim="enemy", by_kind=nom)}, "path": paths[kds[0]],
+                    "target": None if j is None else [targets[j].get("x"), targets[j].get("y")],
+                    "txt": "敵人" if j is None else "BOSS" if targets[j].get("boss") else "小怪"}
+
+        def near(q: Tuple[float, float]) -> List[float]:
+            """起點 → 目標的方向，往兩邊各 DW_AIM_DEG 度的整數角度。"""
+            (ax, ay), (bx, by) = RP.to_u(*start, aspect), RP.to_u(*q, aspect)
+            d = round(math.degrees(math.atan2(ay - by, bx - ax)))
+            return [float((d + o) % 360) for o in range(-DW_AIM_DEG, DW_AIM_DEG + 1)]
+
+        key = lambda deg: (bool(tab["veto"][int(deg)]), float(tab["die"][int(deg)]), float(tab["mean"][int(deg)]))
+        cands: List[Tuple[Tuple, float, Any]] = []          # (排序鍵, 角度, 怎麼確認碰得到目標)
+        for n_, q in allies_d.items():
+            for deg in near(q):
+                if n_ in RP.combo_at(start, allies_d, targets, kind, aspect, deg, field, land, skills):
+                    cands.append((key(deg), deg, ("ally", n_)))
+        for j, e in enumerate(targets):
+            x, y, _hw, _hh = RP.box_of(e, aspect)
+            cands += [(key(deg), deg, ("foe", j)) for deg in near((x / RP.W, y * aspect / RP.W))]
+
+        def first(cs: List[Tuple[Tuple, float, Any]]) -> Optional[Dict[str, Any]]:
+            for _k, deg, (what, v) in sorted(cs, key=lambda c: c[0]):
+                if what == "ally":
+                    return {"p": {"deg": deg, "allies": [v]}, "path": _plan_path(start, deg, targets, kind, aspect, field, land, skills), "target": [v],
+                            "txt": f"第 {v} 顆隊友"}
+                got_ = foe(deg, v)
+                if got_:
+                    return got_
+            return None
+
+        c = first([q for q in cands if not q[0][0]])
+        if c:
+            return done("dw_safe", c["p"], f"沒有撞壁少又穩定碰得到敵人的線，改瞄{c['txt']}（前後 {DW_AIM_DEG} 度、換目標找撞傷害壁最少的）"
+                                           f"{c['p']['deg']:.0f}°", c["path"], target=c["target"])
+        reach = RP.reach_map(start, targets, kind, aspect, field, land, skills)
+        pool = cands + [(key(float(d)), float(d), ("foe", None)) for d in range(360) if reach[d] >= DW_LAST_REACH]
+        least = min((q[0][1] for q in pool), default=0.0)
+        # 扣血比例封頂 1：多半會扣光時幾乎都一樣，比不出誰撞得少，直接比平均次數；活下來的機會過半時才先看扣血比例（少撞一點但比較會死的不要）
+        alive = least < 0.5
+        c = first([((max(q[0][1], least + DW_DIE_TIE), reach[int(q[1])] < DW_SAFE_REACH,
+                     float(tab["frac"][int(q[1])]) if alive else 0.0, q[0][2]), *q[1:]) for q in pool])
+        if c:
+            return done("dw_safe", c["p"], f"每條碰得到目標的線都可能扣光血，挑撞傷害壁最少的：瞄{c['txt']} {c['p']['deg']:.0f}°"
+                                           f"（扣光機率 {tab['die'][int(c['p']['deg'])]:.0%}）", c["path"], target=c["target"])
+        return fail
 
     # ---------- 殘血：最先找吃得到愛心的線（HP 看不清楚、沒有愛心時整段跳過，和以前逐字相同） ----------
     hearts = [q for q in land.get("hearts") or () if isinstance(q, dict)]
@@ -708,7 +849,7 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
             got = step()
             if got:
                 return got
-        return None, head + "：" + "；".join(tried)
+        return give_up()
 
     # ---------- BOSS 戰＋關卡規則先清小怪：撞兩個隊友 → 清小怪（BOSS 降權、要碰到小怪）→ 都不行照下面的 BOSS 戰情境 ----------
     if act == "mobs_first":
@@ -741,7 +882,7 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
                         f"（門檻：BOSS ≥{BOSS_HITS_MIN:g} 次、機率 ≥{BOSS_REACH_MIN:.0%}）", path, others=others)
         tried.append("BOSS 本體線不夠穩" + (f"（最好的 {fmt(ps[0])}）" if ps else ""))
         got = try_combo("改")
-        return got if got else (None, head + "：" + "；".join(tried))
+        return got if got else give_up()
 
     # ---------- BOSS 戰＋反射 ----------
     if kind == "bounce":
@@ -757,7 +898,7 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
         tried.append("沒有穩健的 BOSS 卡點，不賭針孔反射" + (f"（最好的 {fmt(ps[0])}）" if ps else ""))
         got = try_combo("改")
         if got or act != "weakpoint_first":
-            return got if got else (None, head + "：" + "；".join(tried))
+            return got if got else give_up()
         # 關卡規則多弱點同時打：卡點、撞兩個隊友都不行，再找清怪的穩健線（auto 到這裡就無解）
         p, path, others, ps, ok = layer(kind, "balance", lambda q: q["reach"] >= CLEAR_REACH_MIN and q["hits"] >= CLEAR_HITS_MIN
                                         and q.get("p25_hits", 0.0) >= CLEAR_P25_HITS_MIN, "enemy")
@@ -766,7 +907,7 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
                         f"（門檻：碰敵人 ≥{CLEAR_HITS_MIN:g} 次、機率 ≥{CLEAR_REACH_MIN:.0%}、最差四分之一 ≥{CLEAR_P25_HITS_MIN:g} 次）",
                         path, others=others)
         tried.append("清怪線不夠穩" + (f"（最好的 {fmt(ps[0])}）" if ps else ""))
-        return None, head + "：" + "；".join(tried)
+        return give_up()
 
     # ---------- BOSS 戰＋球型未知：先撞兩個隊友，找不到才找兩種球型都過門檻的線（先打 BOSS／先踩板時反過來） ----------
     combo_first = act not in ("boss_first", "panels_first")
@@ -784,7 +925,7 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
         got = try_combo("改")
         if got:
             return got
-    return None, head + "：" + "；".join(tried)
+    return give_up()
 
 
 def _buff_tags(mode: str, p: Dict[str, Any], path: Sequence[Tuple[float, float]], land: Dict[str, Any], skills: Sequence[str],
@@ -873,11 +1014,12 @@ def decide_image(a: Any, stage: str, me: int, balls: Dict[int, Any], kind: str =
 
 
 def plan_smart(dev: Any, stage: Dict[str, Any], me: int, balls: Dict[int, Any], account: str = "",
-               helper: str = "") -> Tuple[Optional[Dict[str, Any]], str]:
+               helper: str = "", items: Any = None, hp_state: Optional[Dict[str, Any]] = None) -> Tuple[Optional[Dict[str, Any]], str]:
     """智慧戰術：回 ({deg, mode, why, path, …}, "")；沒有穩健的路線回 (None, 原因)，tactics.choose 會走安全退路。
     只用在量過牆的裝置（devices 的 field）。單人主迴圈（loop.py）、連線（farm_coop.py）用。
     敵人另外寫入攻擊倒數（countdown.attach_countdowns 的 cd／cds／urgent；失敗不影響決策），倒數 1 的非 BOSS 敵人 weight＝THREAT_W
-    （mark_threats）；關卡優先序看 stage_priority(stage)。回傳的 targets 保留 cd／urgent（抽檢圖、出手紀錄用）。"""
+    （mark_threats）；關卡優先序看 stage_priority(stage)。回傳的 targets 保留 cd／urgent（抽檢圖、出手紀錄用）。
+    items（這張圖的全文辨識結果）、hp_state（這一場記住的血量）：dw_ctx 給，關卡有 dw_damage 時算傷害壁血量預算用；沒給就只看血條。"""
     from ms.battle import view as V
     from ms.battle import tactics as TC
     field = dev.profile.get("field")
@@ -900,6 +1042,11 @@ def plan_smart(dev: Any, stage: Dict[str, Any], me: int, balls: Dict[int, Any], 
             hp = HP.read(a)
         except Exception:            # HP 讀不到＝未知，照沒有 HP 決策
             hp = None
-        return decide(targets, land, kind, skills, me, balls, field, dev.aspect(), priority=pri, rule_src=src, hp=hp)
+        dmg = stage_dw_damage(stage)
+        kw = {}
+        if dmg:
+            from ms.battle import hp as HP
+            kw["dw"] = dict(HP.now(hp_state, items, int(a.shape[0]), hp), damage=dmg)
+        return decide(targets, land, kind, skills, me, balls, field, dev.aspect(), priority=pri, rule_src=src, hp=hp, **kw)
     except Exception as e:
         return None, f"計算失敗（{type(e).__name__}: {e}）"
