@@ -187,8 +187,13 @@ DW_MERGE_U = 10.0
 #         iphone7 20261204-084052_003）會把地板認成上牆；ONNX 的那面本身是誤報時，背景色會讓四面都「像」。
 # DW_BAND_MIN 0.42：調參的 126 張（四台，逐面看圖標註）真牆最低 0.53、假牆最高 0.26，取中間偏嚴。驗證組見 docs/BATTLE_SPEC.md。
 # DW_BAND_EDGE 0.15：同 126 張要補的 41 面真牆留 40 面（奶油色地毯貼著牆的那種會漏）；拿沒有傷害壁的牆硬當參考的 852 面只剩 1 面會多認。
+# 參考牆的位置（2026-12-14，DW_REF_IN_U）：參考色取的是「量過的牆面往場內 10～40u」，轉場時牆正滑出畫面，那裡取到的是地板。
+# 980 張 xmas 截圖（四台，過 ONNX 門檻的傷害壁框 910 個）的框中心離牆面（正＝往場內）：正常的 907 個在 17.0～40.4u
+#（166 面補對的牆用的參考牆 17.2～37.6u）；轉場停球圖 3 個是 −13.9、−20.6、−30.9u，最後那張把左邊的地板補成了牆。
+# 兩群中間 −13.9～17.0 沒有東西，取 0＝牆面本身（火焰一定畫在場內）。往場內滑太多（>40.4u）沒有看過實例，不另設上限（DW_EDGE_U 80 本來就擋）。
 # 補滿：看過的傷害壁都是整面牆（xmas 126 張逐面看圖；v3 訓練標註的羈絆、訓練、零絕關也是），框蓋到那面牆 DW_FULL_MIN 以上就當整面，
 # 補掉被球、血條遮出來的缺口；不到的照原樣（可能真的只有一段）。
+DW_REF_IN_U = 0.0
 DW_REF_PCT = 30
 DW_REF_PAD = 70
 DW_BAND_W = 8
@@ -249,7 +254,8 @@ def wall_segments(boxes: Any, w: float, h: float, field: Any) -> List[Dict[str, 
     牆面＝球心可到範圍外擴 BALL_R。框中心離某一面牆面 <= DW_EDGE_U、框沿著那面牆比較長（左右牆：框高 >= 框寬；上下牆：框寬 >= 框高）
     才算；離兩面都近（角落）取比較近的。lo／hi 夾在那面牆的長度內。
     同一面牆重疊或相距 <= DW_MERGE_U 的區段合併成一段（v 取最高；同一條火牆被切成幾個框時只算一段），
-    輸出順序照每面牆第一次出現的順序（同一面牆內照 lo 由小到大）。"""
+    輸出順序照每面牆第一次出現的順序（同一面牆內照 lo 由小到大）。
+    整段都來自中心不在牆面裡側（< DW_REF_IN_U）的框＝牆正滑出畫面：多一個 off=True（complete_walls 不拿它當參考），其他段沒有這個鍵。"""
     from ms.battle import planner as RP
     if not field:
         return []
@@ -280,12 +286,17 @@ def wall_segments(boxes: Any, w: float, h: float, field: Any) -> List[Dict[str, 
             lo, hi = max(bx0, walls["left"]), min(bx1, walls["right"])
         if hi > lo:
             out.append({"side": side, "lo": round(lo, 1), "hi": round(hi, 1), "v": round(v, 3)})
+            c = cx if side in ("left", "right") else cy
+            if (c - walls[side] if side in ("left", "top") else walls[side] - c) < DW_REF_IN_U:
+                out[-1]["off"] = True
     merged: List[Dict[str, Any]] = []
     for side in dict.fromkeys(s["side"] for s in out):          # 每面牆第一次出現的順序
         for s in sorted((s for s in out if s["side"] == side), key=lambda s: (s["lo"], s["hi"])):
             last = merged[-1] if merged and merged[-1]["side"] == side else None
             if last and s["lo"] <= last["hi"] + DW_MERGE_U:
                 last["hi"], last["v"] = max(last["hi"], s["hi"]), max(last["v"], s["v"])
+                if not s.get("off"):
+                    last.pop("off", None)
             else:
                 merged.append(dict(s))
     return merged
@@ -293,7 +304,7 @@ def wall_segments(boxes: Any, w: float, h: float, field: Any) -> List[Dict[str, 
 
 def complete_walls(a: Any, segs: List[Dict[str, Any]], field: Any) -> List[Dict[str, Any]]:
     """wall_segments 的結果 → 補上漏掉的牆、補滿遮擋的缺口（做法和門檻依據見 DW_REF_PCT 上面的說明）。a：view.load 的圖（寬 750）。
-    segs 是空的（沒有任何一面過 ONNX 門檻）就原樣回傳，不看圖。用顏色補的那幾段 v＝顏色分數、多一個 src="color"，排在最後面。"""
+    segs 是空的（沒有任何一面過 ONNX 門檻）就原樣回傳，不看圖；標 off 的（正滑出畫面）不當參考色。用顏色補的那幾段 v＝顏色分數、多一個 src="color"，排在最後面。"""
     if not segs or not field:
         return segs
     import numpy as np
@@ -324,12 +335,14 @@ def complete_walls(a: Any, segs: List[Dict[str, Any]], field: Any) -> List[Dict[
             mine = [dict(max(mine, key=lambda s: s["v"]), lo=round(lo, 1), hi=round(hi, 1))]
         out += mine
     ref = None                       # (顏色分散程度, 下限, 上限)：過門檻的牆裡顏色最集中的那面
-    for side in dict.fromkeys(s["side"] for s in segs):
+    for side in dict.fromkeys(s["side"] for s in segs if not s.get("off")):
         f = band(side, 10, 40)
         k = min(max(int(f[..., :3].mean(0).sum(1).argmax()), 2), f.shape[1] - 3)
         c0, c1 = np.percentile(f[:, k - 2:k + 3].reshape(-1, f.shape[2]), [DW_REF_PCT, 100 - DW_REF_PCT], axis=0)
         if ref is None or float((c1 - c0).sum()) < ref[0]:
             ref = (float((c1 - c0).sum()), c0 - DW_REF_PAD, c1 + DW_REF_PAD)
+    if ref is None:                  # 過門檻的牆全都正滑出畫面：沒有可信的參考色，不補
+        return out
     _, c0, c1 = ref
 
     def score(side: str, i0: int) -> float:

@@ -97,6 +97,19 @@ for fr in json.load(open(os.path.join(DWX, "labels.json"), encoding="utf-8"))["f
     full = all(s["lo"] <= bx[2 if s["side"] in ("left", "right") else 0] and s["hi"] >= bx[3 if s["side"] in ("left", "right") else 1] for s in got)
     check(f"{fr['file'][:-11]}（{fr['stage']}）：ONNX 認到 {[s['side'] for s in raw]} → {[s['side'] for s in got]}，和人工標註相同、每面都是整面",
           sorted(s["side"] for s in got) == fr["walls"] and full and not (fr["walls"] == [] and got), got)
+# 轉場（2026-12-14）：真實停球圖 20261213-210654_002_end，上牆正往上滑出畫面（框中心在牆面外 31u），牆帶取到的參考色是木地板，
+# 左邊的地板就被補成傷害壁。參考牆不在它該在的牆面裡側時不拿來當參考。圖重壓 q85；同一場 iphone8 234007_004、091623_001 是同類轉場。
+_sl = V.load(os.path.join(DWX, "iphone8_20261213-210654_002_end.jpg"), PROFILES["iphone8"]["rect"])
+_sd = V.detect_board(_sl, SM.det_conf())["damage_wall"]
+_sw = TR.find_universal(_sl, "xmas_queen", det=V.detect_board(_sl, SM.det_conf()))["damage_walls"]
+check(f"轉場停球圖：ONNX 只認到滑出去的上牆（框中心 y {[round((b['y0'] + b['y1']) / 2 * H8, 1) for b in _sd]}，牆面 {y0u - 40:.1f}）→ 不拿它當參考、不多補左牆",
+      len(_sd) == 1 and (_sd[0]["y0"] + _sd[0]["y1"]) / 2 * H8 < y0u - 40 and [w["side"] for w in _sw] == ["top"] and not any(w.get("src") for w in _sw), _sw)
+_out, _in = gbox(375, y0u - 40 - 10, 340, 12, 0.8), gbox(375, y0u - 40 + 17, 340, 12, 0.8)
+check("　框中心在牆面外：那一段標 off；在裡側（正常最小 17u）：沒有這個鍵、輸出和以前一樣",
+      TR.wall_segments([_out], 750, H8, F8)[0].get("off") is True and "off" not in TR.wall_segments([_in], 750, H8, F8)[0],
+      (TR.wall_segments([_out], 750, H8, F8), TR.wall_segments([_in], 750, H8, F8)))
+check("　同一面牆有一段正常、一段滑出去：合併後照樣能當參考（不標 off）", "off" not in TR.wall_segments([_out, _in], 750, H8, F8)[0]
+      and "off" not in TR.wall_segments([_in, _out], 750, H8, F8)[0])
 check("補牆：沒有任何一面過門檻時原樣回傳、不看圖", TR.complete_walls(None, [], F8) == [])
 _one = [{"side": "left", "lo": 300.0, "hi": 600.0, "v": 0.8}]
 check("補牆：只蓋到三成五的牆不補滿（可能真的只有一段；全黑的圖也不會多認別面）",

@@ -9,6 +9,7 @@
    超反重力第一次進圈路程 ×1.35（一發一次）、不減速；存貨小分不能勝過打到目標。
 6. 撞兩個隊友那層：避開沒有對應能力的傷害壁（真實圖＋手做盤面）、全部撞到就不給並寫原因、有增益的球同品質時選撿得到增益的方向。
 7. 真實截圖同一顆球換 6 種能力（無／飛行／掃雷／超掃雷／超反傷害壁／超反重力）的比較表（印出來），檢查路線照物理語意。
+8. 有傷害壁、關卡沒有 dw_damage（聖夜之王）：撞兩個隊友的線因傷害壁被否決後，退路「最近隊友」撞牆更多時，保留被否決的那條。
 
 **手做（合成）資料**另外註明在各 check；真實圖在 tools/fixtures/terrain_policy_1211/（見 README）。
 """
@@ -440,6 +441,80 @@ bgi, _ = kf6.decide("pierce", ("gravity",), me=4)
 bgn, _ = kf6.decide("pierce", (), me=4, land=dict(kf6.land, gravities=[]))
 check("王第 4 顆 反重力＝重力圈不存在（無視）", (bgi["mode"], bgi["deg"], bgi["score"]) == (bgn["mode"], bgn["deg"], bgn["score"]))
 check("王：沒有地雷時掃雷、超掃雷以外的能力不會出現掃雷標籤", not any("掃雷增傷" in K[s][3] for s in ((), ("fly",), ("super_dw",), ("super_gravity",))))
+
+# ================================================================ 8. 沒有血量預算時，最近隊友那條退路也要數傷害壁（2026-12-14）
+# 盤面是 tools/fixtures/dw_fallback_1214/scenes.json：聖夜之王四張真實出手前截圖的 smart.scene＋倒數（凍結，不受模型換版影響），
+# 球位照當時的出手紀錄，球型、能力未知（連線場）。撞牆次數＝標稱線整條（反射、貫通各一條加起來），兩條線用同一把尺量。
+FB8 = {q["sid"]: q for q in json.load(open(os.path.join(ROOT, "tools", "fixtures", "dw_fallback_1214", "scenes.json"), encoding="utf-8"))}
+
+
+def fall(sid, kind="", skills=(), drop_walls=False, dw=None, me=None, foes=True):
+    """照主迴圈的叫法選一次（tactics.choose aim＝smart）。回 (pick, smart 的原因, 數撞牆次數的函式, 最近隊友的角度)。
+    數的是這個球型的標稱線整條；球型未知＝反射、貫通加起來。me：換一顆球；foes=False：拿掉敵人（手做條件）。"""
+    q = FB8[sid]
+    q = dict(q, me=me or q["me"], targets=q["targets"] if foes else [])
+    p = PROFILES[q["dev"]]
+    balls = {int(k): tuple(v) for k, v in q["balls"].items()}
+    land = dict(q["land"], damage_walls=[]) if drop_walls else q["land"]
+    got = {}
+
+    def smart():
+        got["b"], got["w"] = SM.decide([dict(e) for e in q["targets"]], land, kind, skills, q["me"], balls, p["field"], p["aspect"],
+                                       **({"dw": dw} if dw else {}))
+        return got["b"], got["w"]
+    pick, _ = TC.choose(q["me"], balls, "smart", p["aspect"], q["targets"], smart=smart)
+
+    def walls(deg):
+        n = 0
+        for k in ([kind] if kind else ["bounce", "pierce"]):
+            path = SM._plan_path(balls[q["me"]], deg, q["targets"], k, p["aspect"], p["field"], q["land"], ())
+            n += SM.nominal(balls[q["me"]], deg, q["targets"], k, p["aspect"], p["field"], q["land"], (), path)["dw"]
+        return n
+    near, _ = TC.choose(q["me"], balls, "ally", p["aspect"])
+    return pick, got["w"], walls, near["deg"]
+
+
+P8, W8, n8, near8 = fall("main16pm/20261210-011628_001")
+check(f"聖夜之王（011628）：最近隊友 {near8:.1f}° 撞牆 {n8(near8)} 次，被否決的 330° 只有 {n8(330.0)} 次 → 保留 330°（撞第 1、4 顆），why 寫明",
+      P8 is not None and P8["kind"] == "smart" and P8["deg"] == 330.0 and P8["target"] == [1, 4] and n8(330.0) < n8(near8)
+      and P8["route"]["mode"] == "combo" and "最近隊友" in P8["why"] and "傷害壁" in P8["why"], (P8 and (P8["kind"], P8["deg"], P8["why"][-300:]), n8(near8), n8(330.0)))
+Q8, _, m8, near9 = fall("iphone8/20261209-091623_002")
+check(f"聖夜之王（091623_002）：被否決的 342.5° 整條線撞牆 {m8(342.5)} 次，最近隊友 {near9:.1f}° 只有 {m8(near9)} 次 → 照舊撞最近隊友",
+      Q8["kind"] == "ally" and Q8["deg"] == near9 and "會撞傷害壁" in Q8["fallback"] and m8(near9) < m8(342.5), (Q8["kind"], Q8["deg"], m8(near9), m8(342.5)))
+for sk in (("dw",), ("super_dw",)):
+    D8, _, _, _ = fall("main16pm/20261210-011628_001", skills=sk)
+    check(f"球有 {sk[0]}：本來就不會否決，照舊走撞兩個隊友那層（不是保留的線）",
+          D8["kind"] == "smart" and D8["route"]["mode"] == "combo" and "保留" not in D8["why"], D8["why"][-200:])
+# 三個邊界：一樣多（平手）、只有貫通延長層或反射層那條撞得比較少。後兩個是真實盤面＋手做條件（強制球型、換一顆球；貫通那個再拿掉敵人，
+# 才不會先選到清怪／BOSS 線），只驗「每一層被否決的線都有拿來比」。
+T8, _, t8, _ = fall("ipad/20261210-002415_001")
+check(f"平手：被否決的 16° 和最近隊友整條線都撞 {t8(16.0)} 次 → 照舊撞最近隊友", T8["kind"] == "ally" and "16.0°（short" in T8["fallback"]
+      and t8(16.0) == t8(T8["deg"]) > 0, (T8["kind"], T8["deg"], T8["fallback"][-200:]))
+for kind, tier, sid, me, want, foes in (("pierce", "long", "ipad/20261210-002415_001", 3, 213.0, False), ("bounce", "bounce", "ipad/20261210-005759_001", 4, 208.5, True)):
+    q = FB8[sid]
+    p_, al = PROFILES[q["dev"]], {int(k): tuple(v) for k, v in q["balls"].items() if int(k) != me}
+    out8, why8, args8 = [], [], (tuple(q["balls"][str(me)]), al, q["targets"] if foes else [], kind, p_["aspect"])
+    kw8 = dict(field=p_["field"], land=q["land"])
+    none8 = RP.combo(*args8, why=why8, walled_out=out8, **kw8)
+    check(f"planner.combo（{kind}）：walled_out 收到 short、{tier} 兩層各一條，和 why 寫的同一批；回傳、why 和沒給清單時一樣",
+          none8 is None and [c["tier"] for c in out8] == ["short", tier] and all(f"{c['deg']:.1f}°（{c['tier']}" in why8[0] for c in out8)
+          and (lambda w: (RP.combo(*args8, why=w, **kw8), w))([]) == (None, why8), (none8, out8, why8))
+    B8, _, b8, near = fall(sid, kind=kind, me=me, foes=foes)
+    n_short, n_tier, n_near = b8(out8[0]["deg"]), b8(want), b8(near)
+    check(f"{kind}：最近隊友撞 {n_near} 次、short 那條 {n_short} 次、{tier} 那條 {n_tier} 次 → 保留 {tier} 的 {want}°",
+          B8["kind"] == "smart" and B8["deg"] == want and B8["route"]["tier"] == tier and n_tier < n_near <= n_short, (B8["kind"], B8["deg"], n_near, n_short, n_tier))
+_pc, seen8 = RP.combo, []
+RP.combo = lambda *a, **k: seen8.append("walled_out" in k) or _pc(*a, **k)
+try:
+    fall("main16pm/20261210-011628_001", drop_walls=True)
+    fall("main16pm/20261210-011628_001", dw={"damage": 20000.0, "now": 140000.0, "src": "ocr"})
+    N8 = fall("main16pm/20261210-011628_001", dw={"damage": 20000.0, "now": 0.0, "src": "ocr"})[0]
+    fall("main16pm/20261210-011628_001", skills=("dw",))
+    fall("main16pm/20261210-011628_001")
+finally:
+    RP.combo = _pc
+check("盤面沒有傷害壁、關卡有血量預算（含血量算不出來）、球有反傷：都不留被否決的線；只有「會扣血又沒有預算」才留",
+      seen8 == [False, False, False, False, True] and N8["kind"] == "ally", (seen8, N8["kind"]))
 
 print()
 print("| 圖 | 球型 | 第幾顆 | 能力 | 模式 | 角度 | 標稱碰敵 | 標稱碰BOSS | 同方向踩雷(hazard) | 同方向撞傷害壁(hazard) | 撿雷 | 掃雷增傷 | 超反傷增傷 | 加速比例 | why 標籤 |")

@@ -37,6 +37,13 @@ def direction(me: Tuple[float, float], tgt: Tuple[float, float], aspect: float) 
     return math.degrees(math.atan2(-vy, vx)) % 360 if math.hypot(vx, vy) >= MIN_DIST else None
 
 
+def nearest_ally(me: int, balls: Dict[int, Any], aspect: float) -> Optional[int]:
+    """choose 的退路「最近隊友」是第幾顆；疊在一起（方向沒有意義）的不算，沒有就回 None。smart 比較這條退路撞幾次傷害壁時也用它。"""
+    pos = balls[me]
+    near = lambda q: math.hypot((q[0] - pos[0]) * aspect, q[1] - pos[1])
+    return min((n for n, b in balls.items() if n != me and direction(pos, b, aspect) is not None), key=lambda n: near(balls[n]), default=None)
+
+
 def choose(me: Optional[int], balls: Dict[int, Any], aim: str, aspect: float, enemies: Any = (),
            aim_slot: int = 3, lucifers: Any = (), route: Optional[Callable[[], Tuple[Optional[Dict[str, Any]], str]]] = None,
            combo: Optional[Callable[[], Tuple[Optional[Dict[str, Any]], str]]] = None,
@@ -46,7 +53,8 @@ def choose(me: Optional[int], balls: Dict[int, Any], aim: str, aspect: float, en
     balls：{第幾顆: (x, y, …)}，只放這一回合看到的。enemies：畫面上的敵人，或回傳敵人的函式（用到才算）。
     route：aim＝route 時用來算路線，回 (路線, 不能用的原因)。combo：aim＝combo 時找會撞到 2 顆以上隊友的方向（plan_combo）。
     smart：aim＝smart 時看盤面自動選打法（smart.plan_smart，回 {deg, mode, why, path, …}）；沒給（刷羈絆）就照樣退回最近隊友。
-    下面的退路（最近隊友／最近敵人）不看傷害壁：關卡有 dw_damage 時 smart 自己會給看過傷害壁的備用線（mode dw_safe），不會走到這裡。"""
+    下面的退路（最近隊友／最近敵人）自己不看傷害壁，由 smart 先比過：關卡有 dw_damage 時 smart 會給看過傷害壁的備用線（mode dw_safe）；
+    有傷害壁、沒有 dw_damage 時，撞兩個隊友的線因為撞傷害壁被否決、而最近隊友撞得更多次，smart 會把被否決的那條給出來（smart.decide 的 give_up）。"""
     if me is None:
         return None, "不確定輪到哪一顆"
     if me not in balls:
@@ -95,7 +103,7 @@ def choose(me: Optional[int], balls: Dict[int, Any], aim: str, aspect: float, en
         else:
             why.append("看不到別的路西法")
     if not got and allies:
-        got = hit(min(allies, key=lambda n: near(balls[n])), "最近隊友")
+        got = hit(nearest_ally(me, balls, aspect), "最近隊友")
     if not got:
         why.append("看不到隊友")
         try:

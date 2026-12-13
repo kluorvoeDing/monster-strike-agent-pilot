@@ -1248,13 +1248,14 @@ def _allies_on(pts: List[Tuple[float, float]], allies: Dict[int, Tuple[float, fl
 def combo(me: Tuple[float, float], allies: Dict[int, Tuple[float, float]], enemies: List[Dict[str, Any]], kind: str,
           aspect: float, field: Sequence[float] = FIELD, land: Optional[Dict[str, Any]] = None,
           skills: Sequence[str] = (), need: int = 2, why: Optional[List[str]] = None,
-          dw_tab: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+          dw_tab: Optional[Dict[str, Any]] = None, walled_out: Optional[List[Dict[str, Any]]] = None) -> Optional[Dict[str, Any]]:
     """找一個前後 1 度都會碰到 need 顆以上隊友的方向。回 {deg, allies（第幾顆）, margin（離「碰不到」還差多少 u）, reach（碰到最後一顆時走多遠）,
     tier（short＝前 COMBO_U 內；long＝貫通球算到 COMBO_LONG_U 才找到；bounce＝反射球碰敵人反彈後才找到）}，找不到回 None（呼叫端改用最近隊友，日誌寫明）。
     排序：碰到幾顆 → 離邊界多遠 → 越早碰到越好。
     地形避讓（2026-12-11，_combo_key）：盤面有傷害壁／地雷（而且這顆球不是無視）時，結果多 dw_touch／mine_touch／buff_pick，
     沒有對應能力的傷害壁優先避開；每一層的最好候選都會撞到就回 None，原因加進 why（給了清單才寫）。沒有這些地形時和以前完全一樣。
-    dw_tab（dw_table；None＝和以前一樣）：整條長球程會撞太多次傷害壁的方向不用（_combo_dw_bad），其餘照扣血比例排序。"""
+    dw_tab（dw_table；None＝和以前一樣）：整條長球程會撞太多次傷害壁的方向不用（_combo_dw_bad），其餘照扣血比例排序。
+    walled_out：給了清單就放進每一層因為會撞傷害壁被否決的最好候選（同回傳的格式，含 tier）；不影響回傳值。"""
     if not all(math.isfinite(v) for v in (*me, *(c for a in allies.values() for c in a))):
         return None
     tiers = [("short", lambda: _combo(me, allies, enemies, kind, aspect, field, land, skills, need, COMBO_U, dw_tab))]
@@ -1269,6 +1270,8 @@ def combo(me: Tuple[float, float], allies: Dict[int, Tuple[float, float]], enemi
             continue
         if best.get("dw_touch", 0) > 0:        # 這一層前後 1 度都穩的候選全部會撞到沒有對應能力的傷害壁：換下一層找
             walled.append(f"{best['deg']:.1f}°（{tier}，撞第 {'、'.join(map(str, best['allies']))} 顆，會撞傷害壁 {best['dw_touch']} 次）")
+            if walled_out is not None:
+                walled_out.append(dict(best, tier=tier))
             continue
         return dict(best, tier=tier)
     if walled and why is not None:

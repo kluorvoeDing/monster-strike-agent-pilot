@@ -477,12 +477,13 @@ def _plan(start, allies, targets, kind, aspect, focus, field, land, skills, hear
 
 
 def _combo(start, allies_d, targets, kind, aspect, field, land, skills, why: Optional[List[str]] = None,
-           dw_tab: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+           dw_tab: Optional[Dict[str, Any]] = None, walled: Optional[List[Dict[str, Any]]] = None) -> Optional[Dict[str, Any]]:
     from ms.battle import planner as RP
     from ms.battle import tactics as TC
     if len(allies_d) < 2:
         return None
-    best = RP.combo(start, allies_d, targets, kind, aspect, field=field, land=land, skills=skills, why=why, **({} if dw_tab is None else {"dw_tab": dw_tab}))
+    best = RP.combo(start, allies_d, targets, kind, aspect, field=field, land=land, skills=skills, why=why, **({} if dw_tab is None else {"dw_tab": dw_tab}),
+                    **({} if walled is None else {"walled_out": walled}))
     if not best:
         return None
     return dict(best, path=TC.combo_path(start, best, targets, aspect, field, land, skills))
@@ -603,6 +604,8 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
             return None, f"結果轉不成紀錄（{e}）"
         return out, ""
 
+    # 撞兩個隊友那層因為會撞傷害壁被否決的線，留給 give_up 比；有血量預算、或沒有會扣血的傷害壁時不留
+    walled: Optional[List[Dict[str, Any]]] = [] if dw is None and RP.dwalls_of(land, skills) else None
     combo_tried: List[bool] = []    # 撞兩個隊友只算一次（先清小怪已經找過，後面的層不重找、不重寫原因）
 
     def try_combo(prefix: str) -> Optional[Tuple[Optional[Dict[str, Any]], str]]:
@@ -610,7 +613,8 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
             return None
         combo_tried.append(True)
         cw: List[str] = []
-        c = _combo(start, allies_d, targets, kind, aspect, field, land, skills, cw, **({} if tab is None else {"dw_tab": tab}))
+        c = _combo(start, allies_d, targets, kind, aspect, field, land, skills, cw, **({} if tab is None else {"dw_tab": tab}),
+                   **({} if walled is None else {"walled": walled}))
         if not c:
             tried.append(cw[0] if cw else "撞兩個隊友找不到前後 1 度都穩的方向" if len(allies_d) >= 2 else "看到的隊友不到 2 顆，不能撞兩個")
             return None
@@ -713,7 +717,9 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
     unknown_note = "（球型未知：貫通、反射各自都過門檻，兩種的標稱線也都要碰到目標；畫的是反射的路線）" if not kind else ""
 
     def give_up() -> Tuple[Optional[Dict[str, Any]], str]:
-        """上面的層都沒有線。沒有血量預算：回 None（tactics 退回最近隊友／最近敵人，和以前一樣）。
+        """上面的層都沒有線。沒有血量預算：回 None（tactics 退回最近隊友／最近敵人，和以前一樣），只有一個例外（2026-12-14）：
+        盤面有會扣血的傷害壁、關卡沒有 dw_damage 時，撞兩個隊友的線是因為撞傷害壁被否決的，而「最近隊友」整條標稱線撞得更多次，
+        就保留被否決裡撞最少的那條（一樣多或退路比較少時照舊退回最近隊友）。
         有血量預算時那條退路不看傷害壁，所以在這裡自己挑（dw_safe），每一條都有看得到的目標：
         1. 不會扣光血、碰得到敵人（機率 ≥DW_SAFE_REACH、標稱線也碰到）的線裡分數最高的（分數已扣掉撞壁的血）；
         2. 直接瞄每一顆隊友、每一隻敵人，往兩邊各 DW_AIM_DEG 度，不會扣光血的裡面撞得最少的；
@@ -721,7 +727,24 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
            扣光機率差不到 DW_DIE_TIE 的（模擬誤差內）先選穩定碰得到敵人的，再選撞得最少的。"""
         fail = (None, head + "：" + "；".join(tried))
         if tab is None:
-            return fail
+            from ms.battle import tactics as TC
+            n_ = TC.nearest_ally(me, balls, aspect) if walled else None
+            if n_ is None:
+                return fail
+
+            def walls(deg: float) -> int:
+                """這個方向的標稱線整條撞幾次傷害壁（球型未知：反射、貫通加起來）。兩條線都用這個數，不拿 dw_touch（只看開頭那段）來比。"""
+                return sum(nominal(start, deg, targets, k, aspect, field, land, skills,
+                                   _plan_path(start, deg, targets, k, aspect, field, land, skills))["dw"] for k in ([kind] if kind else ["bounce", "pierce"]))
+            near = TC.direction(start, allies_d[n_], aspect)
+            c = min(walled, key=lambda q: walls(q["deg"]))
+            less, more = walls(c["deg"]), walls(near)
+            if more <= less:
+                return fail
+            both = "" if kind else "（反射、貫通合計）"
+            return done("combo", c, f"最近隊友（第 {n_} 顆，{near:.1f}°）那條線撞傷害壁 {more} 次，比較多{both}，所以保留撞牆 {less} 次的這條："
+                                    f"撞第 {'、'.join(map(str, c['allies']))} 顆隊友觸發友情，{c['deg']:.1f}°（{TIER_ZH.get(c['tier'], '')}）",
+                        TC.combo_path(start, c, targets, aspect, field, land, skills), target=list(c["allies"]))
         p, path, others, ps, ok = layer(kind, "balance", lambda q: q["reach"] >= DW_SAFE_REACH and both_kinds(q, "hits", 0.0, DW_SAFE_REACH), "enemy")
         if p:
             return done("dw_safe", p, f"改找撞傷害壁少、仍碰得到敵人的線 {fmt(p)}{unknown_note}", path, others=others)

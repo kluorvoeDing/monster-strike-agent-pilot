@@ -151,6 +151,12 @@ LOOK_MAX_S = 5.0           # 兩張戰鬥畫面之間最多算這麼多秒到上
 ZOOM_S = 2.5               # 讀不到自己的球時，隔多久放大再辨識一次
 ELIM_NOTE = f"（位置：{BE.ELIM_SRC}）"   # 出手的球位置是 ONNX消除法 推的：why 加這段（shots.jsonl 的 why／src 都查得到；連線、刷羈絆共用）
 ROUND_TIMEOUT_S = 600
+# iOS 主畫面：等遊戲開起來的時間不算進這一關（重設計時），但一場累計最多這麼多張；超過就不再重設，讓一關的總時限照常走完。
+# 主畫面和別的畫面輪流出現（遊戲一直閃退）時，「連續」張數每次都歸零，沒有這個上限兩邊都不會停（2026-12-14）。
+# 35＝「連續一直是主畫面」本來就會停的那一張（下面 home_n > 30 而且是 5 的倍數），所以只有主畫面時行為不變；
+# 日誌裡正常的一次重開是 5 張（12/08 09:49、11/24 09:04、11/19 02:38）。training.log 11/20 19:20～19:22 iPhone 7 曾在同一關出擊前
+# 重開 8 次（約 40 張主畫面），那種也不會被誤停：超過上限只是不再重設，從最後一次重設起還有一整段總時限，按下出擊又會重新起算。
+HOME_RESET_MAX = 35
 # 每一發打什麼由 tactics.choose 決定：一定要有畫面上看得到的目標。2026-12-01 移除輪流角度和盲射
 # （training.log 共 22,348 次拉弓：22,013 次照輪流角度，另外 335 次是認不出輪到誰就拉；裡面包含重拉，不等於實際發射數）。
 
@@ -295,7 +301,11 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
         if screen == "ios_home":
             # 切換帳號時手機剛好鎖著，遊戲沒開到前景，腳本就一直停在 iOS 主畫面（2026-11-10 A02 等了 9 分鐘）：
             # 等待的時間不算進這一關，每 5 張主畫面就用 uiopen 再開一次遊戲（ssh 指令，不是點擊）
-            t0 = time.time()
+            mem["home_all"] = mem.get("home_all", 0) + 1         # 這一場累計（不歸零）
+            if mem["home_all"] <= HOME_RESET_MAX:
+                t0 = time.time()
+            elif mem["home_all"] == HOME_RESET_MAX + 1:
+                log_(f"[{dev.name}] 這一場已經 {HOME_RESET_MAX} 次看到 iOS 主畫面，之後的時間照算，到時限就停")
             mem["home_n"] = mem.get("home_n", 0) + 1
             if mem["home_n"] % 5 == 0 and dev.can_switch:
                 if mem["home_n"] > 30:
