@@ -122,7 +122,7 @@ ROUTE_CORE = {"route_planner.py", "terrain.py", "ball_tracker.py", "battle_eyes.
 
 # 模組（相對專案根）→ 直接 import 它的測試（AST 掃描，2026-12-06）。--fast 用。
 TEST_MAP = {
-    'account_runner.py': ['test_account_runner.py', 'test_devlock.py', 'test_keep_open.py'],
+    'account_runner.py': ['test_account_runner.py', 'test_devlock.py', 'test_keep_open.py', 'test_phone_save_guard.py'],
     'ball_tracker.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_route.py'],
     'battle_eyes.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_bond_nav.py', 'test_event_nav.py',
                        'test_route.py'],
@@ -142,7 +142,7 @@ TEST_MAP = {
                     'test_reizetsu_nav.py', 'test_training_nav.py', 'test_zen_nav.py'],
     'farm_bond.py': ['test_battle_flow.py', 'test_bond_nav.py', 'test_ss_all.py'],
     'farm_coop.py': ['test_gauge.py', 'test_battle_flow.py', 'test_coop_nav.py', 'test_coop_think.py', 'test_event_nav.py', 'test_route.py', 'test_ss_all.py', 'test_hud_integration.py', 'test_dw_budget.py'],
-    'farm_event.py': ['test_gauge.py', 'test_coop_nav.py', 'test_event_nav.py'],
+    'farm_event.py': ['test_gauge.py', 'test_coop_nav.py', 'test_event_nav.py', 'test_phone_save_guard.py'],
     'farm_fujin.py': ['test_fujin_nav.py'],
     'farm_library.py': ['test_console_server.py', 'test_library_nav.py'],
     'farm_reizetsu.py': ['test_reizetsu_helper_nav.py', 'test_reizetsu_nav.py'],
@@ -241,7 +241,7 @@ TEST_MAP = {
     'ms/core/devices.py': ['test_gauge.py', 'test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_bond_nav.py', 'test_coop_nav.py', 'test_devlock.py', 'test_ios_home_nav.py', 'test_library_unified_nav.py', 'test_route.py', 'test_team_snap_nav.py', 'test_training_nav.py', 'test_device_y.py', 'test_boss_hp.py',
                           'test_friend_trial.py', 'test_ally_elim.py', 'test_hud_integration.py'],
     'ms/core/orbs.py': ['test_orbs_nav.py'],
-    'ms/core/runner.py': ['test_account_runner.py', 'test_devlock.py', 'test_keep_open.py'],
+    'ms/core/runner.py': ['test_account_runner.py', 'test_devlock.py', 'test_keep_open.py', 'test_phone_save_guard.py'],
     'ms/core/team_snap.py': ['test_team_snap_nav.py'],
     'ms/screens/common.py': ['test_battle_view.py', 'test_bond_nav.py', 'test_coop_nav.py', 'test_ios_home_nav.py', 'test_rewards_nav.py',
                              'test_bond_pw_slide.py', 'test_coop_think.py'],

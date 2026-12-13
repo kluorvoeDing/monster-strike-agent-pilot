@@ -37,8 +37,8 @@ def check(name, ok, info=""):
 
 
 dump = lambda v: json.dumps(v, sort_keys=True, ensure_ascii=False)
-SHOTS = {r["id"]: dict(r, balls={int(k): tuple(v) for k, v in r["balls"].items()})
-         for r in json.load(open(os.path.join(FX, "index.json"), encoding="utf-8"))["shots"]}
+INDEX = json.load(open(os.path.join(FX, "index.json"), encoding="utf-8"))
+SHOTS, MORE = ({r["id"]: dict(r, balls={int(k): tuple(v) for k, v in r["balls"].items()}) for r in INDEX[g]} for g in ("shots", "more"))
 
 
 def decide(r, dw=True, kind="", skills=(), land=None, **kw):
@@ -67,10 +67,15 @@ def walls(r, deg, kinds=("pierce", "bounce"), n=300, seed=4321):
 
 # ================================================================ 1. 關卡設定
 q, k = E.load_stage("xmas_queen"), E.load_stage("xmas_king")
-check("xmas_queen／xmas_king（load_stage 出來的 dict）：A28/隊伍4 第 1 顆＝反射、反傷害壁＋超掃雷；第 2、3 顆未知、沒有能力",
-      all(TC.ball_kind(s, 1, A28) == ("bounce", ("dw", "super_ms")) and TC.ball_kind(s, 2, A28) == TC.ball_kind(s, 3, A28) == ("", ())
-          for s in (q, k)), (TC.ball_kind(q, 1, A28), TC.ball_kind(q, 2, A28)))
-check("　第 4 顆沒有寫死球型：用選幫手讀到的", TC.ball_kind(q, 4, A28, "pierce")[0] == "pierce" and TC.ball_kind(q, 4, A28, "bounce")[0] == "bounce")
+# 歷史 8＋3 發都是 A28 隊伍4 打的：重播時隊伍和球型寫死在這裡，不看現在的關卡檔（聖誕女王 2026-12-13 起使用者改用隊伍5）
+q4 = dict(q, team="隊伍4", ball_types={"A28/隊伍4": {"kinds": ["bounce", "", "", ""], "skills": [["dw", "super_ms"], [], [], []]}})
+for nm, s in (("xmas_king（關卡檔）", k), ("xmas_queen 歷史隊伍4（測試寫死）", q4)):
+    check(f"{nm}：A28/隊伍4 第 1 顆＝反射、反傷害壁＋超掃雷；第 2、3 顆未知、沒有能力",
+          s["team"] == "隊伍4" and TC.ball_kind(s, 1, A28) == ("bounce", ("dw", "super_ms")) and TC.ball_kind(s, 2, A28) == TC.ball_kind(s, 3, A28) == ("", ()),
+          [TC.ball_kind(s, n, A28) for n in (1, 2, 3)])
+check("xmas_queen（關卡檔）：隊伍5 成員能力還不知道，四顆都是未知、沒有能力（不沿用隊伍4 的）",
+      q["team"] == "隊伍5" and all(TC.ball_kind(q, n, A28) == ("", ()) for n in (1, 2, 3, 4)), [TC.ball_kind(q, n, A28) for n in (1, 2, 3, 4)])
+check("　第 4 顆沒有寫死球型：用選幫手讀到的", all(TC.ball_kind(s, 4, A28, h)[0] == h for s in (q, q4, k) for h in ("pierce", "bounce")))
 check("dw_damage：xmas_queen 20000；xmas_king 沒寫＝0（不啟用）；不合理的值當沒寫",
       SM.stage_dw_damage(q) == DMG and SM.stage_dw_damage(k) == 0.0
       and not any(SM.stage_dw_damage({"dw_damage": v}) for v in (0, -1, True, "20000", float("nan"), None)) and SM.stage_dw_damage({"id": "../xmas_queen"}) == 0.0)
@@ -173,6 +178,17 @@ for r in SHOTS.values():
         err[kd].append(max(0.0, r["walls"] - m) if r["walls_at_least"] else abs(m - r["walls"]))
 check(f"DW_LONG_U {RP.DW_LONG_U:g}u：實際出手 {len(err['pierce'])} 發的平均誤差 貫通 {np.mean(err['pierce']):.2f}、反射 {np.mean(err['bounce']):.2f} 次（都 ≤1）",
       len(err["pierce"]) == 8 and np.mean(err["pierce"]) <= 1 and np.mean(err["bounce"]) <= 1, err)
+# 同一批補上漏掉的牆（walls_fixed），再加 20261213-234007 的 3 發：誤差變大（只記錄、不改常數；上限是現況留一點餘地，擋再變差）
+err2 = {"pierce": [], "bounce": []}
+for r in [dict(r, land=dict(r["land"], damage_walls=INDEX["walls_fixed"][r["id"]])) for r in SHOTS.values()] + list(MORE.values()):
+    if r["walls"] is None:
+        continue
+    m = {kd: walls(r, r["fired_deg"], (kd,))[0] for kd in err2}
+    for kd in err2:
+        err2[kd].append(max(0.0, r["walls"] - m[kd]) if r["walls_at_least"] else abs(m[kd] - r["walls"]))
+    print(f"   {r['id']} {r['fired_deg']:g}°：實際 {'≥' if r['walls_at_least'] else ''}{r['walls']}、貫通 {m['pierce']:.1f}、反射 {m['bounce']:.1f}")
+check(f"　牆補齊後 11 發的平均誤差 貫通 {np.mean(err2['pierce']):.2f}、反射 {np.mean(err2['bounce']):.2f} 次（都 ≤1.5）",
+      len(err2["pierce"]) == 11 and np.mean(err2["pierce"]) <= 1.5 and np.mean(err2["bounce"]) <= 1.5, err2)
 
 # ================================================================ 5. 第 2、3 顆選出的線
 KEYS = ("dw_long", "dw_p75", "dw_dmg", "dw_die", "hp_now", "hp_src")
@@ -272,16 +288,16 @@ class Text:
 for sid in ("1213#2", "1213#6", "1213#7"):
     r = SHOTS[sid]
     mem, dev = {}, Dev(os.path.join(FX, r["jpg"]), r["aspect"])
-    n0 = SM.dw_ctx(q, r["hp_items"], mem, dev, shooting=False)
-    single = SM.plan_smart(dev, q, r["me"], r["balls"], A28, "", **SM.dw_ctx(q, r["hp_items"], mem, dev))[0]
-    coop = SM.plan_smart(dev, q, r["me"], r["balls"], "", "", **SM.dw_ctx(q, r["hp_items"], {}, dev))[0]
+    n0 = SM.dw_ctx(q4, r["hp_items"], mem, dev, shooting=False)
+    single = SM.plan_smart(dev, q4, r["me"], r["balls"], A28, "", **SM.dw_ctx(q4, r["hp_items"], mem, dev))[0]
+    coop = SM.plan_smart(dev, q4, r["me"], r["balls"], "", "", **SM.dw_ctx(q4, r["hp_items"], {}, dev))[0]
     check(f"{sid} 截圖＋全文辨識文字 → plan_smart：HP {r['hp']}（畫面數字）、有撞壁預估；單人和連線的呼叫方式結果相同",
           n0 == {} and mem["hp_state"]["now"] == r["hp"] and single["hp_now"] == r["hp"] and single["hp_src"] == "ocr" and "dw_long" in single
           and dump(single) == dump(coop), single and {x: single.get(x) for x in KEYS})
 r = SHOTS["1213#6"]
 bar = HP.read(__import__("ms.battle.view", fromlist=["x"]).load(os.path.join(FX, r["jpg"]), (0.0, 0.0, 1.0, 1.0)))
 check("1213#6 血條變暗：血條讀不到比例（所以一定要看數字）", bar["ratio"] is None, bar)
-noocr = SM.plan_smart(Dev(os.path.join(FX, r["jpg"]), r["aspect"]), q, 2, r["balls"], A28, "")[0]
+noocr = SM.plan_smart(Dev(os.path.join(FX, r["jpg"]), r["aspect"]), q4, 2, r["balls"], A28, "")[0]
 check("　沒有文字可讀：保守當作剩一半，照樣有預算", noocr["hp_src"] == "guess" and noocr["hp_now"] == 50000, {x: noocr.get(x) for x in KEYS})
 mem = {}
 check("沒有 dw_damage 的關卡（xmas_king）：dw_ctx 回空 dict、不看文字、不記血量",
@@ -310,6 +326,18 @@ for f in ("ms/battle/loop.py", "farm_coop.py"):
     src = open(os.path.join(ROOT, f), encoding="utf-8").read()
     check(f"{f}：每張戰鬥畫面記血量、plan_smart 拿得到（靜態檢查）",
           src.count("shooting=False)") == 1 and src.count("**SM.dw_ctx(") == 1 and src.index("shooting=False)") < src.index("**SM.dw_ctx("))
+
+# ================================================================ 9. 漏認上牆的那一發（20261213-234007 第 6 發：97204 → 0）
+r = MORE["1213b#6"]
+a6 = __import__("ms.battle.view", fromlist=["x"]).load(os.path.join(FX, r["jpg"]), (0.0, 0.0, 1.0, 1.0))
+land6 = SM.scene(a6, "xmas_queen", balls=r["balls"])[1]
+check("234007 第 6 發截圖：左、上兩面傷害壁都認得到，而且各是整面", sorted(s["side"] for s in land6["damage_walls"]) == ["left", "top"]
+      and all(s["lo"] <= 170 and s["hi"] >= 715 for s in land6["damage_walls"]), land6["damage_walls"])
+left = dict(r["land"], damage_walls=[{"side": "left", "lo": 143.5, "hi": 965.5, "v": 0.755}])          # 當時認到的
+old, new = decide(r, land=left)[0], decide(r)[0]
+o = walls(r, 301.0)
+check(f"　當時的盤面（只有左牆）重現 {old['deg']:g}°、預估 {old['dw_long']} 次；兩面都在：{new['deg']:g}°［{new['mode']}］預估 {new['dw_long']} 次、扣光 {new['dw_die']:.0%}"
+      f"（301° 其實是 {o[0]:.1f} 次、扣光 {o[1]:.0%}）", old["deg"] == 301.0 and old["dw_long"] < 2 and new["dw_long"] >= 3 and o[0] >= 3.5, (old["deg"], new["deg"], o))
 
 print(f"\n{'全部通過' if not bad else f'{bad} 項失敗'}")
 sys.exit(1 if bad else 0)

@@ -764,9 +764,9 @@ def xm(n):
 
 
 KING, QUEEN, BEAST = (E.load_stage(s_) for s_ in ("xmas_king", "xmas_queen", "xmas_beast"))
-check("聖誕關卡檔：難度 究極／激究極／究極、隊伍4（聖夜獸沒指定）、smart、自動 SS 開（2026-12-11 預設開）、標題字",
+check("聖誕關卡檔：難度 究極／激究極／究極、國王隊伍4、女王隊伍5（12/13 指定；聖夜獸沒指定）、smart、自動 SS 開（2026-12-11 預設開）、標題字",
       (KING["difficulty"], QUEEN["difficulty"], BEAST["difficulty"]) == ("究極", "激究極", "究極")
-      and (KING["team"], QUEEN["team"], BEAST["team"]) == ("隊伍4", "隊伍4", "")
+      and (KING["team"], QUEEN["team"], BEAST["team"]) == ("隊伍4", "隊伍5", "")
       and all(t["aim"] == "smart" and t["source"] == "event" and t["ss"] is True for t in (KING, QUEEN, BEAST))
       and (KING["title_kw"], QUEEN["title_kw"], BEAST["title_kw"]) == ("聖夜之王", "聖誕女王", "聖夜獸"))
 # 手改關卡檔的 ss（2026-12-13）：照 ms/battle/ss_mode.py 正規化，存成 False／True／"stage2" 三種之一；"off" 不能被 bool() 讀成開
@@ -828,7 +828,7 @@ check("聖誕：隊伍頁難度也分得開（真實 32／35）", E.is_target_pa
       and not E.is_target_page(xm("35_queen_team"), dict(QUEEN, difficulty="究極")))
 
 # 正常：冒險分類 → 清單（看不到就捲）→ 展開 → 難度列 → 單人 → 幫手 → 隊伍頁出擊
-# 隊伍頁真實畫面是「隊伍3」：出擊這一步用 team＝隊伍3 驗證（關卡檔的隊伍4 在下面的換隊測試）
+# 隊伍頁真實畫面是「隊伍3」：出擊這一步用 team＝隊伍3 驗證（關卡檔的隊伍4／隊伍5 在下面的換隊測試）
 for tgt, lst, ly, opn, pt, hp, tm in ((KING, "16_list_king", 0.424, "17_king_open", "30_king_playtype", "31_king_helper", "32_king_team"),
                                       (QUEEN, "10_list_xmas", 0.665, "11_queen_open", "33_queen_playtype", "34_queen_helper", "35_queen_team")):
     m = M(dict(tgt, team="隊伍3"))
@@ -852,7 +852,7 @@ for n, y in (("21_list_beast", 0.660), ("list_p4", 0.394), ("list_p3", 0.780)):
 sc, a = act(xm("nav_9"), M(BEAST))
 check("xmas_beast：清單頂端看不到（真實）-> 往下捲", a["kind"] == "swipe", f"{sc} {a}")
 
-# 關卡檔指定隊伍4、畫面是隊伍3：iPhone 7／8 照書庫那套橫向滑（不是出擊）；換到後連續兩張都對才出擊；其他裝置停
+# 關卡檔指定隊伍4（國王）／隊伍5（女王）、畫面是隊伍3：iPhone 7／8 照書庫那套橫向滑（不是出擊）；換到後連續兩張都對才出擊；其他裝置停
 from bond_devices import PROFILES as _PF  # noqa: E402
 _sw = _PF["iphone8"]["library"]["team_swipe"]
 check("farm_event：只有 iPhone 7／8＋A28 會把 team_swipe 交給活動隊伍頁", FE.TEAM_SWIPE_DEVICES == ("iphone7", "iphone8")
@@ -861,17 +861,42 @@ check("farm_event：只有 iPhone 7／8＋A28 會把 team_swipe 交給活動隊�
 for tgt, tm in ((KING, "32_king_team"), (QUEEN, "35_queen_team")):
     m = M(tgt)
     m["acc"]["team_swipe"] = _sw
+    want = tgt["team"]
     acts = [E.step("team", xm(tm), m) for _ in range(2)]
-    check(f"{tgt['id']}：{tm}（真實，隊伍3）、設定隊伍4、iPhone 8 -> 先多看一張、再橫向滑（不出擊）",
-          [x["kind"] for x in acts] == ["wait", "swipe"] and "隊伍4" in acts[1]["why"] and not m.get("sortie")
+    check(f"{tgt['id']}：{tm}（真實，隊伍3）、設定{want}、iPhone 8 -> 先多看一張、再橫向滑（不出擊）",
+          [x["kind"] for x in acts] == ["wait", "swipe"] and f"往「{want}」" in acts[1]["why"] and not m.get("sortie")
           and abs(acts[1]["from"][1] - (0.396 + _sw["dy"])) < 0.005, acts)
-    t4 = [dict(i, text="隊伍4") if i["text"] == "隊伍3" else i for i in xm(tm)]      # 手動重建：同一張隊伍頁把「隊伍3」換成「隊伍4」＝滑過去之後
+    t4 = [dict(i, text=want) if i["text"] == "隊伍3" else i for i in xm(tm)]      # 手動重建：同一張隊伍頁把「隊伍3」換成指定的隊伍＝滑過去之後
     a1, a2 = E.step("team", t4, m), E.step("team", t4, m)
-    check(f"{tgt['id']}：滑到隊伍4（手動重建）-> 再看一張確認、第二張才出擊", a1["kind"] == "wait" and a2["kind"] == "tap" and "出擊" in a2["why"], (a1, a2))
+    check(f"{tgt['id']}：滑到{want}（手動重建）-> 再看一張確認、第二張才出擊", a1["kind"] == "wait" and a2["kind"] == "tap" and "出擊" in a2["why"], (a1, a2))
     m = M(tgt)
     acts = [E.step("team", xm(tm), m) for _ in range(3)]
-    check(f"{tgt['id']}：{tm}（真實）、設定隊伍4、沒有 team_swipe 的裝置 -> 停、不滑不出擊",
+    check(f"{tgt['id']}：{tm}（真實）、設定{want}、沒有 team_swipe 的裝置 -> 停、不滑不出擊",
           acts[-1]["kind"] == "stop" and all(x["kind"] not in ("tap", "swipe") for x in acts), acts)
+# 女王改用隊伍5（2026-12-13）：A28 上次用的是隊伍4。隊伍頁是真實的 35_queen_team，只把隊伍名稱換掉（手動重建，沒有隊伍4／5 的真實女王隊伍頁）
+def qt(n):
+    return [dict(i, text=f"隊伍{n}") if i["text"] == "隊伍3" else i for i in xm("35_queen_team")]
+
+
+def q_run(*teams):
+    m_ = M(QUEEN)
+    m_["acc"]["team_swipe"] = _sw
+    return [E.step("team", qt(n), m_) for n in teams]
+
+
+_a = q_run(4, 4, 5, 5)
+check("女王：隊伍4 兩張 -> 滑 1 次（從右往左，和 3→4 同方向）-> 隊伍5 連續兩張才出擊",
+      [x["kind"] for x in _a] == ["wait", "swipe", "wait", "tap"] and (_a[1]["from"][0], _a[1]["to"][0]) == (_sw["x1"], _sw["x2"])
+      and "往「隊伍5」" in _a[1]["why"] and "出擊" in _a[3]["why"], _a)
+_a = q_run(4, 4, 5, 4, 5, 5)
+check("女王：換到隊伍5 後夾一張隊伍4 -> 兩張重算，不提早出擊", [x["kind"] for x in _a] == ["wait", "swipe", "wait", "wait", "wait", "tap"], _a)
+_a = q_run(4, 4, 4, 4, 4, 4)
+check("女王：滑了 2 次還是隊伍4 -> 停、不出擊", [x["kind"] for x in _a] == ["wait", "swipe", "wait", "swipe", "wait", "stop"], _a)
+_a = q_run(4, 4, 3, 3, 4, 4, 5, 5)
+check("女王：往反方向跑到隊伍3 -> 改方向一次 -> 隊伍5 兩張才出擊",
+      [x["kind"] for x in _a] == ["wait", "swipe", "wait", "swipe", "wait", "swipe", "wait", "tap"] and _a[3]["from"][0] == _sw["x2"], _a)
+_k = [TC.ball_kind(t, 1, "1 羈絆主力/A28 (010160767)")[0] for t in (QUEEN, KING)]
+check("女王：「A28/隊伍4」的球型不會套到隊伍5（當成不知道）；國王照舊是反射", _k == ["", "bounce"], _k)
 # farm_event 的接線：iPhone 8 跑 play_plan，隊伍頁真的會滑（FakeDev 名稱 iphone8）
 _t4 = [dict(i, text="隊伍4") if i["text"] == "隊伍3" else i for i in xm("32_king_team")]
 A28 = "1 羈絆主力/A28 (010160767)"
@@ -879,6 +904,10 @@ dev = FakeDev([xm("32_king_team"), xm("32_king_team"), _t4, _t4, demo("121757"),
 res = FE.play_plan(dev, [("xmas_king", 1)], A28, "")
 check("farm_event（iPhone 8、A28）聖夜之王：隊伍3 -> 橫向滑一次 -> 隊伍4 確認兩張 -> 出擊、打完",
       res == (1, 1) and len(dev.drags) == 1 and "橫向滑動" in dev.drags[0][2] and any("出擊" in t[2] for t in dev.taps), f"{res} {dev.drags} {dev.taps}")
+dev = FakeDev([qt(4), qt(4), qt(5), qt(5), demo("121757"), demo("121902"), demo("121912"), ev("33_home")])
+res = FE.play_plan(dev, [("xmas_queen", 1)], A28, "")
+check("farm_event（iPhone 8、A28）聖誕女王：隊伍4 -> 橫向滑一次 -> 隊伍5 確認兩張 -> 出擊、打完",
+      res == (1, 1) and len(dev.drags) == 1 and "往「隊伍5」" in dev.drags[0][2] and any("出擊" in t[2] for t in dev.taps), f"{res} {dev.drags} {dev.taps}")
 # 反向：別的帳號、沒給 --account（device:...）、iPad／主手機（就算是 A28 的 key）-> 不滑、停、不出擊
 for _name, _key in (("iphone8", "1 羈絆主力/A01 (418615927)"), ("iphone7", "3 小帳/B01"), ("iphone8", "device:iphone8"),
                     ("ipad", A28), ("main16pm", A28), ("ipad", "device:ipad"), ("main16pm", "device:main16pm")):

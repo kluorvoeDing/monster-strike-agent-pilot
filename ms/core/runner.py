@@ -208,7 +208,10 @@ def run_small_accounts(dev, *, claim: Callable[[], Optional[Dict[str, Any]]],
     """
     一台越獄小帳手機輪流處理帳號。
 
-    claim()            認領下一個帳號 {"path", "name", ...}；沒有了回傳 None
+    claim()            認領下一個帳號 {"path", "name", ...}；沒有了回傳 None。可以帶 "if_changed"："stop"／"keep"
+                       （msctl.Phone.switch：手機上的存檔在上次存回後有變動時停下來／沿用；沒帶＝照舊備份後覆蓋）。
+                       停下來時遊戲、存檔、帳號記錄都不動，on_fail 之後這台停止；沿用後失敗也不刪帳號記錄，下次照樣會停。
+                       失敗／停止、關遊戲之後會記下離開時的存檔雜湊（mark_left，不管有沒有帶），帳號記錄刪了也看得出有沒有人動過
     release(rec, ok)   這個帳號處理完（成功或失敗）時歸還認領
     play(dev, rec)     跑這個帳號；失敗就丟例外，回傳值交給 on_ok
     on_ok(rec, result) 已存回之後：記帳本、寫日誌。回傳 False＝整台到此為止（不同步、不歸還）
@@ -390,7 +393,9 @@ def run_one_account(dev, rec, phone, just_saved, *, release, play, on_ok, on_fai
             if resumed:
                 log(f"[{dev.name}] 遊戲還開著、就是這個帳號：直接沿用，不重開")
             else:
-                phone.switch(path, save_current=not just_saved)
+                kw = {"if_changed": rec["if_changed"]} if rec.get("if_changed") else {}
+                rec["phone_save_kept"] = phone.switch(path, save_current=not just_saved, **kw) is True
+                rec["switched"] = True
             orb_ledger.begin(dev, path)
             time.sleep(min(1.0, boot_wait_s) if resumed else boot_wait_s)
             if keep:
@@ -407,6 +412,11 @@ def run_one_account(dev, rec, phone, just_saved, *, release, play, on_ok, on_fai
             if stopped():
                 raise Stopped()
         except Exception as e:
+            if getattr(e, "untouched", False):
+                # 手機上的存檔不能覆蓋（msctl.PhoneSaveChanged）：不關遊戲、不刪帳號記錄（刪了下次就會當成不明帳號覆蓋掉）
+                release(rec, False)
+                on_fail(rec, e)
+                raise _Done("fatal")
             orb_ledger.end(dev)
             is_stop = isinstance(e, Stopped) or str(e) == "已停止"
             if not is_stop and expected and not isinstance(e, expected):
@@ -433,7 +443,14 @@ def run_one_account(dev, rec, phone, just_saved, *, release, play, on_ok, on_fai
                 raise _Done("stopped" if is_stop else on_fail(rec, e))
             if keep and proc and not saved:
                 _backup_unsure(dev, path, phone, log)      # 這一輪打完的場次可能還沒存回，換帳號前先留一份
-            if os.path.exists(phone.state):
+            if rec.get("switched") and not rec.get("phone_save_kept") and hasattr(phone, "mark_left"):
+                # 帳號記錄等一下就刪掉：先記下離開時的存檔，下次單人活動才分得出是腳本留下的、還是使用者手動改過隊伍（2026-12-14）。
+                # 不分腳本都記：不然訓練冒險打輸後再跑單人活動，會被當成有人動過而停下來
+                try:
+                    phone.mark_left(path)
+                except Exception as e2:
+                    log(f"[{dev.name}] 離開時的存檔沒記下來（下次跑單人活動可能會多停一次）：{e2}")
+            if os.path.exists(phone.state) and not rec.get("phone_save_kept"):    # 沿用的存檔還沒存回：記錄留著，下次才擋得住覆蓋
                 os.remove(phone.state)
             release(rec, False)
             if is_stop:

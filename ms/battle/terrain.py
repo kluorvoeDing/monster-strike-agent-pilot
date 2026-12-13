@@ -175,6 +175,26 @@ DW_EDGE_U = 80.0
 # 同一面牆、沿牆範圍重疊或相距 <= DW_MERGE_U 的區段合併成一段（信心取最高）；順序照那面牆第一次出現的順序。
 # 一個框同時跨兩面牆（L 形角落的大框）中心離兩面牆都遠，不算（已知漏掉）。
 DW_MERGE_U = 10.0
+# 漏掉的牆用顏色補（2026-12-13，complete_walls）：上、下牆的火牆很細，BOSS 戰時又被 BOSS 血條、球遮掉一部分，board_v3 的框橫跨整面、
+# 位置也對，但信心常只有 0.06～0.45（例 iphone8 20261213-234007_006：左 0.755、上 0.231），有些完全沒框；直接降門檻不行——聖夜之王
+# 上方的雪簷假框到 0.18，真牆卻低到 0.08。同一張圖的傷害壁是同一種屬性、長得一樣，所以拿過門檻（>= ONNX_DAMAGE_WALL_MIN）的
+# 那一面當顏色參考，去量其他牆邊的亮帶，夠像就補一整面。**沒有任何一面過門檻時完全不動**（沒有傷害壁的關卡輸出逐位元不變）。
+#   參考色：參考牆往場內 10～40u 之間最亮的那一條（寬 5u），R、G、B、R−B、R−G、G−B 各取第 DW_REF_PCT～100−DW_REF_PCT 百分位，外加 DW_REF_PAD；
+#         過門檻的牆不只一面時用顏色最集中的那面。參考牆常被球、敵人擋掉兩三成，百分位取太寬會混進遮擋物的顏色、把沒有火的牆也認成有
+#         （第一版取 20 就多認 2 面：iphone8 20261210-004742_002 的上、20261210-022706_002 的右）。
+#   分數：往場內 14～36u、寬 DW_BAND_W 的窄帶裡，沿牆有幾成位置看得到參考色（取最高的一條；兩端 50u 是牆角，另一面牆的火會照過來，不算）。
+#   對比：同一個量法再往場內 64～108u 量一次，牆邊要比場內高 DW_BAND_EDGE 以上。沒有這條時，火牆和地板同色（訓練關的綠火牆＋草地，
+#         iphone7 20261204-084052_003）會把地板認成上牆；ONNX 的那面本身是誤報時，背景色會讓四面都「像」。
+# DW_BAND_MIN 0.42：調參的 126 張（四台，逐面看圖標註）真牆最低 0.53、假牆最高 0.26，取中間偏嚴。驗證組見 docs/BATTLE_SPEC.md。
+# DW_BAND_EDGE 0.15：同 126 張要補的 41 面真牆留 40 面（奶油色地毯貼著牆的那種會漏）；拿沒有傷害壁的牆硬當參考的 852 面只剩 1 面會多認。
+# 補滿：看過的傷害壁都是整面牆（xmas 126 張逐面看圖；v3 訓練標註的羈絆、訓練、零絕關也是），框蓋到那面牆 DW_FULL_MIN 以上就當整面，
+# 補掉被球、血條遮出來的缺口；不到的照原樣（可能真的只有一段）。
+DW_REF_PCT = 30
+DW_REF_PAD = 70
+DW_BAND_W = 8
+DW_BAND_MIN = 0.42
+DW_BAND_EDGE = 0.15
+DW_FULL_MIN = 0.6
 # 地雷（mine，board_v3 起才可信）：v3 標的是場上綠色、中間有眼睛的齒輪（機甲的聖誕女王全程、部分羈絆關），框半徑 31～43u（含齒輪的刺）；
 # 不含繞著我方球轉的灰色小刺球（已經撿到的地雷，沒有標）。{x, y, r, v}，r＝框半寬、半高平均（u），同 hearts。
 # 門檻 0.45 是暫定值（和 shield／heart／damage_wall 一樣的起點；v2 val 0 框、v3 指標還沒出來），等 v3 的 P／R 再調。
@@ -269,6 +289,63 @@ def wall_segments(boxes: Any, w: float, h: float, field: Any) -> List[Dict[str, 
             else:
                 merged.append(dict(s))
     return merged
+
+
+def complete_walls(a: Any, segs: List[Dict[str, Any]], field: Any) -> List[Dict[str, Any]]:
+    """wall_segments 的結果 → 補上漏掉的牆、補滿遮擋的缺口（做法和門檻依據見 DW_REF_PCT 上面的說明）。a：view.load 的圖（寬 750）。
+    segs 是空的（沒有任何一面過 ONNX 門檻）就原樣回傳，不看圖。用顏色補的那幾段 v＝顏色分數、多一個 src="color"，排在最後面。"""
+    if not segs or not field:
+        return segs
+    import numpy as np
+    from ms.battle import planner as RP
+    h, w = int(a.shape[0]), int(a.shape[1])
+    x0, x1, y0, y1 = RP.bounds(w / h, field)
+    at = {"left": x0 - RP.BALL_R, "right": x1 + RP.BALL_R, "top": y0 - RP.BALL_R, "bottom": y1 + RP.BALL_R}
+    L, R, T, B = (int(round(at[k])) for k in ("left", "right", "top", "bottom"))
+    span = lambda side: (at["top"], at["bottom"]) if side in ("left", "right") else (at["left"], at["right"])
+
+    def band(side: str, i0: int, i1: int) -> Any:
+        """那面牆往場內 i0～i1 u 的長條 → (沿牆, 離牆面由近到遠, 6 個顏色特徵)。"""
+        if side == "left":
+            q = a[T + 50:B - 50, L + i0:L + i1]
+        elif side == "right":
+            q = a[T + 50:B - 50, R - i1:R - i0][:, ::-1]
+        elif side == "top":
+            q = a[T + i0:T + i1, max(0, L) + 50:R - 50].transpose(1, 0, 2)
+        else:
+            q = a[B - i1:B - i0, max(0, L) + 50:R - 50][::-1].transpose(1, 0, 2)
+        r, g, b = (q[..., i].astype("int16") for i in range(3))
+        return np.stack([r, g, b, r - b, r - g, g - b], -1)
+
+    out: List[Dict[str, Any]] = []
+    for side in dict.fromkeys(s["side"] for s in segs):
+        mine, (lo, hi) = [s for s in segs if s["side"] == side], span(side)
+        if sum(s["hi"] - s["lo"] for s in mine) >= DW_FULL_MIN * (hi - lo):
+            mine = [dict(max(mine, key=lambda s: s["v"]), lo=round(lo, 1), hi=round(hi, 1))]
+        out += mine
+    ref = None                       # (顏色分散程度, 下限, 上限)：過門檻的牆裡顏色最集中的那面
+    for side in dict.fromkeys(s["side"] for s in segs):
+        f = band(side, 10, 40)
+        k = min(max(int(f[..., :3].mean(0).sum(1).argmax()), 2), f.shape[1] - 3)
+        c0, c1 = np.percentile(f[:, k - 2:k + 3].reshape(-1, f.shape[2]), [DW_REF_PCT, 100 - DW_REF_PCT], axis=0)
+        if ref is None or float((c1 - c0).sum()) < ref[0]:
+            ref = (float((c1 - c0).sum()), c0 - DW_REF_PAD, c1 + DW_REF_PAD)
+    _, c0, c1 = ref
+
+    def score(side: str, i0: int) -> float:
+        """離牆面 i0～i0＋22u 裡，哪一條 DW_BAND_W 寬的窄帶最像參考色：沿牆有幾成位置看得到。"""
+        q = band(side, i0, i0 + 22)
+        ok = ((q >= c0) & (q <= c1)).all(2)
+        return max(float(ok[:, i:i + DW_BAND_W].any(1).mean()) for i in range(0, ok.shape[1] - DW_BAND_W + 1, 2))
+
+    for side in RP.SIDES:
+        if any(s["side"] == side for s in segs):
+            continue
+        v = score(side, 14)
+        if v >= DW_BAND_MIN and v - max(score(side, 64), score(side, 86)) >= DW_BAND_EDGE:
+            lo, hi = span(side)
+            out.append({"side": side, "lo": round(lo, 1), "hi": round(hi, 1), "v": round(v, 3), "src": "color"})
+    return out
 
 
 # ---------- 愛心板（方形發光愛心板，2026-12-10） ----------
@@ -434,7 +511,8 @@ def find_universal(a: Any, stage: str = "", det: Any = None, balls: Any = None, 
       boss／enemy 框（信心 >= WP_HOST_MIN）外擴 WP_HOST_PAD 以內；門檻依模型 ONNX_WEAKPOINT_MIN_BY_MODEL）；
       move_panels：[{x, y, hw, hh, v}]（hw、hh 半寬半高，u）。
     - board_v2 新類別：shields：[{x, y, hw, hh, v}]（>= ONNX_SHIELD_MIN；反射球的障礙物）；hearts：[{x, y, r, v}]（>= ONNX_HEART_MIN）；
-      damage_walls：[{side, lo, hi, v}]（>= ONNX_DAMAGE_WALL_MIN，wall_segments；damage_wall 是不可靠類別，平常是空的）。
+      damage_walls：[{side, lo, hi, v}]（>= ONNX_DAMAGE_WALL_MIN，wall_segments；v3 起可靠）；有任何一面時再用 complete_walls 補漏掉的牆
+      （那幾段多 src="color"）、補滿被遮的缺口；一面都沒有就是空的。
       field：那台的 field（傷害壁對牆用；沒給就從圖高認 field_of）。v1 模型沒有這些類別，一律是空的。
     - mines：[{x, y, r, v}]（>= ONNX_MINE_MIN，r＝框半寬、半高平均；v1／v2 的 mine 是不可靠類別，平常是空的；不看 balls）。
     det：同一張圖的 view.detect_board(a, conf) 結果（沒給就自己用 ONNX_CONF 呼叫）。conf 每一類都要 <= ONNX_CONF
@@ -494,7 +572,12 @@ def find_universal(a: Any, stage: str = "", det: Any = None, balls: Any = None, 
         hts = [{"x": round(xy(b)[0], 1), "y": round(xy(b)[1], 1),
                 "r": round((float(b["w"]) * w + float(b["h"]) * h) / 4, 1), "v": round(float(b["conf"]), 3)}
                for b in got("heart", ONNX_HEART_MIN)]
-        dws = wall_segments(got("damage_wall", ONNX_DAMAGE_WALL_MIN), w, h, field if field is not None else field_of(int(h)))
+        fld = field if field is not None else field_of(int(h))
+        dws = wall_segments(got("damage_wall", ONNX_DAMAGE_WALL_MIN), w, h, fld)
+        try:
+            dws = complete_walls(a, dws, fld)
+        except Exception:            # 補不了就照 ONNX 的，不能連其他地形一起丟
+            pass
         mns = [{"x": round(xy(b)[0], 1), "y": round(xy(b)[1], 1),
                 "r": round((float(b["w"]) * w + float(b["h"]) * h) / 4, 1), "v": round(float(b["conf"]), 3)}
                for b in got("mine", ONNX_MINE_MIN)]

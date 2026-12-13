@@ -341,6 +341,9 @@ check("　smart.decide（超反傷害壁）：combo 的 why 有「超反傷先�
       (bw and bw["why"][-200:]) or ww)
 # 真實截圖：聖誕女王 BOSS 戰第 4 顆（強制反射）撞兩個隊友：掃雷選撿得到地雷的方向
 qf = FR["20261209-092042_002_before.jpg"]
+# 傷害壁用凍結盤面的（head_scene.json，只有右牆）：這裡和後面只比較「能力對路線的影響」，不驗偵測。這張其實還有下牆，
+# 2026-12-13 起 terrain.complete_walls 會補出來，沒能力的反射球撞兩個隊友的線就都會撞下牆、無解，比不出能力的差別。
+qf.land = dict(qf.land, damage_walls=SCENE[qf.fn]["land"]["damage_walls"])
 cq = {sk: qf.decide("bounce", sk, me=4)[0] for sk in ((), ("ms",))}
 check(f"真實截圖（聖誕女王第 4 顆、強制反射）撞兩個隊友：沒能力 {cq[()]['deg']}°（踩雷 {cq[()]['mine_touch']}）、"
       f"掃雷 {cq[('ms',)]['deg']}°（撿 {cq[('ms',)]['buff_pick']} 個，why 標「掃雷增傷」）",

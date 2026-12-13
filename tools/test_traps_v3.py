@@ -64,9 +64,12 @@ check("find_universal：mines 只收信心 >= 0.45 的（0.40 那個不算），
       len(ms_) == 2 and abs(ms_[0]["x"] - 200) < 0.2 and abs(ms_[0]["y"] - 400) < 0.2 and abs(ms_[0]["r"] - 28) < 0.2
       and ms_[0]["v"] == 0.62 and abs(ms_[1]["r"] - 25) < 0.2, ms_)
 dws = land["damage_walls"]
+seg0 = TR.wall_segments(dw_in, 750, H8, F8)
 check("傷害壁：同一面牆重疊的兩段合併成一段（左 150～900）、上牆一段；場中間的長條不算",
-      [s["side"] for s in dws] == ["left", "top"] and abs(dws[0]["lo"] - 150) < 0.2 and abs(dws[0]["hi"] - 900) < 0.2
-      and dws[0]["v"] == 0.7, dws)
+      [s["side"] for s in seg0] == ["left", "top"] and abs(seg0[0]["lo"] - 150) < 0.2 and abs(seg0[0]["hi"] - 900) < 0.2
+      and seg0[0]["v"] == 0.7, seg0)
+check("　find_universal：左牆框到 88% → 補成整面；上牆只有 53% → 照原樣；底圖沒有火牆（參考色是背景）不會多認別面",
+      [s["side"] for s in dws] == ["left", "top"] and dws[0]["lo"] <= y0u and dws[0]["hi"] >= y1u and dws[0]["v"] == 0.7 and dws[1] == seg0[1], dws)
 segs = TR.wall_segments([gbox(18, 300, 18, 100), gbox(18, 700, 18, 100)], 750, H8, F8)
 check("傷害壁：同一面牆不重疊（差 200u）的兩段不合併", [(s["lo"], s["hi"]) for s in segs] == [(200.0, 400.0), (600.0, 800.0)], segs)
 check("舊測資：四面牆各一段的順序照舊（上、左、右、下）",
@@ -81,6 +84,23 @@ v2syn = DT.BoardDetections({"weakpoint": [gbox(375, 300, 20, 20, 0.45)], "boss":
 check("board_v3 的弱點門檻跟 v2 一樣 0.50（0.45 不收）", TR.find_universal(a8, "", det=v2syn)["weakpoints"] == [])
 off = TR.find_universal(a8, "", det=DT.BoardDetections({}, ok=False))
 check("ONNX 沒跑：mines 鍵在、是空的", off["mines"] == [] and off["damage_walls"] == [])
+
+# ---------- 補漏掉的牆（complete_walls，真實截圖 tools/fixtures/damage_walls_1213/） ----------
+DWX = os.path.join(ROOT, "tools", "fixtures", "damage_walls_1213")
+for fr in json.load(open(os.path.join(DWX, "labels.json"), encoding="utf-8"))["frames"]:
+    prof = PROFILES[fr["dev"]]
+    ad = V.load(os.path.join(DWX, fr["file"]), prof["rect"])
+    det = V.detect_board(ad, SM.det_conf())
+    bx = RP.bounds(ad.shape[1] / ad.shape[0], prof["field"])
+    raw = TR.wall_segments(det["damage_wall"], ad.shape[1], ad.shape[0], prof["field"])
+    got = TR.find_universal(ad, fr["stage"], det=det)["damage_walls"]
+    full = all(s["lo"] <= bx[2 if s["side"] in ("left", "right") else 0] and s["hi"] >= bx[3 if s["side"] in ("left", "right") else 1] for s in got)
+    check(f"{fr['file'][:-11]}（{fr['stage']}）：ONNX 認到 {[s['side'] for s in raw]} → {[s['side'] for s in got]}，和人工標註相同、每面都是整面",
+          sorted(s["side"] for s in got) == fr["walls"] and full and not (fr["walls"] == [] and got), got)
+check("補牆：沒有任何一面過門檻時原樣回傳、不看圖", TR.complete_walls(None, [], F8) == [])
+_one = [{"side": "left", "lo": 300.0, "hi": 600.0, "v": 0.8}]
+check("補牆：只蓋到三成五的牆不補滿（可能真的只有一段；全黑的圖也不會多認別面）",
+      TR.complete_walls(np.zeros((1334, 750, 3), "int16"), _one, F8) == _one, TR.complete_walls(np.zeros((1334, 750, 3), "int16"), _one, F8))
 
 # ================================================================ 2. planner
 START = (375 / 750, 900 / 1334)
