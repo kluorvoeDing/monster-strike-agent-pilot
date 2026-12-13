@@ -1041,7 +1041,7 @@
               <input type="range" id="evShotMs" min="100" max="900" step="10" aria-label="聚能時間" hidden><b class="ev-ms" id="evShotMsOut">每台自動 約 485 ms</b>
               <small class="muted">每發看 FANTASTIC 記成敗</small></div>
             <div class="ev-row ss-row"><span class="lbl">自動 SS</span>
-              <span class="seg ss-seg" id="evSS" role="group" aria-label="自動 SS"><button type="button" data-m="off">不放</button><button type="button" data-m="stage1" title="BOSS 戰第 1 段 OK 亮了就放">1 段</button><button type="button" data-m="stage2" title="等第 2 段 OK 才放。注意：第 2 段的偵測還沒做好，現在和「1 段」一樣">2 段</button></span><small class="muted" id="evSSNote">BOSS 戰 SS 好了就放</small></div>
+              <span class="seg ss-seg" id="evSS" role="group" aria-label="自動 SS"><button type="button" data-m="off">不放</button><button type="button" data-m="stage1" title="BOSS 戰第 1 段 OK 亮了就放">1 段</button><button type="button" data-m="stage2" title="只在黃字 OK（第 2 段）或單段 SS 已滿時放（隊伍列連續兩張都看到才點）">2 段</button></span><small class="muted" id="evSSNote">BOSS 戰 SS 好了就放</small></div>
             <div class="ev-row ev-skill-row"><details class="skill-fold" id="skillFold"><summary><span class="lbl">球的能力</span><small class="muted" id="skillSum">都沒有</small></summary>
               <div class="sk-slots" id="skillSlots"></div>
               <small class="muted sk-note">點選每顆球有的能力，可複選；暫停中也能改，下一場生效。</small></details></div>
@@ -1194,7 +1194,7 @@
             <label class="bd-once" title="長時間跑會嚴重發燙"><input type="checkbox" value="iphone7"> iPhone 7</label>
             <label class="bd-once" title="還沒在這支腳本實測過"><input type="checkbox" value="main16pm"> 主手機</label>
             </span>
-            <span class="bd-once ss-pick" title="BOSS 戰 SS 好了就放（這台要量過 SS 位置）；開始時決定，跑的時候不能改">自動 SS<span class="seg ss-seg" id="trSS" role="group" aria-label="自動 SS"><button type="button" data-m="off">不放</button><button type="button" data-m="stage1" title="BOSS 戰第 1 段 OK 亮了就放">1 段</button><button type="button" data-m="stage2" title="等第 2 段 OK 才放。注意：第 2 段的偵測還沒做好，現在和「1 段」一樣">2 段</button></span></span>
+            <span class="bd-once ss-pick" title="BOSS 戰 SS 好了就放（這台要量過 SS 位置）；開始時決定，跑的時候不能改">自動 SS<span class="seg ss-seg" id="trSS" role="group" aria-label="自動 SS"><button type="button" data-m="off">不放</button><button type="button" data-m="stage1" title="BOSS 戰第 1 段 OK 亮了就放">1 段</button><button type="button" data-m="stage2" title="只在黃字 OK（第 2 段）或單段 SS 已滿時放（隊伍列連續兩張都看到才點）">2 段</button></span></span>
           </div>
           <div class="task-foot"><p id="trCount"></p>
             <span class="foot-btns">
@@ -1209,7 +1209,7 @@
           <div class="task-opts">
             <span class="seg" id="bdMode"><button data-mode="semi" onclick="bdMode('semi')">半自動</button><button data-mode="auto" onclick="bdMode('auto')">全自動</button></span>
             <span id="bdGroups" class="bd-pick" title="要刷哪些帳號：在「帳號狀態」裡點選或框選。A 系列全部有資格；B 系列能進英雄神殿才有資格（神殿檢查會自動加進來）。"></span>
-            <span class="bd-once ss-pick" title="BOSS 戰 SS 好了就放（這台要量過 SS 位置）；跑的時候不能改">自動 SS<span class="seg ss-seg" id="bdSS" role="group" aria-label="自動 SS"><button type="button" data-m="off">不放</button><button type="button" data-m="stage1" title="BOSS 戰第 1 段 OK 亮了就放">1 段</button><button type="button" data-m="stage2" title="等第 2 段 OK 才放。注意：第 2 段的偵測還沒做好，現在和「1 段」一樣">2 段</button></span></span>
+            <span class="bd-once ss-pick" title="BOSS 戰 SS 好了就放（這台要量過 SS 位置）；跑的時候不能改">自動 SS<span class="seg ss-seg" id="bdSS" role="group" aria-label="自動 SS"><button type="button" data-m="off">不放</button><button type="button" data-m="stage1" title="BOSS 戰第 1 段 OK 亮了就放">1 段</button><button type="button" data-m="stage2" title="只在黃字 OK（第 2 段）或單段 SS 已滿時放（隊伍列連續兩張都看到才點）">2 段</button></span></span>
           </div>
           <div class="task-foot"><p id="bdCountMini"></p>
             <span class="foot-btns">
@@ -1836,7 +1836,7 @@ function paintTactics() {
   $('evTogNote').title = coopOn() ? '寶箱+2、HP−10% 僅房主生效：主手機、iPhone 7／8 當房主會調（iPhone 每個道具每場最多點 1 次）；iPad 當房主照遊戲裡現在的選擇；體力罐照上面的開關'
     : batDev === 'main16pm' ? '' : '其他台照遊戲裡現在的選擇';
   const ssKnown = coopOn() || ['main16pm', 'iphone8', 'iphone7', 'ipad'].includes(batDev);
-  $('evSSNote').textContent = !ssKnown ? '這台不會放 SS' : ssm === 'off' ? '不自動放 SS' : ssm === 'stage2' ? '2 段偵測未完成，暫時同 1 段' : 'BOSS 戰 SS 好了就放';
+  $('evSSNote').textContent = !ssKnown ? '這台不會放 SS' : ssm === 'off' ? '不自動放 SS' : ssm === 'stage2' ? '只在黃字 OK／單段滿階時放' : 'BOSS 戰 SS 好了就放';
   $('evSSNote').title = coopOn() ? '連線也放；iPhone 7／8、iPad 的 SS 位置是量測值，點擊位置還沒實機點過' : batDev === 'main16pm' ? '' : ssKnown ? '這台的 SS 位置是量測值，點擊位置還沒實機點過' : '這台還沒量過 SS 的位置，開了也不會放';
 }
 document.querySelectorAll('#aimSeg button').forEach(b => b.onclick = () => setAim({aim: b.dataset.a}));

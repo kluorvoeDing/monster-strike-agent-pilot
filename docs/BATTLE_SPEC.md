@@ -68,6 +68,13 @@
 
 - 每一發都要有畫面上看得到的目標；沒有輪流角度、固定角度、盲射、保底拉弓。找不到就不射。
 - **輪到誰**（`turn_view`）：SS 紅圓牌（輪到的卡上移 12 px）→ 卡面 → 橘色條（限看過原位、這場沒認錯的卡）；看圖失敗或兩張都像浮起都回 None。連線要連續兩張確定輪到自己才拉。
+  - **隊伍列 hud**（`ms/battle/hud.py`，hud_v1 小分類器，2026-12-13）：四張卡各分 turn（active／thinking／idle）與 SS（none／ok1／ok2／armed），門檻在 `assets/vision/hud_v1.json`；`active_slot()`、`ss(k)` 沒把握回 None（不猜）。`Eyes.see` 每張戰鬥畫面看一次（`Eyes._hud_turn`）：
+    - hud 有把握輪到第 k 顆、既有規則也說 k：照舊（依據不變，日誌另記 hud 同意）。
+    - 既有規則認不出（沒有卡浮起、第 k 張是「?」）而且四張 turn 都 ≥ `HUD_SURE_P` 0.9：用 k，依據寫 `hud`。
+    - **否決**：既有規則說別張（或兩張都像浮起、第 k 張確定在原位）：這一張不認輪到誰（不射），日誌每 `HUD_LOG_S` 5 秒最多一行。hud 沒把握時不會自己生出回合。
+    - 連線另用 `hud_thinking`（四張都有把握、思考中最多一格）補 OCR 漏讀的「思考中」。
+    - **省 OCR**（`eyes.HudGate`，單人 loop、連線 farm_coop；只在越獄機 iPhone 7／8：`cheap_look`、真的 `Device`；主手機／iPad 走 iphone-use 截圖不用，紅線 4）：下面全部成立時這一張只截圖＋hud、不做全畫面文字辨識：離上一次全文辨識 < `FULL_OCR_MAX_S` 1 秒；四張 turn ≥0.9 而且 SS 都有把握（`hud_sure`）；四張 turn 和上一張完全一樣；沒有該出手的卡（單人四張都 idle、連線沒有 active）。跳過的那一張呼叫端什麼都不做。
+    - `MS_USE_HUD_ONNX=0`（每次呼叫重讀）：hud 全部關掉，輪到誰、SS、OCR 都回到舊路徑；模型載入失敗也一樣。測試要測舊規則本身時用它（`tools/test_coop_think.py` ③、`tools/test_battle_rules.py` `rounds()`）。
   - **連線：隊友「思考中」交叉通報**（`farm_coop.think_turn`，2026-12-11；和圓牌／卡面並存，圓牌能認就照原本）：自己的圓牌被 SS 的 OK 蓋住時（12/11 02:26:51→02:27:54 主手機第 3 顆空等，`tools/fixtures/coop_think_1211`），用別台隊伍列上的「第 k 格思考中」確認輪到自己。
     - 前提（離線驗證，沒有實機）：(a) 自己的回合，自己的畫面不顯示思考中——12/9～12/11 三、四人房 413 張出手前畫面 0 張有思考中，312 張「別人回合」畫面讀到的格 0 次是自己的格；(b) 各台隊伍列格號一致——A 台讀到「第 k 格思考中」後 ±30 秒內出手的那一台，自己算的格號都是 k（303/312，其餘 9 次是那一發沒有紀錄），中間沒有別格出手；同一時間各台讀到的名字也對得上。格號每間房會變（加入順序），`new_room()` 清掉。讀到的思考中格記進 excl（推自己格號用）要有佐證：同一台連續 2 張、或別台 3 秒內也讀到同一格。
     - 成立條件全部要有：k 是自己的格、自己這張是戰鬥畫面且沒有任何思考中、自己的圓牌／卡面沒有說是別格、不是四張卡都在原位、自己還沒出手過或上一發之後別台出過手（新的一回合；球在飛時隊友畫面常還留著思考中，不能拿來重拉）、過了重拉冷卻（`RESHOOT_S`／`DUO_RESHOOT_S`）；讀數都在全房最後一發之後、6 秒內（`THINK_WINDOW_S`，用截圖開始時間）；這一格從全房最後一發之後第一次被看到（思考中或浮起）起不超過 25 秒（`THINK_MAX_AGE_S`，一回合約 30 秒，逾時換人時舊讀數還在時間窗裡）。三、四人房至少 2 台隊友（`THINK_MIN_DEVS`）時間窗內**最新的一張**就是 k、而且在 3 秒內（`THINK_FRESH_S`；讀到 k 之後有較新的一張是 None 或別格就作廢）；兩人房對方最後 2 張都是 k（`THINK_DUO_N`）、最新那張在 3 秒內。房主兩格同時成立就不用。
@@ -106,7 +113,14 @@
     - 來源：`ball_types`（帳號/隊伍）有就用它的；沒有就用關卡檔 `route.skills`＝`[[第 1 顆], [第 2 顆], [第 3 顆], [第 4 顆]]`（球號 1st～4th＝出手順序；四人房＝1P～4P，兩人房房主是第 1、3 顆），單人和連線共用（連線 `plan_smart(…, turn, …, "", "")` 的 `ball_kind` 退回 `route.kinds[turn-1]`／`route.skills[turn-1]`）。沒寫＝沒有能力（和以前一樣）。單人第 4 顆是幫手，`route.skills[3]` 不一定是那位幫手的能力。
     - 指揮艙（`web_console.validate_stage_aim`）的 `route` 只收 `focus`／`kinds`、存檔時整個換掉：在指揮艙改打法會把 `route.skills` 洗掉，要手改關卡檔。
 - **SS**（全自動 Strike Shot，所有戰鬥腳本的基本功能，預設開）：共用 `ms/battle/ss.py` 的 `auto(dev, items, pick, slot, enabled, log)`，拉弓前呼叫。開關開著、BOSS 戰、這一發不是收圖（`kind="collect"`）也不是友情試打（`friend.phase="trial"`）、裝置量過位置（`PROFILES[*]["ss"]`）、這一格（`slot`＝戰鬥隊伍列第幾張卡）的 OK 亮了才點（`dev.tap`），點完等 0.3 秒再拉；每發的 `ss` 寫進 `shots.jsonl`。
-  - 開關：單人（`farm_event`→`loop`）、連線（`farm_coop`，`slot`＝`eyes.slot`）看關卡檔 `ss`（沒寫＝開，寫 false 才關；指揮艙新關卡預設開）；刷羈絆（`farm_bond.shoot`）讀 `bond_config.json` 的 `ss`（沒寫＝開）；訓練冒險（`farm_training`）固定開。
+  - 開關：單人（`farm_event`→`loop`）、連線（`farm_coop`，`slot`＝`eyes.slot`）看關卡檔 `ss`（沒寫＝開，寫 false 才關；指揮艙新關卡預設開）；刷羈絆（`farm_bond.shoot`）讀 `bond_config.json` 的 `ss`（沒寫＝開）；訓練冒險（`farm_training`）預設 stage1（`--ss-mode off|stage1|stage2`、`--no-ss` 關）。
+  - 三段設定（`ms/battle/ss_mode.py`，唯一的正規化工具）：`off`（存成 false）／`stage1`（true，沒寫的預設）／`stage2`（"stage2"，等第二段）；`ss.py` 一律用 `normalize(值, default="off")` 讀，不用 `bool()`。
+  - 隊伍列 hud 與 SS（`ss.auto`，見 §4 輪到誰的 hud）：
+    - hud 說這一格 `armed`（「GO!」，SS 已啟動）：全自動、半自動（`lit_tap`）都**絕不點**（再點會取消）。
+    - hud 說輪到的是別格：這一格的 hud SS 判斷不採用（當看不清楚），armed 照樣擋。
+    - `stage1`：hud ok1／ok2 → 放；none → 不放；看不清楚（None）或 hud 關掉 → 下面「OK 亮」的舊規則（文字＋圖形）。
+    - `stage2`：只在 hud **連續兩張**（不同截圖、相隔 ≥`STAGE2_GAP_S` 0.25 秒、同一個 `eyes.turn_id`）這一格都是 ok2 才放；兩張 ok1／ok2 互換（黃色閃光會讓白字 OK 被看成 ok2）不放；看不清楚或 hud 關掉 → 不放（舊規則分不出段數），日誌寫原因。前後兩張的紀錄由 `Eyes.see` 呼叫 `ss.note` 記。
+    - 剛看到 ok2、還沒第二張確認：拉弓前先呼叫 `ss.hold()`，回 True 就這一張先不拉、多看一張（同一格同一回合最多 `STAGE2_HOLD_S` 2 秒，過了照常拉、不放 SS；不點、不截圖）。單人 `loop`、連線 `farm_coop`、刷羈絆 `farm_bond.shoot` 都在 `ss.repeat`／`ss.auto` 前呼叫（重拉時不呼叫）。
   - 半自動：只在使用者這一發勾了 SS 時放（不看開關、不看 BOSS），OK 亮才點（`ss.lit_tap`，判斷在 `loop.py`）。
   - 「OK 亮」（`ss.lit`，全自動／半自動共用）：文字 NFKC、去掉非文字字元、轉大寫後「OK 開頭且總長 ≤4」（`ss.ok_like`：亮著的 OK 右邊常疊回合數紅圈，OCR 讀成 OK3／OKE／OK！／OK®／OK12）；y 落在 `ok_y` 上下各放寬 `OK_PAD_Y`＝0.008；x 離該格 < `x_tol`。「ON？」這類沒有真實截圖的讀法不收。
   - 文字沒認出時再看圖（`ss.ok_pixel`，2026-12-11）：紅圈壓在 K 上，OCR 會讀成「ONO」「O1」「ON®」「ON2」「◎1」、只讀到紅圈數字或什麼都沒讀到，文字規則不放寬（「O 開頭」會碰到只有倒數紅圈的卡）。改看 `dev.last_png`（items 就是從這張讀的）：這一格 `ss.x` 往左 0.06～往右 0.08、`ok_y` 上緣往上 0.03～下緣往下 0.02，縮放成遊戲寬 750、取綠色通道，和白字 OK、黃字 OK 兩張樣板（ss.py 內嵌的 0～9 灰階）做正規化相關，最高分 ≥ `OK_PIX_MIN`＝0.63 算亮。量測：`tools/fixtures`＋`recordings`＋`.debug_captures/bond` 6312 張（iPhone 7／8、iPad、主手機）25248 格，只有倒數紅圈／GO／其他畫面最高 0.561、亮的 OK（白字＋紅圈、黃字星形底、變暗、紅色濾鏡）最低 0.690；整批存成 JPG q85、iPhone 750 圖縮成 375 再存 JPG，判斷都沒有改變（最高 0.583／最低 0.686）。沒有截圖（替身、`last_png` 空）只看文字。靠圖形才亮時點擊日誌寫「文字沒認出，OK 圖形比對 0.xx」，沒亮日誌附分數與門檻。測試：`tools/test_ss_all.py` ⑦（`tools/fixtures/ss_1211/` 逐格看圖標的真實畫面）。

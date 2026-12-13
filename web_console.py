@@ -490,7 +490,7 @@ def unified_settings(sid: str) -> Dict[str, Any]:
         raw = _read_json(os.path.join(STAGES_DIR, f"{os.path.basename(sid)}.json"))
     except (OSError, ValueError):
         raw = {}
-    out["ss_mode"] = SSMODE.normalize(raw.get("ss") if isinstance(raw, dict) else None)
+    out["ss_mode"] = SSMODE.from_config(raw)
     rt = raw.get("route") if isinstance(raw, dict) else None
     route = dict(out.get("route") or {})
     route["skills"] = SK.normalize_slots((rt or {}).get("skills") if isinstance(rt, dict) else None)
@@ -772,8 +772,8 @@ def bond_state() -> Dict[str, Any]:
                         "account": d.get("account") if name in BOND_SMALLS else None})
     log = _tail(BOND_LOG, 60)             # bond.log 快 10 MB：從檔尾讀
     return {"running": running, "paused": bool(cfg.get("paused")), "mode": mode, "group": "、".join(groups),
-            "ss": SSMODE.enabled(cfg.get("ss")),       # 全自動 SS：沒寫＝開（farm_bond 也是），只有 false 才關
-            "ss_mode": SSMODE.normalize(cfg.get("ss")),  # 三段：off／stage1／stage2（bond_config 存 false／true／"stage2"）
+            "ss": SSMODE.from_config(cfg) != "off",       # 全自動 SS：沒寫＝開（farm_bond 也是），只有 false 才關
+            "ss_mode": SSMODE.from_config(cfg),  # 三段：off／stage1／stage2（bond_config 存 false／true／"stage2"）
             "today": today, "accounts": rows, "limit": int(cfg.get("round_limit") or 0),
             "groups": [{"name": g, "n": n, "on": g in groups} for g, n in bond_groups().items()], "extra": len(extra),
             "pool": bond_pool(accounts, groups, extra, skip),

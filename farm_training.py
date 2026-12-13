@@ -137,7 +137,7 @@ def play_account(dev: Device, key: str, name: str, max_n: int, once: bool) -> Tu
     last = jload(LEDGER, {}).get(key, {})
     # ss：全自動 Strike Shot（訓練冒險沒有關卡檔；預設開，--no-ss 關；仍要 BOSS 戰、OK 亮、裝置量過 SS 位置才放，見 ms/battle/ss.py）
     mem_acc: Dict[str, Any] = {"key": key, "resume_risk": last.get("status") in ("lost", "failed", "fatal") and last.get("safe") is not True,
-                               "ss": SSMODE.to_field(SSMODE.normalize(AUTO_SS))}   # False／True／"stage2"（ss.py 目前 bool()：stage2 暫時＝stage1）
+                               "ss": SSMODE.to_field(SSMODE.normalize(AUTO_SS))}   # False／True／"stage2"（ss.py 用 ss_mode.normalize 分三段；stage2 要 hud 連續兩張 ok2）
     clears = 0
     while not stopped():
         r = play_stage(dev, mem_acc, name)

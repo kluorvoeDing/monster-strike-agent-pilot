@@ -167,15 +167,19 @@ def ball_kind(stage: Dict[str, Any], me: int, account: str = "", helper: str = "
     key = account_code(account)
     if key and str(stage.get("team") or "").strip():       # 關卡指定隊伍時只認「帳號/隊伍」（2026-12-05 A28 改用隊伍 3 全反射，舊的 A28 球型是另一隊）
         key = f"{key}/{str(stage.get('team')).strip()}"
-    bt = (stage.get("ball_types") or {}).get(key) or {}
-    rt = stage.get("route") or {}
+    # 離線工具直接讀關卡檔原始 JSON（沒經過 event.load_stage）：格式不對的部分當成沒寫，不會當掉（skills 由 SK.normalize_slots 警告一次）
+    bts = stage.get("ball_types")
+    bt = (bts.get(key) if isinstance(bts, dict) else None) or {}
+    bt = bt if isinstance(bt, dict) else {}
+    rt = stage.get("route") if isinstance(stage.get("route"), dict) else {}
     kinds = bt.get("kinds") or rt.get("kinds") or []
-    skills = (bt.get("skills") or []) if bt else (rt.get("skills") or [])
+    kinds = kinds if isinstance(kinds, (list, tuple)) else []
+    skills = SK.normalize_slots(bt.get("skills") if bt else rt.get("skills"))
     kind = kinds[me - 1] if 0 < me <= len(kinds) else ""
     if me == 4 and kind not in ("pierce", "bounce") and helper in ("pierce", "bounce"):
         kind = helper
     sk = skills[me - 1] if 0 < me <= len(skills) else []
-    return (kind if kind in ("pierce", "bounce") else ""), SK.normalize(sk if isinstance(sk, (list, tuple)) else [])
+    return (kind if kind in ("pierce", "bounce") else ""), SK.normalize(sk)
 
 
 def plan_combo(dev: Any, stage: Dict[str, Any], me: int, balls: Dict[int, Any], account: str = "",

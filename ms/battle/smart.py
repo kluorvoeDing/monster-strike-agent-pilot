@@ -603,7 +603,7 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
         """plan 來的一層：planner.plan（敵人用 tg，預設 pt）→ 門檻 gate → first_ok(claim)。回 (p, path, others, ps, ok)。
         有倒數 1 威脅怪加權、但加權後沒有任何線能用時，拿掉威脅怪的 weight 再找一次（加權只用來排先後，不能讓原本有的穩健線消失：
         小怪加權會把打 BOSS 的候選擠出 PLAN_TOP）；找到時 why 寫明。沒有加權時只跑一次，和原本一樣。
-        傷害壁／地雷扣分（2026-12-10）同理：扣分後沒有任何線能用時，改用不扣分的盤面（land 拿掉 damage_walls、mines）再找一次
+        傷害壁／地雷扣分（2026-12-10）同理：扣分後沒有任何線能用時，改用不扣分的盤面（land 只拿掉對這顆球是 hazard 的 damage_walls／mines，增益的留著）再找一次
         （扣分會把過門檻的候選擠出 PLAN_TOP；扣分只能排先後，不能讓本來有的線消失），找到時 why 寫明。沒有要扣分的傷害壁／地雷時不多跑。"""
         tg = pt if tg is None else tg
 
@@ -621,8 +621,13 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
         if weighted:
             retry.append((tg0, land, "倒數 1 威脅怪加權後沒有能用的線，這一層改用不加權的選線"))
         if RP.mines_of(land, skills) or RP.dwalls_of(land, skills):
-            nt = {k: v for k, v in land.items() if k not in ("mines", "damage_walls")}
-            msg = "傷害壁／地雷扣分後沒有能用的線，這一層改用不扣分的選線（線上的傷害壁／地雷照樣會碰到）"
+            # 只拿掉對這顆球是 hazard（會扣分）的那一種：另一種若是增益（掃雷撿地雷、超反傷害壁蹭牆）要留著，
+            # 不然重找時 buffs_of 拿不到、排序和 why 的增益標籤對不上
+            pol = RP.terrain_policy(skills)
+            drop = {k for k, t in (("mines", "mine"), ("damage_walls", "damage_wall")) if pol[t] == RP.HAZARD}
+            nt = {k: v for k, v in land.items() if k not in drop}
+            msg = "傷害壁／地雷扣分後沒有能用的線，這一層改用不扣分的選線（線上的傷害壁／地雷照樣會碰到" + (
+                "；掃雷／超反傷害壁的增益照樣算）" if RP.DAMAGE_BUFF in (pol["mine"], pol["damage_wall"]) else "）")
             retry.append((tg, nt, msg))
             if weighted:
                 retry.append((tg0, nt, msg + "，也不加威脅怪權重"))

@@ -226,13 +226,36 @@ class Device:
         x0, y0, x1, y1 = self.rect
         return x0 + gx * (x1 - x0), y0 + gy * (y1 - y0)
 
+    last_snap_s = last_ocr_s = 0.0     # 最近一次截圖、全文辨識各花幾秒（看畫面計時日誌用）
+
     def look(self) -> List[Dict[str, Any]]:
+        t = time.time()
+        png = self.snap()
+        items = self._ocr(png)
+        self.last_look_s = time.time() - t
+        return self._feed(items)
+
+    def snap(self) -> str:
+        """只截圖、不做文字辨識（2026-12-13，戰鬥中 hud 省 OCR 用）：和 look() 同一個截圖方法、同一個檔，更新 last_png。
+        之後要文字就呼叫 read()（對同一張辨識，不重拍）。"""
         png = os.path.join(SHOT_DIR, self.name, "now.png")
         t = time.time()
         self._shot(png)
         self.last_png = png
+        self.last_snap_s = time.time() - t
+        return png
+
+    def read(self) -> List[Dict[str, Any]]:
+        """對 snap() 剛拍的那一張（last_png）做文字辨識：和 look() 的後半段一樣（寶珠、隊伍小圖照舊）。"""
+        return self._feed(self._ocr(self.last_png))
+
+    def _ocr(self, png: str) -> List[Dict[str, Any]]:
+        t = time.time()
         items = self.to_game(vision_ocr(png))
-        self.last_look_s = time.time() - t
+        self.last_ocr_s = time.time() - t
+        return items
+
+    def _feed(self, items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         w = getattr(self, "orbs", None)   # 小帳換進來後：順便讀畫面上方的寶珠數（orb_ledger.py）
         if w:
             w.feed(items)

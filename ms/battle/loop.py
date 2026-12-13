@@ -221,6 +221,8 @@ def play_stage(dev: Device, mem_acc: Dict[str, Any], my_name: str, *, screens: A
         return _play_stage(dev, mem_acc, mem, rec, my_name, screens, timeout_s, stopped_fn, log_, paused_fn, on_shot, semi_fn)
     finally:
         rec.close("過關" if mem.get("cleared") else "打輸" if mem.get("defeated") else "沒有打完", quest=mem.get("stage") or "")
+        if mem.get("hud_gate"):
+            mem["hud_gate"].summary()        # 看畫面計時：這一場全文辨識 vs 只看隊伍列的中位 ms、跳過比例（BE.HudGate）
         if (mem.get("cleared") or mem.get("defeated")) and os.path.exists(eyes_file(dev, mem_acc)):
             # 打完了：不能拿去接回下一場；改名留給下一場開打時，卡面對上的格沿用球的樣子（2026-12-06）
             os.replace(eyes_file(dev, mem_acc), last_eyes_file(dev, mem_acc))
@@ -240,12 +242,15 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
     fired_slot, fired_t = None, 0.0
     ss_slot = None                      # 這一回合已點過 SS 的那顆（重拉時不再點；新的回合＝不是 again 就清掉，見 ss.repeat）
     eyes = solo_eyes(dev.name, log_)
+    SSM.reset(dev.name)                 # SS 連續兩張確認的 hud 紀錄：每一場重來，上一場的不能拿來配對
     # 「在戰鬥中、可以出手卻沒出手」累計了幾秒：認不出輪到誰（lost_s）、找不到有依據的目標（stuck_s）。
     # 真的出手或確定換人才歸零，偶爾認不出一張不會歸零；暫停、載入、過場、等使用者選擇都不算（2026-12-01 審查）。
     lost_s = stuck_s = zoom_t = battle_prev = 0.0
     idle_slot = None                    # 這段累計是哪一顆的
     settle = dev.settle
     pacer = R.Pacer(dev.name, dev.settle, adaptive=dev.cheap_look)
+    # 戰鬥中省全文辨識（2026-12-13，BE.HudGate）：只有越獄機、hud 開著才會跳過；MS_USE_HUD_ONNX=0 每張照舊 dev.look()
+    gate = mem["hud_gate"] = BE.HudGate(dev, log_, "solo")
 
     def save_eyes() -> None:
         """多記到東西、射過、暫停過就存一次：中斷、當掉都能接回。存不了不影響戰鬥。"""
@@ -269,8 +274,11 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
             dev.keep("timeout")
             raise RoundFailed(f"一關超過 {timeout_s / 60:.0f} 分鐘還沒打完")
         t_cap = time.time()
-        items = dev.look()
+        items = gate.look(t_cap)
+        if items is None:
+            continue                       # 這一張只看了隊伍列（四張都在原位、沒變、hud 有把握）：什麼都不做，看下一張（BE.HudGate）
         screen = screens.classify(items)
+        gate.seen(screen)
         guard.observe(screen)              # screen 名稱換了＝有進展（含等待畫面）：連點歷史清空
         if screen != "battle":
             eyes.away()            # 位置和輪次重新看，不能沿用離開前的
@@ -300,6 +308,7 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
         else:
             mem["home_n"] = 0
         act = screens.step(screen, items, mem)
+        gate.arm(screen == "battle" and act["kind"] == "shoot")    # 下一張可以先只看隊伍列（不是戰鬥、已過關等結算就每張全文辨識）
 
         key = (screen, "".join(sorted(S.norm(i["text"]) for i in items if i["y"] > 0.15))[:200])
         same = same + 1 if key == last_key else 0
@@ -390,6 +399,7 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
                 eyes.interrupt()             # 暫停時使用者可能自己打過：之前看到的球和輪次都不能用
                 save_eyes()
                 battle_prev = 0.0
+                gate.arm(False)              # 暫停中每張照舊全文辨識（不空轉截圖）
                 continue
             if "pause_t" in mem:
                 t0 += time.time() - mem.pop("pause_t")       # 最後一次看畫面的時間
@@ -540,6 +550,10 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
                     continue
                 a, b = pull_deg(pick["deg"], dev.aspect())
                 deg, how = round(pick["deg"]) % 360, pick["why"] + (f"（{pick['fallback']}）" if pick["fallback"] else "")
+            # SS 等 2 段（關卡 ss＝"stage2"）：hud 剛看到黃字 OK、還沒連續兩張確認（或 ok1／ok2 互換、閃光）→ 這一張先不拉，多看一張
+            # （同一格同一輪最多 ss.STAGE2_HOLD_S 秒，過了照常拉、不放 SS；ss.hold 不點、不截圖）。放在歸零 lost_s／stuck_s 之前：等的這幾張不算出手
+            if not semi_dec and not again and SSM.hold(dev, items, pick, slot, mem_acc.get("ss"), log_):
+                continue
             lost_s = stuck_s = 0.0
             mem.pop("no_basis_why", None)
             src = balls[slot][3] if slot in balls else ""

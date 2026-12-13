@@ -1,0 +1,2265 @@
+{
+ "name": "hud_v1",
+ "version": 0,
+ "date": "2026-12-13T16:25:02",
+ "git_head": "493416e",
+ "classes": {
+  "turn": [
+   "active",
+   "thinking",
+   "idle"
+  ],
+  "ss": [
+   "none",
+   "ok1",
+   "ok2",
+   "armed"
+  ]
+ },
+ "class_meaning": {
+  "active": "浮起、沒有思考中（輪到它）",
+  "thinking": "浮起＋思考中（連線隊友）",
+  "idle": "原位",
+  "none": "沒有 OK／GO",
+  "ok1": "白字 OK＋紅圈數字",
+  "ok2": "黃字 OK，或白字 OK 沒紅圈（一段 SS 已滿）",
+  "armed": "GO!（SS 已啟動，不准再點）"
+ },
+ "input": {
+  "size": 96,
+  "channels": "RGB",
+  "layout": "NCHW",
+  "mean": [
+   0.5,
+   0.5,
+   0.5
+  ],
+  "std": [
+   0.25,
+   0.25,
+   0.25
+  ],
+  "scale": "x/255",
+  "resize_from_crop": "PIL BILINEAR 128→size",
+  "jpeg_q": 85,
+  "outputs": [
+   "turn",
+   "ss"
+  ],
+  "output_kind": "logits"
+ },
+ "crop_spec": {
+  "note": "寬 750 的遊戲畫面座標（ms.battle.view.load）；第 k 格框＝badge_x[k-1]+box_dx、devices[裝置].badge_y+box_dy；超出畫面補黑；BILINEAR 縮成 crop_px；截圖寬高比等於 aspect 時 rect 用整張",
+  "crop_px": 128,
+  "box_dx": [
+   -44,
+   102
+  ],
+  "box_dy": [
+   -58,
+   120
+  ],
+  "badge_x": [
+   41,
+   182,
+   322,
+   463
+  ],
+  "devices": {
+   "iphone7": {
+    "badge_y": 1073,
+    "rect": [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ],
+    "aspect": 0.5622188905547226
+   },
+   "iphone8": {
+    "badge_y": 1073,
+    "rect": [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ],
+    "aspect": 0.5622188905547226
+   },
+   "ipad": {
+    "badge_y": 1023,
+    "rect": [
+     0.3025,
+     0.0334,
+     0.6975,
+     1.0
+    ],
+    "aspect": 0.5851851851851851
+   },
+   "main16pm": {
+    "badge_y": 1220,
+    "rect": [
+     0.0,
+     0.0,
+     1.0,
+     1.0
+    ],
+    "aspect": 0.46
+   }
+  }
+ },
+ "thresholds": {
+  "active_min_prob": 0.6,
+  "active_min_margin": 0.3,
+  "thinking_min_prob": 0.6,
+  "ss_min_prob": 0.7,
+  "ss_min_margin": 0.3,
+  "armed_guard": 0.1
+ },
+ "threshold_note": "只用 val 校準：active_slot＝最高 active 機率 ≥ active_min_prob 且贏第二名 ≥ active_min_margin；ss(k)：armed 機率 ≥ armed_guard → armed；否則最高類別機率 ≥ ss_min_prob 且贏第二名 ≥ ss_min_margin，不然 None",
+ "metrics": {
+  "train": {
+   "turn": {
+    "n": 7457,
+    "accuracy": 1.0,
+    "macro_f1": 1.0,
+    "per_class": {
+     "active": {
+      "n": 704,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+     },
+     "thinking": {
+      "n": 342,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+     },
+     "idle": {
+      "n": 6411,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+     }
+    },
+    "confusion": {
+     "rows_true_cols_pred": [
+      "active",
+      "thinking",
+      "idle"
+     ],
+     "matrix": [
+      [
+       704,
+       0,
+       0
+      ],
+      [
+       0,
+       342,
+       0
+      ],
+      [
+       0,
+       0,
+       6411
+      ]
+     ]
+    }
+   },
+   "ss": {
+    "n": 8039,
+    "accuracy": 1.0,
+    "macro_f1": 1.0,
+    "per_class": {
+     "none": {
+      "n": 6276,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+     },
+     "ok1": {
+      "n": 1262,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+     },
+     "ok2": {
+      "n": 495,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+     },
+     "armed": {
+      "n": 6,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+     }
+    },
+    "confusion": {
+     "rows_true_cols_pred": [
+      "none",
+      "ok1",
+      "ok2",
+      "armed"
+     ],
+     "matrix": [
+      [
+       6276,
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       1262,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       495,
+       0
+      ],
+      [
+       0,
+       0,
+       0,
+       6
+      ]
+     ]
+    }
+   },
+   "turn_verified": {
+    "n": 7419,
+    "accuracy": 1.0,
+    "macro_f1": 1.0,
+    "per_class": {
+     "active": {
+      "n": 704,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+     },
+     "thinking": {
+      "n": 342,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+     },
+     "idle": {
+      "n": 6373,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+     }
+    },
+    "confusion": {
+     "rows_true_cols_pred": [
+      "active",
+      "thinking",
+      "idle"
+     ],
+     "matrix": [
+      [
+       704,
+       0,
+       0
+      ],
+      [
+       0,
+       342,
+       0
+      ],
+      [
+       0,
+       0,
+       6373
+      ]
+     ]
+    }
+   },
+   "stratified": {
+    "active+ok1": {
+     "n_true": 93,
+     "n_pred": 93,
+     "precision": 1.0,
+     "recall": 1.0
+    },
+    "active+ok2": {
+     "n_true": 29,
+     "n_pred": 29,
+     "precision": 1.0,
+     "recall": 1.0
+    },
+    "thinking+ok1": {
+     "n_true": 85,
+     "n_pred": 85,
+     "precision": 1.0,
+     "recall": 1.0
+    },
+    "thinking+ok2": {
+     "n_true": 15,
+     "n_pred": 15,
+     "precision": 1.0,
+     "recall": 1.0
+    },
+    "any+armed": {
+     "n_true": 6,
+     "n_pred": 6,
+     "precision": 1.0,
+     "recall": 1.0
+    },
+    "armed_argmax_ok": 0
+   }
+  },
+  "val": {
+   "turn": {
+    "n": 1417,
+    "accuracy": 1.0,
+    "macro_f1": 1.0,
+    "per_class": {
+     "active": {
+      "n": 76,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+     },
+     "thinking": {
+      "n": 57,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+     },
+     "idle": {
+      "n": 1284,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+     }
+    },
+    "confusion": {
+     "rows_true_cols_pred": [
+      "active",
+      "thinking",
+      "idle"
+     ],
+     "matrix": [
+      [
+       76,
+       0,
+       0
+      ],
+      [
+       0,
+       57,
+       0
+      ],
+      [
+       0,
+       0,
+       1284
+      ]
+     ]
+    }
+   },
+   "ss": {
+    "n": 1712,
+    "accuracy": 1.0,
+    "macro_f1": 1.0,
+    "per_class": {
+     "none": {
+      "n": 1258,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+     },
+     "ok1": {
+      "n": 339,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+     },
+     "ok2": {
+      "n": 114,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+     },
+     "armed": {
+      "n": 1,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+     }
+    },
+    "confusion": {
+     "rows_true_cols_pred": [
+      "none",
+      "ok1",
+      "ok2",
+      "armed"
+     ],
+     "matrix": [
+      [
+       1258,
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       339,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       114,
+       0
+      ],
+      [
+       0,
+       0,
+       0,
+       1
+      ]
+     ]
+    }
+   },
+   "turn_verified": {
+    "n": 1405,
+    "accuracy": 1.0,
+    "macro_f1": 1.0,
+    "per_class": {
+     "active": {
+      "n": 76,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+     },
+     "thinking": {
+      "n": 57,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+     },
+     "idle": {
+      "n": 1272,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+     }
+    },
+    "confusion": {
+     "rows_true_cols_pred": [
+      "active",
+      "thinking",
+      "idle"
+     ],
+     "matrix": [
+      [
+       76,
+       0,
+       0
+      ],
+      [
+       0,
+       57,
+       0
+      ],
+      [
+       0,
+       0,
+       1272
+      ]
+     ]
+    }
+   },
+   "stratified": {
+    "active+ok1": {
+     "n_true": 12,
+     "n_pred": 12,
+     "precision": 1.0,
+     "recall": 1.0
+    },
+    "active+ok2": {
+     "n_true": 0,
+     "n_pred": 0,
+     "precision": null,
+     "recall": null
+    },
+    "thinking+ok1": {
+     "n_true": 29,
+     "n_pred": 29,
+     "precision": 1.0,
+     "recall": 1.0
+    },
+    "thinking+ok2": {
+     "n_true": 0,
+     "n_pred": 0,
+     "precision": null,
+     "recall": null
+    },
+    "any+armed": {
+     "n_true": 1,
+     "n_pred": 1,
+     "precision": 1.0,
+     "recall": 1.0
+    },
+    "armed_argmax_ok": 0
+   },
+   "active_slot": {
+    "frames": 205,
+    "active_frames": 76,
+    "correct": 76,
+    "none_frames": 129,
+    "ok_none": 129
+   },
+   "ss_gated": {
+    "n": 1712,
+    "abstain": 3,
+    "wrong": 0,
+    "fire_wrong": 0,
+    "armed_as_ok": 0
+   }
+  },
+  "test": {
+   "turn": {
+    "n": 1607,
+    "accuracy": 1.0,
+    "macro_f1": 1.0,
+    "per_class": {
+     "active": {
+      "n": 164,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+     },
+     "thinking": {
+      "n": 51,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+     },
+     "idle": {
+      "n": 1392,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+     }
+    },
+    "confusion": {
+     "rows_true_cols_pred": [
+      "active",
+      "thinking",
+      "idle"
+     ],
+     "matrix": [
+      [
+       164,
+       0,
+       0
+      ],
+      [
+       0,
+       51,
+       0
+      ],
+      [
+       0,
+       0,
+       1392
+      ]
+     ]
+    }
+   },
+   "ss": {
+    "n": 1707,
+    "accuracy": 0.9936,
+    "macro_f1": 0.9832,
+    "per_class": {
+     "none": {
+      "n": 1334,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+     },
+     "ok1": {
+      "n": 255,
+      "precision": 1.0,
+      "recall": 0.9569,
+      "f1": 0.978
+     },
+     "ok2": {
+      "n": 116,
+      "precision": 0.9134,
+      "recall": 1.0,
+      "f1": 0.9547
+     },
+     "armed": {
+      "n": 2,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+     }
+    },
+    "confusion": {
+     "rows_true_cols_pred": [
+      "none",
+      "ok1",
+      "ok2",
+      "armed"
+     ],
+     "matrix": [
+      [
+       1334,
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       244,
+       11,
+       0
+      ],
+      [
+       0,
+       0,
+       116,
+       0
+      ],
+      [
+       0,
+       0,
+       0,
+       2
+      ]
+     ]
+    }
+   },
+   "turn_verified": {
+    "n": 1602,
+    "accuracy": 1.0,
+    "macro_f1": 1.0,
+    "per_class": {
+     "active": {
+      "n": 164,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+     },
+     "thinking": {
+      "n": 51,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+     },
+     "idle": {
+      "n": 1387,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+     }
+    },
+    "confusion": {
+     "rows_true_cols_pred": [
+      "active",
+      "thinking",
+      "idle"
+     ],
+     "matrix": [
+      [
+       164,
+       0,
+       0
+      ],
+      [
+       0,
+       51,
+       0
+      ],
+      [
+       0,
+       0,
+       1387
+      ]
+     ]
+    }
+   },
+   "stratified": {
+    "active+ok1": {
+     "n_true": 25,
+     "n_pred": 25,
+     "precision": 1.0,
+     "recall": 1.0
+    },
+    "active+ok2": {
+     "n_true": 7,
+     "n_pred": 7,
+     "precision": 1.0,
+     "recall": 1.0
+    },
+    "thinking+ok1": {
+     "n_true": 14,
+     "n_pred": 14,
+     "precision": 1.0,
+     "recall": 1.0
+    },
+    "thinking+ok2": {
+     "n_true": 1,
+     "n_pred": 1,
+     "precision": 1.0,
+     "recall": 1.0
+    },
+    "any+armed": {
+     "n_true": 2,
+     "n_pred": 2,
+     "precision": 1.0,
+     "recall": 1.0
+    },
+    "armed_argmax_ok": 0
+   },
+   "active_slot": {
+    "frames": 344,
+    "none_frames": 180,
+    "ok_none": 180,
+    "active_frames": 164,
+    "correct": 164
+   },
+   "ss_gated": {
+    "n": 1707,
+    "abstain": 7,
+    "wrong": 10,
+    "fire_wrong": 9,
+    "armed_as_ok": 0
+   }
+  }
+ },
+ "errors": {
+  "val_turn": {
+   "count": 0,
+   "samples": []
+  },
+  "val_ss": {
+   "count": 0,
+   "samples": []
+  },
+  "test_turn": {
+   "count": 0,
+   "samples": []
+  },
+  "test_ss": {
+   "count": 11,
+   "samples": [
+    [
+     "ml_work/hud/crops/93e079df5d4a2bf2_s2.jpg",
+     "ok1",
+     "ok2",
+     0.957
+    ],
+    [
+     "ml_work/hud/crops/93e079df5d4a2bf2_s3.jpg",
+     "ok1",
+     "ok2",
+     0.961
+    ],
+    [
+     "ml_work/hud/crops/93e079df5d4a2bf2_s4.jpg",
+     "ok1",
+     "ok2",
+     0.954
+    ],
+    [
+     "ml_work/hud/crops/0fff71229f946a86_s2.jpg",
+     "ok1",
+     "ok2",
+     0.958
+    ],
+    [
+     "ml_work/hud/crops/0fff71229f946a86_s3.jpg",
+     "ok1",
+     "ok2",
+     0.954
+    ],
+    [
+     "ml_work/hud/crops/0fff71229f946a86_s4.jpg",
+     "ok1",
+     "ok2",
+     0.956
+    ],
+    [
+     "ml_work/hud/crops/4c6cba84362c59b0_s2.jpg",
+     "ok1",
+     "ok2",
+     0.447
+    ],
+    [
+     "ml_work/hud/crops/ab9f1b8e566817ee_s2.jpg",
+     "ok1",
+     "ok2",
+     0.957
+    ],
+    [
+     "ml_work/hud/crops/ab9f1b8e566817ee_s3.jpg",
+     "ok1",
+     "ok2",
+     0.962
+    ],
+    [
+     "ml_work/hud/crops/ab9f1b8e566817ee_s4.jpg",
+     "ok1",
+     "ok2",
+     0.958
+    ]
+   ]
+  }
+ },
+ "onnx_parity_val": {
+  "max_abs_prob_diff_turn": 0.0,
+  "max_abs_prob_diff_ss": 0.0,
+  "argmax_mismatch": 0
+ },
+ "training": {
+  "epochs_run": 60,
+  "best_epoch": 6,
+  "seconds": 154.0,
+  "device": "mps",
+  "batch": 128,
+  "lr": 0.003,
+  "sampler_pow": 0.7,
+  "seed": 0,
+  "history": [
+   {
+    "epoch": 1,
+    "loss": 1.1478,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9846,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9918
+   },
+   {
+    "epoch": 2,
+    "loss": 0.4357,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9969,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9982
+   },
+   {
+    "epoch": 3,
+    "loss": 0.3981,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9985,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9994
+   },
+   {
+    "epoch": 4,
+    "loss": 0.3904,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 1.0,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 1.0
+   },
+   {
+    "epoch": 5,
+    "loss": 0.3858,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 6,
+    "loss": 0.384,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 1.0,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 1.0
+   },
+   {
+    "epoch": 7,
+    "loss": 0.3792,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 8,
+    "loss": 0.3773,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 9,
+    "loss": 0.3761,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9985,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9994
+   },
+   {
+    "epoch": 10,
+    "loss": 0.3753,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 11,
+    "loss": 0.374,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9985,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9994
+   },
+   {
+    "epoch": 12,
+    "loss": 0.3735,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 13,
+    "loss": 0.3732,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9985,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9994
+   },
+   {
+    "epoch": 14,
+    "loss": 0.3729,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 15,
+    "loss": 0.3726,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 16,
+    "loss": 0.3726,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9985,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9994
+   },
+   {
+    "epoch": 17,
+    "loss": 0.3724,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 18,
+    "loss": 0.3721,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 19,
+    "loss": 0.3721,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9985,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9994
+   },
+   {
+    "epoch": 20,
+    "loss": 0.372,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 21,
+    "loss": 0.372,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 22,
+    "loss": 0.372,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 23,
+    "loss": 0.3719,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 24,
+    "loss": 0.3717,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 25,
+    "loss": 0.3717,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 26,
+    "loss": 0.3716,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 27,
+    "loss": 0.3715,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 28,
+    "loss": 0.3715,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 29,
+    "loss": 0.3715,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 30,
+    "loss": 0.3714,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 31,
+    "loss": 0.3714,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 32,
+    "loss": 0.3714,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 33,
+    "loss": 0.3713,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 34,
+    "loss": 0.3712,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 35,
+    "loss": 0.3712,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 36,
+    "loss": 0.3713,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 37,
+    "loss": 0.3712,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 38,
+    "loss": 0.3711,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 39,
+    "loss": 0.3711,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 40,
+    "loss": 0.3711,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 41,
+    "loss": 0.3711,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 42,
+    "loss": 0.371,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 43,
+    "loss": 0.371,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 44,
+    "loss": 0.371,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 45,
+    "loss": 0.371,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 46,
+    "loss": 0.371,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 47,
+    "loss": 0.3709,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 48,
+    "loss": 0.3709,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 49,
+    "loss": 0.3709,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 50,
+    "loss": 0.3709,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 51,
+    "loss": 0.3709,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 52,
+    "loss": 0.3709,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 53,
+    "loss": 0.3709,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 54,
+    "loss": 0.3709,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 55,
+    "loss": 0.3709,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 56,
+    "loss": 0.3709,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 57,
+    "loss": 0.3709,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 58,
+    "loss": 0.3709,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 59,
+    "loss": 0.3709,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   },
+   {
+    "epoch": 60,
+    "loss": 0.3709,
+    "val_turn_f1": 1.0,
+    "val_ss_f1": 0.9971,
+    "val_turn_acc": 1.0,
+    "val_ss_acc": 0.9988
+   }
+  ],
+  "params": 338151,
+  "augment": "平移 x±2 y±1（96 px）、亮度 0.75～1.25、對比 0.8～1.2、飽和 0.85～1.15、色版增益 ±4%、雜訊 σ0.015（半數）"
+ },
+ "data_counts": {
+  "train": {
+   "rows": 8061,
+   "turn": {
+    "idle": 6411,
+    "None": 604,
+    "active": 704,
+    "thinking": 342
+   },
+   "ss": {
+    "none": 6276,
+    "ok1": 1262,
+    "ok2": 495,
+    "None": 22,
+    "armed": 6
+   },
+   "combo": {
+    "idle+none": 5104,
+    "None+none": 354,
+    "idle+ok1": 981,
+    "active+none": 576,
+    "idle+ok2": 305,
+    "None+ok2": 146,
+    "None+ok1": 103,
+    "active+ok2": 29,
+    "active+ok1": 93,
+    "idle+None": 21,
+    "thinking+none": 242,
+    "thinking+ok1": 85,
+    "thinking+ok2": 15,
+    "active+None": 1,
+    "active+armed": 5,
+    "None+armed": 1
+   }
+  },
+  "val": {
+   "rows": 1715,
+   "turn": {
+    "idle": 1284,
+    "active": 76,
+    "None": 298,
+    "thinking": 57
+   },
+   "ss": {
+    "ok1": 339,
+    "none": 1258,
+    "None": 3,
+    "ok2": 114,
+    "armed": 1
+   },
+   "combo": {
+    "idle+ok1": 258,
+    "idle+none": 999,
+    "active+none": 63,
+    "None+none": 168,
+    "thinking+none": 28,
+    "None+ok1": 40,
+    "thinking+ok1": 29,
+    "idle+None": 3,
+    "None+ok2": 90,
+    "active+ok1": 12,
+    "idle+ok2": 24,
+    "active+armed": 1
+   }
+  },
+  "test": {
+   "rows": 1714,
+   "turn": {
+    "None": 107,
+    "idle": 1392,
+    "thinking": 51,
+    "active": 164
+   },
+   "ss": {
+    "none": 1334,
+    "ok2": 116,
+    "ok1": 255,
+    "armed": 2,
+    "None": 7
+   },
+   "combo": {
+    "None+none": 47,
+    "idle+none": 1121,
+    "thinking+none": 36,
+    "idle+ok2": 85,
+    "active+ok1": 25,
+    "idle+ok1": 179,
+    "active+ok2": 7,
+    "thinking+ok2": 1,
+    "None+ok1": 37,
+    "None+ok2": 23,
+    "thinking+ok1": 14,
+    "active+none": 130,
+    "active+armed": 2,
+    "idle+None": 7
+   }
+  }
+ },
+ "label_sources": {
+  "turn": {
+   "weak_conf": 10392,
+   "masked:weak_lowconf_active": 616,
+   "masked:gem:gem_active": 107,
+   "masked:gem:gem_multi_active": 87,
+   "gem:gem_thinking": 4,
+   "masked:gem:gem_idle": 173,
+   "masked:weak_unknown": 12,
+   "masked:weak_conf_vs_gemini": 23,
+   "gem:other_conf_active_agree": 55,
+   "gem:other_conf_active_forced_idle": 30,
+   "masked:weak_lowconf_thinking": 1
+  },
+  "ss": {
+   "ok1_badgepix": 1081,
+   "none": 8868,
+   "gem_ss_ok": 644,
+   "ok1_digit": 511,
+   "ambiguous_nodigit": 2,
+   "gemini_conflict_masked": 5,
+   "ok2_yellow": 354,
+   "white_unsure": 30,
+   "ss_unknown": 4,
+   "yellow_badge": 1
+  }
+ },
+ "label_rules": {
+  "turn": "weak conf>=WEAK_CONF_MIN（Gemini 原始 gemini_turn 不同就 masked）；否則 gem_turn_why∈GEM_TURN_OK_WHY 用 gem_turn_ok；其餘 masked",
+  "WEAK_CONF_MIN": 0.8,
+  "GEM_TURN_OK_WHY": [
+   "gem_thinking",
+   "other_conf_active_forced_idle",
+   "other_conf_active_agree",
+   "existing_agree"
+  ],
+  "turn_verified_sources": [
+   "weak_conf",
+   "gem:gem_thinking",
+   "gem:other_conf_active_forced_idle"
+  ],
+  "ss_gemini_field": "gem_ss_ok",
+  "OK1_MIN": 0.45,
+  "OK2_MAX": 0.3,
+  "OK2_MIN": -0.15,
+  "LOW_RED_MIN": 0.2,
+  "YELLOW_BADGE_MAX": 0.6,
+  "see": "tools/vision/hud_labels.py"
+ },
+ "manifest": "ml_work/hud/manifest.jsonl",
+ "fixtures": {
+  "ss_1211": {
+   "ss_1211/iphone8_lit_ok10_0921.jpg": {
+    "want": [
+     "ok1",
+     "ok1",
+     "none",
+     "none"
+    ],
+    "got": [
+     "ok1",
+     "ok1",
+     "none",
+     "none"
+    ],
+    "pass": true,
+    "probs": [
+     {
+      "none": 0.0393,
+      "ok1": 0.8957,
+      "ok2": 0.0317,
+      "armed": 0.0333
+     },
+     {
+      "none": 0.018,
+      "ok1": 0.921,
+      "ok2": 0.0403,
+      "armed": 0.0207
+     },
+     {
+      "none": 0.9516,
+      "ok1": 0.0076,
+      "ok2": 0.0223,
+      "armed": 0.0185
+     },
+     {
+      "none": 0.9587,
+      "ok1": 0.0058,
+      "ok2": 0.0183,
+      "armed": 0.0171
+     }
+    ]
+   },
+   "ss_1211/iphone8_slot4_ok12_0920.jpg": {
+    "want": [
+     "none",
+     "none",
+     "none",
+     "ok1"
+    ],
+    "got": [
+     "none",
+     "none",
+     "none",
+     "ok1"
+    ],
+    "pass": true,
+    "probs": [
+     {
+      "none": 0.9537,
+      "ok1": 0.0074,
+      "ok2": 0.0205,
+      "armed": 0.0185
+     },
+     {
+      "none": 0.9626,
+      "ok1": 0.0076,
+      "ok2": 0.0125,
+      "armed": 0.0173
+     },
+     {
+      "none": 0.9581,
+      "ok1": 0.0068,
+      "ok2": 0.0172,
+      "armed": 0.018
+     },
+     {
+      "none": 0.0268,
+      "ok1": 0.8966,
+      "ok2": 0.0426,
+      "armed": 0.0341
+     }
+    ]
+   },
+   "ss_1211/iphone8_unlit_12_0919.jpg": {
+    "want": [
+     "none",
+     "none",
+     "none",
+     "none"
+    ],
+    "got": [
+     "none",
+     "none",
+     "none",
+     "none"
+    ],
+    "pass": true,
+    "probs": [
+     {
+      "none": 0.9575,
+      "ok1": 0.0063,
+      "ok2": 0.0171,
+      "armed": 0.0191
+     },
+     {
+      "none": 0.957,
+      "ok1": 0.0073,
+      "ok2": 0.0172,
+      "armed": 0.0186
+     },
+     {
+      "none": 0.9541,
+      "ok1": 0.0078,
+      "ok2": 0.0212,
+      "armed": 0.0169
+     },
+     {
+      "none": 0.9621,
+      "ok1": 0.0054,
+      "ok2": 0.0155,
+      "armed": 0.0171
+     }
+    ]
+   },
+   "ss_1211/iphone8_go_overlay_0921.jpg": {
+    "want": [
+     "none",
+     "none",
+     "none",
+     "go"
+    ],
+    "got": [
+     "none",
+     "none",
+     "none",
+     "armed"
+    ],
+    "pass": true,
+    "probs": [
+     {
+      "none": 0.9646,
+      "ok1": 0.0084,
+      "ok2": 0.0134,
+      "armed": 0.0136
+     },
+     {
+      "none": 0.9594,
+      "ok1": 0.0096,
+      "ok2": 0.0136,
+      "armed": 0.0174
+     },
+     {
+      "none": 0.9523,
+      "ok1": 0.0068,
+      "ok2": 0.0208,
+      "armed": 0.0201
+     },
+     {
+      "none": 0.01,
+      "ok1": 0.0047,
+      "ok2": 0.0108,
+      "armed": 0.9745
+     }
+    ]
+   },
+   "ss_1211/iphone7_lit_ok4_0922.jpg": {
+    "want": [
+     "ok1",
+     "ok1",
+     "none",
+     "none"
+    ],
+    "got": [
+     "ok1",
+     "ok1",
+     "none",
+     "none"
+    ],
+    "pass": true,
+    "probs": [
+     {
+      "none": 0.015,
+      "ok1": 0.9512,
+      "ok2": 0.0125,
+      "armed": 0.0213
+     },
+     {
+      "none": 0.0106,
+      "ok1": 0.9618,
+      "ok2": 0.0106,
+      "armed": 0.0169
+     },
+     {
+      "none": 0.9536,
+      "ok1": 0.0073,
+      "ok2": 0.0216,
+      "armed": 0.0175
+     },
+     {
+      "none": 0.9667,
+      "ok1": 0.0051,
+      "ok2": 0.0127,
+      "armed": 0.0155
+     }
+    ]
+   },
+   "ss_1211/iphone7_slot4_ok10_0921.jpg": {
+    "want": [
+     "none",
+     "none",
+     "none",
+     "ok1"
+    ],
+    "got": [
+     "none",
+     "none",
+     "none",
+     "ok1"
+    ],
+    "pass": true,
+    "probs": [
+     {
+      "none": 0.9637,
+      "ok1": 0.0079,
+      "ok2": 0.0145,
+      "armed": 0.0139
+     },
+     {
+      "none": 0.96,
+      "ok1": 0.0078,
+      "ok2": 0.0147,
+      "armed": 0.0175
+     },
+     {
+      "none": 0.9426,
+      "ok1": 0.0081,
+      "ok2": 0.0306,
+      "armed": 0.0187
+     },
+     {
+      "none": 0.0297,
+      "ok1": 0.9067,
+      "ok2": 0.0389,
+      "armed": 0.0246
+     }
+    ]
+   },
+   "ss_1211/iphone7_unlit_10_0919.jpg": {
+    "want": [
+     "none",
+     "none",
+     "none",
+     "none"
+    ],
+    "got": [
+     "none",
+     "none",
+     "none",
+     "none"
+    ],
+    "pass": true,
+    "probs": [
+     {
+      "none": 0.9588,
+      "ok1": 0.0091,
+      "ok2": 0.0164,
+      "armed": 0.0157
+     },
+     {
+      "none": 0.9495,
+      "ok1": 0.0091,
+      "ok2": 0.0218,
+      "armed": 0.0196
+     },
+     {
+      "none": 0.9341,
+      "ok1": 0.0092,
+      "ok2": 0.0358,
+      "armed": 0.0209
+     },
+     {
+      "none": 0.9476,
+      "ok1": 0.0073,
+      "ok2": 0.0252,
+      "armed": 0.0199
+     }
+    ]
+   },
+   "ss_1211/ipad_lit_ok7_0922.jpg": {
+    "want": [
+     "ok1",
+     "ok1",
+     "none",
+     "none"
+    ],
+    "got": [
+     "ok1",
+     "ok1",
+     "none",
+     "none"
+    ],
+    "pass": true,
+    "probs": [
+     {
+      "none": 0.0097,
+      "ok1": 0.9621,
+      "ok2": 0.0145,
+      "armed": 0.0137
+     },
+     {
+      "none": 0.0167,
+      "ok1": 0.9351,
+      "ok2": 0.0204,
+      "armed": 0.0278
+     },
+     {
+      "none": 0.9438,
+      "ok1": 0.0061,
+      "ok2": 0.0293,
+      "armed": 0.0209
+     },
+     {
+      "none": 0.949,
+      "ok1": 0.0079,
+      "ok2": 0.023,
+      "armed": 0.0201
+     }
+    ]
+   },
+   "ss_1211/ipad_slot4_ok11_0920.jpg": {
+    "want": [
+     "none",
+     "none",
+     "none",
+     "ok1"
+    ],
+    "got": [
+     "none",
+     "none",
+     "none",
+     "ok1"
+    ],
+    "pass": true,
+    "probs": [
+     {
+      "none": 0.9493,
+      "ok1": 0.0109,
+      "ok2": 0.0202,
+      "armed": 0.0196
+     },
+     {
+      "none": 0.9485,
+      "ok1": 0.007,
+      "ok2": 0.0234,
+      "armed": 0.0211
+     },
+     {
+      "none": 0.9555,
+      "ok1": 0.0066,
+      "ok2": 0.0212,
+      "armed": 0.0167
+     },
+     {
+      "none": 0.0224,
+      "ok1": 0.9047,
+      "ok2": 0.0411,
+      "armed": 0.0317
+     }
+    ]
+   },
+   "ss_1211/ipad_unlit_11_0919.jpg": {
+    "want": [
+     "none",
+     "none",
+     "none",
+     "none"
+    ],
+    "got": [
+     "none",
+     "none",
+     "none",
+     "none"
+    ],
+    "pass": true,
+    "probs": [
+     {
+      "none": 0.9418,
+      "ok1": 0.0103,
+      "ok2": 0.0252,
+      "armed": 0.0227
+     },
+     {
+      "none": 0.9524,
+      "ok1": 0.0069,
+      "ok2": 0.0221,
+      "armed": 0.0186
+     },
+     {
+      "none": 0.9474,
+      "ok1": 0.0063,
+      "ok2": 0.0273,
+      "armed": 0.0189
+     },
+     {
+      "none": 0.9568,
+      "ok1": 0.0059,
+      "ok2": 0.0181,
+      "armed": 0.0192
+     }
+    ]
+   }
+  },
+  "ss_extra": {
+   "coop/iphone8_battle_ss_badge.jpg": {
+    "want": [
+     "ok1",
+     "ok1",
+     "none",
+     "none"
+    ],
+    "got": [
+     "ok1",
+     "ok1",
+     "none",
+     "none"
+    ],
+    "pass": true,
+    "probs": [
+     {
+      "none": 0.0284,
+      "ok1": 0.9218,
+      "ok2": 0.0267,
+      "armed": 0.0231
+     },
+     {
+      "none": 0.011,
+      "ok1": 0.9534,
+      "ok2": 0.0172,
+      "armed": 0.0184
+     },
+     {
+      "none": 0.9539,
+      "ok1": 0.0071,
+      "ok2": 0.019,
+      "armed": 0.0201
+     },
+     {
+      "none": 0.9535,
+      "ok1": 0.0064,
+      "ok2": 0.0196,
+      "armed": 0.0204
+     }
+    ]
+   },
+   "coop/iphone8_battle_ss_ready.png": {
+    "want": [
+     "ok2",
+     "ok1",
+     "ok1",
+     "ok2"
+    ],
+    "got": [
+     "ok2",
+     "ok1",
+     "ok1",
+     "ok2"
+    ],
+    "pass": true,
+    "probs": [
+     {
+      "none": 0.0049,
+      "ok1": 0.0051,
+      "ok2": 0.9852,
+      "armed": 0.0048
+     },
+     {
+      "none": 0.019,
+      "ok1": 0.9321,
+      "ok2": 0.0259,
+      "armed": 0.023
+     },
+     {
+      "none": 0.0202,
+      "ok1": 0.9196,
+      "ok2": 0.0354,
+      "armed": 0.0249
+     },
+     {
+      "none": 0.0067,
+      "ok1": 0.0051,
+      "ok2": 0.9802,
+      "armed": 0.0081
+     }
+    ]
+   },
+   "coop/ipad_battle_ss_ready.png": {
+    "want": [
+     "ok2",
+     "ok1",
+     "ok1",
+     "ok2"
+    ],
+    "got": [
+     "ok2",
+     "ok1",
+     "ok1",
+     "ok2"
+    ],
+    "pass": true,
+    "probs": [
+     {
+      "none": 0.0049,
+      "ok1": 0.0044,
+      "ok2": 0.9856,
+      "armed": 0.0051
+     },
+     {
+      "none": 0.0137,
+      "ok1": 0.9536,
+      "ok2": 0.0165,
+      "armed": 0.0162
+     },
+     {
+      "none": 0.0138,
+      "ok1": 0.9469,
+      "ok2": 0.0221,
+      "armed": 0.0173
+     },
+     {
+      "none": 0.0059,
+      "ok1": 0.0048,
+      "ok2": 0.9812,
+      "armed": 0.0081
+     }
+    ]
+   },
+   "bond/20261104-224806/ipad/130.png": {
+    "want": [
+     "ok1",
+     "ok1",
+     "ok1",
+     "ok1"
+    ],
+    "got": [
+     "ok1",
+     "ok1",
+     "ok1",
+     "ok1"
+    ],
+    "pass": true,
+    "probs": [
+     {
+      "none": 0.0182,
+      "ok1": 0.9534,
+      "ok2": 0.016,
+      "armed": 0.0123
+     },
+     {
+      "none": 0.0344,
+      "ok1": 0.8723,
+      "ok2": 0.0556,
+      "armed": 0.0376
+     },
+     {
+      "none": 0.0208,
+      "ok1": 0.9481,
+      "ok2": 0.0125,
+      "armed": 0.0185
+     },
+     {
+      "none": 0.0246,
+      "ok1": 0.9355,
+      "ok2": 0.0193,
+      "armed": 0.0207
+     }
+    ]
+   }
+  },
+  "turn": {
+   "turn/fruit_1211/ipad_ok_active_slot2.jpg": {
+    "want": [
+     "idle",
+     "active",
+     "idle",
+     "idle"
+    ],
+    "got": [
+     "idle",
+     "active",
+     "idle",
+     "idle"
+    ],
+    "pass": true,
+    "active_slot": 2,
+    "active_slot_want": 2
+   },
+   "turn/fruit_1211/iphone7_ok_active_slot4.jpg": {
+    "want": [
+     "idle",
+     "idle",
+     "idle",
+     "active"
+    ],
+    "got": [
+     "idle",
+     "idle",
+     "idle",
+     "active"
+    ],
+    "pass": true,
+    "active_slot": 4,
+    "active_slot_want": 4
+   },
+   "turn/fruit_1211/iphone8_ok_active_slot2.jpg": {
+    "want": [
+     "idle",
+     "thinking",
+     "idle",
+     "idle"
+    ],
+    "got": [
+     "idle",
+     "thinking",
+     "idle",
+     "idle"
+    ],
+    "pass": true,
+    "active_slot": null,
+    "active_slot_want": null
+   },
+   "turn/fruit_1211/main16pm_ok_active_slot4.jpg": {
+    "want": [
+     "idle",
+     "idle",
+     "idle",
+     "thinking"
+    ],
+    "got": [
+     "idle",
+     "idle",
+     "idle",
+     "thinking"
+    ],
+    "pass": true,
+    "active_slot": null,
+    "active_slot_want": null
+   },
+   "turn/fruit_1211/ipad_ok_idle_slot4_turn2.jpg": {
+    "want": [
+     "idle",
+     "thinking",
+     "idle",
+     "idle"
+    ],
+    "got": [
+     "idle",
+     "thinking",
+     "idle",
+     "idle"
+    ],
+    "pass": true,
+    "active_slot": null,
+    "active_slot_want": null
+   },
+   "turn/fruit_1211/iphone8_ok_idle_slot2_turn1.jpg": {
+    "want": [
+     "active",
+     "idle",
+     "idle",
+     "idle"
+    ],
+    "got": [
+     "active",
+     "idle",
+     "idle",
+     "idle"
+    ],
+    "pass": true,
+    "active_slot": 1,
+    "active_slot_want": 1
+   },
+   "turn/fruit_1211/main16pm_ok_idle_slot3_turn2.jpg": {
+    "want": [
+     "idle",
+     "active",
+     "idle",
+     "idle"
+    ],
+    "got": [
+     "idle",
+     "active",
+     "idle",
+     "idle"
+    ],
+    "pass": true,
+    "active_slot": 2,
+    "active_slot_want": 2
+   },
+   "training/live1125/iphone8_timeout_1124-094055.png": {
+    "want": [
+     "active",
+     "idle",
+     "idle",
+     "idle"
+    ],
+    "got": [
+     "active",
+     "idle",
+     "idle",
+     "idle"
+    ],
+    "pass": true,
+    "active_slot": 1,
+    "active_slot_want": 1
+   },
+   "training/live1125/iphone8_timeout_1125-102624.png": {
+    "want": [
+     "active",
+     "idle",
+     "idle",
+     "idle"
+    ],
+    "got": [
+     "active",
+     "idle",
+     "idle",
+     "idle"
+    ],
+    "pass": true,
+    "active_slot": 1,
+    "active_slot_want": 1
+   },
+   "training/live1125/iphone8_timeout_1125-103923.png": {
+    "want": [
+     "idle",
+     "idle",
+     "idle",
+     "active"
+    ],
+    "got": [
+     "idle",
+     "idle",
+     "idle",
+     "active"
+    ],
+    "pass": true,
+    "active_slot": 4,
+    "active_slot_want": 4
+   },
+   "training/demo/iphone8/121814.png": {
+    "want": [
+     "idle",
+     "idle",
+     "idle",
+     "idle"
+    ],
+    "got": [
+     "idle",
+     "idle",
+     "idle",
+     "idle"
+    ],
+    "pass": true,
+    "active_slot": null,
+    "active_slot_want": null
+   }
+  },
+  "ss_1211_pass": "10/10",
+  "ss_extra_pass": "4/4",
+  "turn_pass": "11/11"
+ },
+ "timing": {
+  "system_python3": {
+   "onnxruntime": "1.26.0",
+   "python": "3.14.3",
+   "median_ms": {
+    "iphone8 375x667": 3.37,
+    "iphone8 750x1334": 2.662,
+    "ipad 1200x838": 3.38,
+    "main16pm 552x1200": 3.49
+   }
+  },
+  "train_python": {
+   "onnxruntime": "1.32.0",
+   "python": "3.12.12",
+   "median_ms": {
+    "iphone8 375x667": 4.223,
+    "iphone8 750x1334": 2.499,
+    "ipad 1200x838": 3.564,
+    "main16pm 552x1200": 4.859
+   }
+  },
+  "what": "classify(PIL 圖, 裝置)：四格裁切＋JPEG 重存＋縮放＋batch-4 推論，200 次中位數（ms）"
+ }
+}

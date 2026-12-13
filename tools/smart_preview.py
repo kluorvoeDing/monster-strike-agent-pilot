@@ -188,10 +188,17 @@ def render(case):
 def main(out):
     cells, infos = [], []
     for c in CASES:
+        kind_, rel = c[0].split(":", 1)
+        if not os.path.exists(os.path.join(FX if kind_ == "fixtures" else SHOTS, rel)):
+            print(f"略過 {c[0]}：圖已不在（.debug_captures/shots 的出手前截圖會被清掉）", flush=True)
+            continue
         cell, best, why, info = render(c)
         cells.append(cell)
         infos.append(info)
         print(json.dumps(info, ensure_ascii=False), flush=True)
+    if not cells:
+        print("沒有任何一張圖還在，不輸出")
+        return
     cw, ch = cells[0].size
     rows = math.ceil(len(cells) / COLS)
     legend_h = 34

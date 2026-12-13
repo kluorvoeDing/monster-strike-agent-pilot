@@ -107,7 +107,9 @@ BATTLE_CORE = {"ball_tracker.py", "battle_eyes.py", "battle_review.py", "battle_
                "ms/core/devices.py", "ms/screens/event.py", "ms/battle/planner.py", "ms/battle/shot_log.py",
                "ms/battle/tactics.py", "ms/battle/turn.py",
                # 預設 ONNX 模型（2026-12-10 起 v3 有 ally，Eyes.see 的 ONNX消除法會用；換檔就要重跑 test_battle_rules）
-               "assets/vision/board_v3.onnx", "assets/vision/board_v3.json"}
+               "assets/vision/board_v3.onnx", "assets/vision/board_v3.json",
+               # 2026-12-13 隊伍列 hud：Eyes.see 輪到誰會用（eyes 也 import ss 記前後兩張）
+               "ms/battle/hud.py", "assets/vision/hud_v1.onnx", "assets/vision/hud_v1.json", "ms/battle/ss.py"}
 
 # 路線核心 = test_route.py 直接 import、且屬於路線規劃／物理／錄影判讀的模組；--fast 沒改到這些就不跑 test_route（約 40 秒）。
 # test_route 另外 import 的 web_console / farm_coop / event_screens / bond_devices 是 hub／流程模組，不算（2026-12-06 使用者決定）。
@@ -139,7 +141,7 @@ TEST_MAP = {
     'farm_373.py': ['test_373_nav.py', 'test_bond_nav.py', 'test_fujin_nav.py', 'test_library_nav.py',
                     'test_reizetsu_nav.py', 'test_training_nav.py', 'test_zen_nav.py'],
     'farm_bond.py': ['test_battle_flow.py', 'test_bond_nav.py', 'test_ss_all.py'],
-    'farm_coop.py': ['test_gauge.py', 'test_battle_flow.py', 'test_coop_nav.py', 'test_coop_think.py', 'test_event_nav.py', 'test_route.py', 'test_ss_all.py'],
+    'farm_coop.py': ['test_gauge.py', 'test_battle_flow.py', 'test_coop_nav.py', 'test_coop_think.py', 'test_event_nav.py', 'test_route.py', 'test_ss_all.py', 'test_hud_integration.py'],
     'farm_event.py': ['test_gauge.py', 'test_coop_nav.py', 'test_event_nav.py'],
     'farm_fujin.py': ['test_fujin_nav.py'],
     'farm_library.py': ['test_console_server.py', 'test_library_nav.py'],
@@ -154,9 +156,9 @@ TEST_MAP = {
     'library_screens.py': ['test_library_unified_nav.py'],
     'ms/battle/loop.py': ['test_gauge.py', 'test_battle_flow.py', 'test_battle_rules.py', 'test_bond_nav.py', 'test_coop_nav.py',
                           'test_event_nav.py', 'test_route.py', 'test_training_nav.py', 'test_trap_collect.py',
-                          'test_friend_trial.py', 'test_tap_guard.py', 'test_wave_step.py', 'test_ally_elim.py', 'test_ss_all.py'],
+                          'test_friend_trial.py', 'test_tap_guard.py', 'test_wave_step.py', 'test_ally_elim.py', 'test_ss_all.py', 'test_hud_integration.py'],
     # 2026-12-11 全自動 SS（loop／farm_coop／farm_bond／farm_training 共用；會點擊，紅線檔）
-    'ms/battle/ss.py': ['test_ss_all.py', 'test_smart_tactics.py', 'test_friend_trial.py', 'test_trap_collect.py'],
+    'ms/battle/ss.py': ['test_ss_all.py', 'test_smart_tactics.py', 'test_friend_trial.py', 'test_trap_collect.py', 'test_hud_integration.py'],
     # 2026-12-11 聚能：每台總按壓、放手後驗證 FANTASTIC、自動校正（loop／farm_coop 共用；裝置控制）
     'ms/battle/gauge.py': ['test_gauge.py', 'test_battle_flow.py', 'test_ss_all.py', 'test_coop_nav.py', 'test_event_nav.py'],
     'ms/core/safety.py': ['test_373_nav.py', 'test_battle_view.py', 'test_bond_nav.py', 'test_coop_nav.py',
@@ -191,7 +193,7 @@ TEST_MAP = {
     'turn_view.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_training_nav.py'],
     # Phase 3B：實體檔搬進 ms/ 後的路徑（測試仍是 import 根目錄舊名 shim，所以清單照舊名；舊 key 保留給 shim 被改時用）
     'ms/battle/eyes.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_bond_nav.py', 'test_event_nav.py', 'test_route.py',
-                          'test_device_y.py', 'test_wave_step.py', 'test_friend_trial.py', 'test_ally_elim.py'],
+                          'test_device_y.py', 'test_wave_step.py', 'test_friend_trial.py', 'test_ally_elim.py', 'test_hud_integration.py'],
     'ms/battle/planner.py': ['test_battle_rules.py', 'test_route.py', 'test_smart_tactics.py', 'test_smart_live_1207.py', 'test_board_v2.py',
                              'test_trap_collect.py', 'test_traps_v3.py', 'test_weakpoint_first.py', 'test_terrain_policy.py'],
     'ms/battle/review.py': ['test_battle_rules.py'],
@@ -219,7 +221,7 @@ TEST_MAP = {
     # 2026-12-08 敵人攻擊倒數（countdown.py；測試本身改了走「測試本身」分支）
     'ms/battle/countdown.py': ['test_countdown.py'],
     'ms/battle/tracker.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_route.py'],
-    'ms/battle/turn.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_training_nav.py', 'test_ally_elim.py', 'test_coop_think.py'],
+    'ms/battle/turn.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_training_nav.py', 'test_ally_elim.py', 'test_coop_think.py', 'test_hud_integration.py'],
     'ms/battle/view.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_bond_nav.py', 'test_route.py',
                           'test_vision_detector.py', 'test_smart_live_1207.py', 'test_device_y.py', 'test_trap_collect.py',
                           'test_boss_hp.py', 'test_friend_trial.py', 'test_ally_elim.py'],
@@ -237,7 +239,7 @@ TEST_MAP = {
     'assets/vision/board_v3.json': ['test_vision_detector.py', 'test_smart_live_1207.py', 'test_board_v2.py', 'test_ally_elim.py',
                                     'test_traps_v3.py', 'test_battle_rules.py', 'test_battle_flow.py'],
     'ms/core/devices.py': ['test_gauge.py', 'test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_bond_nav.py', 'test_coop_nav.py', 'test_devlock.py', 'test_ios_home_nav.py', 'test_library_unified_nav.py', 'test_route.py', 'test_team_snap_nav.py', 'test_training_nav.py', 'test_device_y.py', 'test_boss_hp.py',
-                          'test_friend_trial.py', 'test_ally_elim.py'],
+                          'test_friend_trial.py', 'test_ally_elim.py', 'test_hud_integration.py'],
     'ms/core/orbs.py': ['test_orbs_nav.py'],
     'ms/core/runner.py': ['test_account_runner.py', 'test_devlock.py', 'test_keep_open.py'],
     'ms/core/team_snap.py': ['test_team_snap_nav.py'],
@@ -254,6 +256,13 @@ TEST_MAP = {
     'tools/build_heart_panel_template.py': ['test_heart_panel.py'],
     'tools/eval_ally_elim.py': ['test_ally_elim.py'],
     'console.html': ['test_console_logbar.py', 'test_console_server.py'],
+    # 2026-12-13 戰鬥隊伍列 hud（hud.py＋hud_v1 模型）：輪到誰（eyes）、思考中（farm_coop）、SS 三段（ss）、省 OCR（eyes.HudGate）都用
+    'ms/battle/hud.py': ['test_hud_classifier.py', 'test_hud_integration.py', 'test_ss_all.py', 'test_battle_rules.py', 'test_battle_flow.py',
+                         'test_coop_think.py', 'test_ally_elim.py'],
+    'assets/vision/hud_v1.onnx': ['test_hud_classifier.py', 'test_hud_integration.py', 'test_ss_all.py', 'test_battle_rules.py',
+                                  'test_battle_flow.py', 'test_coop_think.py', 'test_ally_elim.py'],
+    'assets/vision/hud_v1.json': ['test_hud_classifier.py', 'test_hud_integration.py', 'test_ss_all.py', 'test_battle_rules.py',
+                                  'test_battle_flow.py', 'test_coop_think.py', 'test_ally_elim.py'],
     'web_console.py': ['test_assist_console.py', 'test_console_logbar.py', 'test_console_server.py', 'test_create_stage.py',
                        'test_event_nav.py', 'test_library_unified_nav.py', 'test_route.py', 'test_smart_tactics.py'],
 }

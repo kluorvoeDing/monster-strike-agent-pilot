@@ -621,17 +621,29 @@ def test_new_stage_is_unified_and_aim_validation():
 
 
 def test_ss_mode_normalize():
-    """自動 SS 三段（ms/battle/ss_mode.py）：false→off、true→stage1、沒寫→stage1；存檔值只會是 False／True／"stage2"。"""
+    """自動 SS 三段（ms/battle/ss_mode.py）：false→off、true→stage1、沒寫→stage1；數字 0→off、1→stage1（同舊的 bool()）；
+    存檔值只會是 False／True／"stage2"。"""
     from ms.battle import ss_mode as SM
-    assert [SM.normalize(v) for v in (False, True, None, "off", "stage1", "stage2", " STAGE2 ", "x", 1, 0)] == \
-        ["off", "stage1", "stage1", "off", "stage1", "stage2", "stage2", "stage1", "stage1", "stage1"]
+    assert [SM.normalize(v) for v in (False, True, None, "off", "stage1", "stage2", " STAGE2 ", "x", 1, 0, 0.0, 2)] == \
+        ["off", "stage1", "stage1", "off", "stage1", "stage2", "stage2", "stage1", "stage1", "off", "off", "stage1"]
     assert SM.normalize(None, default="off") == "off" and SM.normalize("junk", default="off") == "off"
+    # 舊的手寫字串（2026-12-13 審查）：on／true／yes／1 → stage1；false／no／0／"" → off；parse 仍嚴格（API 不收）
+    assert [SM.normalize(v) for v in ("on", "TRUE", "yes", "1", "false", "no", "0", "", "  ")] == ["stage1"] * 4 + ["off"] * 5
+    assert [SM.parse(v) for v in ("on", "true", "yes", "", "0")] == [None] * 5
+    # ss.py 用 default="off"：False／None／0／"off" 都是 off（和以前 bool() 一樣不放）
+    assert [SM.normalize(v, default="off") for v in (False, None, 0, "off", True, 1, "stage1", "stage2")] == \
+        ["off", "off", "off", "off", "stage1", "stage1", "stage1", "stage2"]
     assert [SM.parse(v) for v in (False, True, "off", "Stage1", "stage2", 1, 0, None, "true", "on")] == \
         ["off", "stage1", "off", "stage1", "stage2", None, None, None, None, None]
     assert [SM.to_field(m) for m in ("off", "stage1", "stage2", False, True, None)] == [False, True, "stage2", False, True, True]
     for m in SM.MODES:            # 存檔值再讀回來一樣；舊讀法（bool()、is not False）只有 off 是關
         f = SM.to_field(m)
         assert SM.normalize(f) == m and bool(f) == (m != "off") and (f is not False) == (m != "off") and SM.enabled(f) == (m != "off")
+    # from_config：沒這個鍵 → missing（預設 stage1）；明寫 null → off；其他照 normalize（關卡檔、刷羈絆、指揮艙共用）
+    assert SM.from_config({}) == "stage1" and SM.from_config({}, missing="off") == "off" and SM.from_config(None) == "stage1"
+    assert SM.from_config({"ss": None}) == "off" and SM.from_config({"ss": None}, missing="stage1") == "off"
+    assert [SM.from_config({"ss": v}) for v in (False, True, "stage2", "off", 0, "junk")] == ["off", "stage1", "stage2", "off", "off", "stage1"]
+    assert SM.from_config({"x": None}, key="x") == "off" and SM.from_config({"ss": None}, key="x") == "stage1"
     assert W.validate_stage_aim({"ss": "off"})[0] == {"ss": False}
     assert W.validate_stage_aim({"ss": "stage2"})[0] == {"ss": "stage2"}
     assert W.validate_stage_aim({"ss": "stage1"})[0] == {"ss": True}
@@ -666,8 +678,8 @@ def test_route_skills_validation():
 
 
 def test_stage_aim_ss_and_skills_round_trip():
-    """POST /api/stage_aim（暫存關卡、隨機埠）：ss 三段存成 false／"stage2"／true，真正的 event.load_stage 讀回 False／True／True
-    （stage2 目前由 event.py 轉成 True＝和 stage1 一樣，等 ss.py／event.py 接上第 2 段偵測；TODO）；
+    """POST /api/stage_aim（暫存關卡、隨機埠）：ss 三段存成 false／"stage2"／true，真正的 event.load_stage 讀回 False／"stage2"／True
+    （2026-12-13 起 ss.py 分得出第 2 段：stage2 一路保留到 ss.auto）；
     存打法重點／球型不洗掉 route.skills；認不得的能力丟掉；unified_settings 帶 ss_mode 與 4 格 skills。"""
     import http.client
     import threading
@@ -684,6 +696,11 @@ def test_stage_aim_ss_and_skills_round_trip():
         with patch.object(W, "STAGES_DIR", sdir), patch.object(E, "STAGES_DIR", sdir):
             assert E.load_stage("tst")["ss"] is True                       # 沒寫 ss＝開（和以前一樣）
             assert W.unified_settings("tst")["ss_mode"] == "stage1"
+            _raw = W._read_json(path)
+            W._write_json(path, dict(_raw, ss=None))                       # 明寫 null＝關（引擎與指揮艙一致）
+            assert E.load_stage("tst")["ss"] is False and W.unified_settings("tst")["ss_mode"] == "off"
+            W._write_json(path, _raw)                                      # 還原成沒寫 ss
+            assert W.unified_settings("tst")["ss_mode"] == "stage1"
             srv = ThreadingHTTPServer(("127.0.0.1", 0), W.ConsoleHandler)     # 隨機埠，不碰 8765
             th = threading.Thread(target=srv.serve_forever, daemon=True)
             th.start()
@@ -695,11 +712,12 @@ def test_stage_aim_ss_and_skills_round_trip():
                     out = json.loads(c.getresponse().read().decode("utf-8"))
                     c.close()
                     return out
-                for mode, raw_v, loaded in (("off", False, False), ("stage2", "stage2", True), ("stage1", True, True)):
+                for mode, raw_v, loaded in (("off", False, False), ("stage2", "stage2", "stage2"), ("stage1", True, True)):
                     r = post({"id": "event:tst", "ss": mode})
                     assert r.get("ok") and r["unified"]["ss_mode"] == mode, r
                     assert W._read_json(path)["ss"] == raw_v and type(W._read_json(path)["ss"]) is type(raw_v), mode
-                    assert E.load_stage("tst")["ss"] is loaded, mode          # stage2→True：TODO 第 2 段偵測接上前和 stage1 一樣
+                    got = E.load_stage("tst")["ss"]
+                    assert got == loaded and type(got) is type(loaded), (mode, got)   # off→False、stage1→True、stage2→"stage2"
                 assert post({"id": "event:tst", "ss": "on"}).get("ok") is False
                 # 存打法重點／球型（介面只送 focus、kinds）：skills 不能被洗掉
                 r = post({"id": "event:tst", "route": {"focus": "enemy", "kinds": ["", "bounce", "", ""]}})

@@ -142,6 +142,43 @@ check("ball_kind：有這個帳號的 ball_types 時用它的球型和能力（�
       TC.ball_kind(st_bt, 1, "1 主力/A28 (1)") == ("bounce", ("gravity", "ms")) and TC.ball_kind(st_bt, 1, "") == ("pierce", ("ms",)))
 check("ball_kind：沒經過 load_stage 的 dict 也正規化（測試、工具直接給的）",
       TC.ball_kind({"route": {"kinds": ["", "", "", ""], "skills": [["mine", "??"]]}}, 1) == ("", ("ms",)))
+# 手改壞的關卡檔（離線工具 eval_trap_plan／smart_preview 直接讀原始 JSON，沒經過 load_stage）：不當掉、能用的照用、格式不對的各警告一次
+BAD = [  # (說明, stage dict, me, 預期)
+    ("skills 是 dict（鍵 \"1\"）", {"route": {"kinds": ["pierce"] * 4, "skills": {"1": ["ms"], "3": ["fly"]}}}, 1, ("pierce", ("ms",))),
+    ("skills 是 dict（鍵 1）", {"route": {"kinds": ["pierce"] * 4, "skills": {1: ["mine"], 3: ["fly"]}}}, 3, ("pierce", ("fly",))),
+    ("skills 是 dict、沒寫這顆", {"route": {"kinds": ["pierce"] * 4, "skills": {"1": ["ms"]}}}, 2, ("pierce", ())),
+    ("skills 是 dict、怪鍵", {"route": {"kinds": ["pierce"] * 4, "skills": {"x": ["ms"], "9": ["fly"], "2": ["dw"]}}}, 2, ("pierce", ("dw",))),
+    ("skills 是 None", {"route": {"kinds": ["pierce"] * 4, "skills": None}}, 1, ("pierce", ())),
+    ("skills 是字串", {"route": {"kinds": ["pierce"] * 4, "skills": "ms"}}, 1, ("pierce", ())),
+    ("skills 是數字", {"route": {"kinds": ["pierce"] * 4, "skills": 5}}, 1, ("pierce", ())),
+    ("skills 清單裡有不是清單的格", {"route": {"kinds": ["pierce"] * 4, "skills": [["ms"], "x", 3]}}, 2, ("pierce", ())),
+    ("同上，第 1 顆照用", {"route": {"kinds": ["pierce"] * 4, "skills": [["ms"], "x", 3]}}, 1, ("pierce", ("ms",))),
+    ("ball_types 是清單", {"team": "隊伍1", "ball_types": [1, 2], "route": {"kinds": ["bounce"] * 4, "skills": [["ms"]]}}, 1, ("bounce", ("ms",))),
+    ("ball_types 這筆不是 dict", {"ball_types": {"A28": "bad"}, "route": {"kinds": ["bounce"] * 4, "skills": [["fly"]]}}, 1, ("bounce", ("fly",))),
+    ("ball_types 的 skills 是 dict", {"ball_types": {"A28": {"kinds": ["pierce"] * 4, "skills": {"2": ["super_dw"]}}}}, 2, ("pierce", ("super_dw",))),
+    ("route 是字串", {"route": "oops"}, 1, ("", ())),
+    ("kinds 是 dict", {"route": {"kinds": {"1": "pierce"}, "skills": [["ms"]]}}, 1, ("", ("ms",))),
+    ("kinds 是數字", {"route": {"kinds": 7, "skills": [["ms"]]}}, 1, ("", ("ms",))),
+]
+SK._warned.clear()
+cap.msgs.clear()
+bad_got = []
+for name, stg, me_, want in BAD:
+    try:
+        got = TC.ball_kind(stg, me_, "1 主力/A28 (1)")
+    except Exception as e:          # noqa: BLE001
+        got = f"{type(e).__name__}: {e}"
+    bad_got.append((name, got == want, got))
+check("ball_kind：壞掉的 skills／kinds／route／ball_types 都不當掉，能用的照用（dict 鍵 1～4／\"1\"～\"4\" 照位置）",
+      all(ok for _, ok, _ in bad_got), [x for x in bad_got if not x[1]])
+n_warn = len(cap.msgs)
+for name, stg, me_, want in BAD:
+    TC.ball_kind(stg, me_, "1 主力/A28 (1)")
+# 壞值 4 個：有怪鍵的 dict、"ms"、5、[["ms"], "x", 3]（出現兩次只算一個）；None、正確的 dict、route 是字串（＝沒寫）不警告
+check(f"ball_kind：每個格式不對的 skills 值只警告一則（{n_warn} 則；同樣的輸入再跑一輪不再警告）；None、正確的 dict 不警告",
+      n_warn == 4 and len(cap.msgs) == n_warn and all("格式不對" in m for m in cap.msgs), cap.msgs)
+check("normalize_slots：dict 照位置、None 是 4 格空的",
+      SK.normalize_slots({"4": ["mine"], 2: ["fly"]}) == [[], ["fly"], [], ["ms"]] and SK.normalize_slots(None) == [[], [], [], []])
 
 # ================================================================ 4. skills=() 不退步
 START = U(375, 900)
@@ -309,6 +346,42 @@ check(f"真實截圖（聖誕女王第 4 顆、強制反射）撞兩個隊友：
       f"掃雷 {cq[('ms',)]['deg']}°（撿 {cq[('ms',)]['buff_pick']} 個，why 標「掃雷增傷」）",
       cq[()]["mode"] == cq[("ms",)]["mode"] == "combo" and cq[()]["mine_touch"] == 0 and cq[("ms",)]["buff_pick"] >= 1
       and "掃雷增傷" in cq[("ms",)]["why"] and len(cq[("ms",)]["allies"]) >= len(cq[()]["allies"]), cq)
+
+# 6b. 「扣分後沒有能用的線 → 改用不扣分的選線」那條退路（smart.decide 的 layer）：只拿掉對這顆球是 hazard 的那一種，
+# 增益型的地雷（掃雷）／傷害壁（超反傷害壁）要留著，buffs_of 才拿得到（2026-12-13 審查：以前兩種一起拿掉，增益在退路裡消失）。
+# 用真實截圖（聖誕女王 BOSS：地雷 8、右牆傷害壁）；_plan 換成「盤面上還有要扣分的地形就回空」來逼出退路（手做條件，不是真實無解盤面）。
+_plan0 = SM._plan
+fb = {}
+try:
+    for sk in ((), ("ms",), ("super_dw",)):
+        seen = []
+
+        def _fake(start, allies, targets, kind, aspect, focus, field, land, skills, *a, _seen=seen, **kw):
+            _seen.append(land)
+            if RP.mines_of(land, skills) or RP.dwalls_of(land, skills):
+                return []
+            return _plan0(start, allies, targets, kind, aspect, focus, field, land, skills, *a, **kw)
+        SM._plan = _fake
+        b_, w_ = qf.decide("pierce", sk, me=4)
+        retry = [ld for ld in seen if not (RP.mines_of(ld, sk) or RP.dwalls_of(ld, sk))]
+        fb[sk] = (b_, w_, retry)
+finally:
+    SM._plan = _plan0
+st4 = qf.balls[4]
+su4 = RP.to_u(float(st4[0]), float(st4[1]), qf.asp)
+r0, rms, rsd = fb[()][2], fb[("ms",)][2], fb[("super_dw",)][2]
+check("（逼出退路）沒能力：退路盤面地雷、傷害壁都拿掉（和以前一樣）",
+      r0 and all("mines" not in ld and "damage_walls" not in ld for ld in r0), [sorted(ld) for ld in r0[:1]])
+check("（逼出退路）掃雷：退路盤面只拿掉傷害壁、地雷留著，buffs_of 拿得到要撿的地雷",
+      rms and all("mines" in ld and "damage_walls" not in ld for ld in rms) and RP.buffs_of(rms[0], ("ms",), su4).get("mines"),
+      [sorted(ld) for ld in rms[:1]])
+check("（逼出退路）超反傷害壁：退路盤面只拿掉地雷、傷害壁留著，buffs_of 拿得到牆段",
+      rsd and all("damage_walls" in ld and "mines" not in ld for ld in rsd) and RP.buffs_of(rsd[0], ("super_dw",), su4).get("dwalls"),
+      [sorted(ld) for ld in rsd[:1]])
+bms_ = fb[("ms",)][0]
+check("（逼出退路）掃雷：退路選出的線（plan 層）why 寫明改用不扣分的選線、增益照樣算，標稱線先撿地雷、標「掃雷增傷」",
+      bms_ is not None and bms_["mode"] != "combo" and "改用不扣分的選線" in bms_["why"] and "增益照樣算" in bms_["why"]
+      and "掃雷增傷" in bms_["why"], (bms_ or {}).get("why", fb[("ms",)][1])[-300:])
 
 # ================================================================ 7. 真實截圖：同一顆球換 6 種能力
 SIX = ((), ("fly",), ("ms",), ("super_ms",), ("super_dw",), ("super_gravity",))

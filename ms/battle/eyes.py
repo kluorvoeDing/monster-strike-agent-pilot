@@ -34,6 +34,8 @@ from ms.battle import tracker as BT  # noqa: E402
 from ms.battle import view as V  # noqa: E402
 from ms.screens import common as S  # noqa: E402
 from ms.battle import turn as TV  # noqa: E402
+from ms.battle import hud as HUD  # noqa: E402   隊伍列四張卡的小分類器（2026-12-13）
+from ms.battle import ss as SSM  # noqa: E402    SS 等 2 段要前後兩張的 hud（ss.note）
 
 GAP_S = 20.0             # 這麼久沒看畫面就當作中斷過。半自動等使用者時，主手機約 10～14 秒看一次，不能比它短
 OPEN_GAP_S = 6.0         # 開場時只要這麼久沒看，就不再當成開場（可能已經有人射過）
@@ -197,6 +199,201 @@ def elim_candidates(boxes: List[Dict[str, float]], known: Dict[int, Tuple[float,
         out.append(live[i])
     return out, (head + f"已知 {len(kn)} 顆一對一對到 {len(claimed)} 個框（{ELIM_MATCH_U:.0f}u 內）、"
                  f"場外 {n_out}、信心太低 {n_low}、剩 {len(out)}")
+# ---------- 隊伍列 hud（ms/battle/hud.py，2026-12-13）----------
+# 輪到誰（Eyes._hud_turn）：hud 有把握輪到第 k 顆時——既有規則（圓牌→果實欄→卡面→橘色條）也說 k：照舊（依據不變，另記 hud_how）；
+#   既有規則認不出（四張都沒有浮起、第 k 張是「?」）而且 hud 四張都有把握（hud_sure）：用 k，依據寫 "hud"；
+#   既有規則說的是別張（或第 k 張確定在原位、兩張都像浮起）：這一張不認輪到誰（不射），日誌每 HUD_LOG_S 秒最多一行。
+#   hud 沒把握／關掉（MS_USE_HUD_ONNX=0）／出錯：完全照舊。hud 不會在沒把握時自己生出一個回合。
+# 省掉 OCR（HudGate）：戰鬥中隊伍列沒變、hud 四張都有把握、沒有該出手的卡時，這一張只截圖＋hud，不做全畫面文字辨識。
+HUD_AUTO = object()       # see(hud=) 沒給：自己用 hud 看 png（farm_bond 等沒有改的呼叫端也一樣）
+HUD_SURE_P = 0.9          # 四張卡 turn 最高機率都 ≥ 這個才算「hud 看得清楚」（2026-12-13 iPhone 8 示範 140 張：真戰鬥畫面 0.94～0.98，
+                          # 過場、彈窗、暗掉的畫面 0.36～0.84）。只用在「自己生出回合」「思考中」「省 OCR」，同意／否決用 hud 自己的門檻
+HUD_LOG_S = 5.0           # hud 和既有規則不一致的日誌，同一台最多幾秒一行
+FULL_OCR_MAX_S = 1.0      # 省 OCR 時，最多隔這麼久（time.monotonic，截圖開始時）一定做一次全畫面文字辨識（結算、彈窗、CONTINUE 最多晚 1 秒看到）
+HUD_SKIP_MAX = 8          # 最多連續跳過這麼多張就一定全文辨識（不管時間；2026-12-13 審查）
+SKIP_GAP_S = 0.15         # 跳過的那一張之後，下一次截圖至少隔這麼久（iPhone 7／8 的 USB 截圖不要空轉狂拍）
+HUD_STATS_N = 200         # 看畫面計時：每這麼多張戰鬥畫面寫一行（另外一場結束時寫一行總結）
+_HUD_SEEN: Dict[str, tuple] = {}   # 裝置 → (截圖指紋, HudFrame)：HudGate 看過的這一張，eyes.see 不必再看一次（同一張才用）
+
+
+def hud_of(png: Any, dev_name: str) -> Any:
+    """這張截圖的 HudFrame：HudGate 剛看過同一張（指紋一樣）就用那個，否則現在看。hud 關掉（MS_USE_HUD_ONNX=0）一律 None。"""
+    if not png or not HUD._switch_on():
+        return None
+    key = SSM.png_key(png)
+    got = _HUD_SEEN.get(dev_name)
+    if key is not None and got and got[0] == key:
+        return got[1]
+    return HUD.classify(png, dev_name)
+
+
+def hud_sure(fr: Any, ss_too: bool = True) -> bool:
+    """hud 這一張四張卡的 turn 都有把握（最高機率 ≥ HUD_SURE_P）；ss_too：四張的 SS 也都有把握（ss(k) 不是 None）。"""
+    if fr is None:
+        return False
+    try:
+        if any(max(s.turn_probs.values()) < HUD_SURE_P for s in fr.slots):
+            return False
+        return not ss_too or all(fr.ss(k) is not None for k in (1, 2, 3, 4))
+    except Exception:
+        return False
+
+
+def hud_thinking(fr: Any) -> Tuple[bool, Optional[int]]:
+    """連線：(hud 看得清楚, 第幾格思考中或 None)。四張 turn 都有把握、思考中最多一格才算清楚；不清楚回 (False, None)，呼叫端用 OCR。"""
+    if not hud_sure(fr, ss_too=False):
+        return False, None
+    try:
+        ts = fr.thinking_slots()
+    except Exception:
+        return False, None
+    if len(ts) > 1:
+        return False, None
+    return True, (ts[0] if ts else None)
+
+
+class HudGate:
+    """戰鬥中省掉全畫面文字辨識（OCR，每張 150～400 ms）：單人 loop、連線 farm_coop 各一個（2026-12-13）。
+    只在越獄機（cheap_look、截圖走 USB）而且 dev 是真的 Device（look 沒被換掉）、hud 開著時用；主手機、iPad 走 iphone-use 截圖，
+    少了 OCR 會截得更密（紅線 4：不新增 iphone-use 連續截圖迴圈、會發燙），照舊每張都 dev.look()。
+    呼叫端每張全文辨識看完後 arm(這張是戰鬥畫面而且接下來不急著看字)；armed 時 look() 先只截圖＋hud，下面全部成立才跳過 OCR（回 None）：
+      - 離上一次全文辨識 < FULL_OCR_MAX_S（time.monotonic）、連續跳過 < HUD_SKIP_MAX 張；hud 有結果、四張 turn 與 SS 都有把握（hud_sure）；
+      - 四張卡的 turn 和上一張一模一樣（隊伍列一變就馬上全文辨識：輪到誰、球停、換人都不會晚）；
+      - 單人：四張都在原位（idle）；連線：沒有任何一張是 active（只有隊友思考中／原位）。
+    跳過的那一張呼叫端什麼都不做（不判畫面、不點、不拉、不動計數器、不 eyes.see），直接看下一張；不跳過就對同一張截圖做 OCR（不重拍）。
+    跳過之後下一次截圖至少隔 SKIP_GAP_S 秒（不夠就先睡），不會在 USB 截圖上空轉。
+    MS_USE_HUD_ONNX=0：usable() 為 False，每張都是 dev.look()，和以前一樣（只多計時日誌）。"""
+
+    def __init__(self, dev: Any, log: Any, mode: str) -> None:
+        self.dev, self.log, self.mode = dev, log, mode      # mode：solo／coop
+        self.armed = False
+        self.ocr_t = -1e9                                    # 上一次全文辨識的截圖開始時間（self.clock，預設 time.monotonic）
+        self.skip_t = -1e9                                   # 上一張跳過的截圖開始時間
+        self.nskip = 0                                       # 連續跳過幾張
+        self.clock, self.sleep = time.monotonic, time.sleep  # 測試可以換掉
+        self.sig: Any = None                                 # 上一張 hud 的四張 turn
+        self.frame: Any = HUD_AUTO                           # 這一張的 HudFrame（沒看過＝HUD_AUTO，eyes.see 自己看）
+        self.why = ""                                        # 這一張為什麼做了全文辨識
+        self._pend: Any = None
+        self.skipped = False                                 # 這一張跳過了全文辨識（look 回 None）
+        self.stats: List[tuple] = []                         # (ocr／hud, 整張 ms, 截圖 ms, OCR ms, hud ms)
+        self.total: List[tuple] = []
+        self.polls = 0
+
+    def usable(self) -> bool:
+        d = self.dev
+        try:
+            from ms.core import devices as D
+            return (isinstance(d, D.Device) and type(d).look is D.Device.look and bool(getattr(d, "cheap_look", False))
+                    and not getattr(d, "guard_app", False) and HUD.enabled())
+        except Exception:
+            return False
+
+    def arm(self, ok: bool) -> None:
+        self.armed = bool(ok)
+
+    def _skip_why(self, fr: Any, sig: Any, m0: float) -> str:
+        """回空字串＝可以跳過 OCR；否則回要做全文辨識的原因。m0：這一張截圖開始時的 self.clock()。"""
+        if m0 - self.ocr_t >= FULL_OCR_MAX_S:
+            return f"滿 {FULL_OCR_MAX_S:.0f} 秒"
+        if self.nskip >= HUD_SKIP_MAX:
+            return f"連續跳過 {HUD_SKIP_MAX} 張"
+        if fr is None:
+            return "hud 沒結果"
+        if not hud_sure(fr):
+            return "hud 沒把握"
+        if sig != self.sig:
+            return "隊伍列變了"
+        if self.mode == "solo" and any(x != "idle" for x in sig):
+            return "有卡浮起"
+        if self.mode != "solo" and "active" in sig:
+            return "有卡輪到（可能是自己）"
+        return ""
+
+    def look(self, t_cap: float) -> Optional[List[Dict[str, Any]]]:
+        """這一張：回 items（做了全文辨識，和 dev.look() 一樣、last_png 是同一張）或 None（只看了隊伍列，呼叫端直接看下一張）。
+        t_cap 只是呼叫端的截圖時間（相容用）；計時一律用 self.clock()（time.monotonic）。"""
+        was_skip = self.skipped
+        self.frame, self._pend, self.why, self.skipped = HUD_AUTO, None, "", False
+        if not (self.armed and self.usable()):
+            m0 = self.clock()
+            t0 = time.perf_counter()
+            items = self.dev.look()
+            ms = (time.perf_counter() - t0) * 1000
+            self.ocr_t, self.sig, self.why, self.nskip = m0, None, "沒啟用", 0
+            self._pend = ("ocr", ms, getattr(self.dev, "last_snap_s", 0.0) * 1000, getattr(self.dev, "last_ocr_s", 0.0) * 1000, 0.0)
+            return items
+        if was_skip:
+            wait = SKIP_GAP_S - (self.clock() - self.skip_t)
+            if wait > 0:
+                self.sleep(wait)                             # 上一張跳過：至少隔 SKIP_GAP_S 再拍
+        m0 = self.clock()
+        t0 = time.perf_counter()
+        png = self.dev.snap()                                # 只截圖、不辨識（更新 last_png）
+        t1 = time.perf_counter()
+        fr = HUD.classify(png, self.dev.name)
+        t2 = time.perf_counter()
+        self.frame = fr
+        _HUD_SEEN[self.dev.name] = (SSM.png_key(png), fr)
+        try:
+            sig = tuple(s.turn for s in fr.slots) if fr is not None else None
+        except Exception:
+            sig = None
+        why = self._skip_why(fr, sig, m0)
+        self.sig = sig
+        snap_ms, hud_ms = (t1 - t0) * 1000, (t2 - t1) * 1000
+        if not why:
+            self._pend = ("hud", (t2 - t0) * 1000, snap_ms, 0.0, hud_ms)
+            self.seen("battle")                             # 跳過的一定是戰鬥畫面（上一張全文辨識是戰鬥、隊伍列沒變）
+            self.skipped, self.skip_t = True, m0
+            self.nskip += 1
+            return None
+        items = self.dev.read()                              # 同一張截圖做全文辨識（不重拍）
+        self.ocr_t, self.why, self.nskip = m0, why, 0
+        self._pend = ("ocr", (time.perf_counter() - t0) * 1000, snap_ms, getattr(self.dev, "last_ocr_s", 0.0) * 1000, hud_ms)
+        return items
+
+    def hud_now(self) -> Any:
+        """這一張（dev.last_png）的 HudFrame：look() 看過就用那個，沒看過現在看（hud 關掉、沒有截圖 → None）。"""
+        if self.frame is HUD_AUTO:
+            png = getattr(self.dev, "last_png", "") or ""
+            try:
+                self.frame = HUD.classify(png, self.dev.name) if png and os.path.exists(png) else None
+            except Exception:
+                self.frame = None
+        return self.frame
+
+    def seen(self, screen: str) -> None:
+        """呼叫端判完畫面呼叫：這一張是戰鬥畫面才算進計時；每 HUD_STATS_N 張寫一行。"""
+        p, self._pend = self._pend, None
+        if not p or screen != "battle":
+            return
+        self.stats.append(p)
+        self.total.append(p)
+        del self.total[:-5000]
+        self.polls += 1
+        if self.polls % HUD_STATS_N == 0:
+            self._write(self.stats, f"最近 {len(self.stats)} 張戰鬥畫面")
+            self.stats = []
+
+    def summary(self) -> None:
+        """一場結束時寫一行總結（這一場全部的戰鬥畫面）。"""
+        if self.total:
+            self._write(self.total, f"這一場 {len(self.total)} 張戰鬥畫面")
+            self.total, self.stats = [], []
+
+    def _write(self, rows: List[tuple], what: str) -> None:
+        import statistics
+        med = lambda xs: f"{statistics.median(xs):.0f}" if xs else "－"
+        o = [r for r in rows if r[0] == "ocr"]
+        h = [r for r in rows if r[0] == "hud"]
+        try:
+            self.log(f"[{getattr(self.dev, 'name', '?')}] 看畫面計時（{what}；hud 省 OCR {'開' if self.usable() else '關'}）："
+                     f"全文辨識 {len(o)} 張，每張中位 {med([r[1] for r in o])} ms（截圖 {med([r[2] for r in o])}＋OCR {med([r[3] for r in o])} ms）；"
+                     f"只看隊伍列 {len(h)} 張，每張中位 {med([r[1] for r in h])} ms（截圖 {med([r[2] for r in h])}＋hud {med([r[4] for r in h])} ms）；"
+                     f"跳過 OCR {100.0 * len(h) / len(rows):.0f}%")
+        except Exception:
+            pass
 
 
 class Eyes:
@@ -243,6 +440,9 @@ class Eyes:
         self.elim_why = ""                       # 最近一次消除法沒用／用了的原因（查問題用）
         self.elim_said: Any = None               # 這一回合（turn_id）已經寫過「不用」的日誌
         self.log: Any = None                     # 呼叫端可以給日誌函式（log(str)）；沒給就 print
+        self.hud: Any = None                     # 這一張的隊伍列 hud（HudFrame 或 None）
+        self.hud_how = ""                        # hud 對輪到誰的意見（同意／自己認出；日誌用）
+        self.hud_said_t = -NEVER                 # 上一次寫「hud 和既有規則不一致」的截圖時間
 
     def start(self, t: float) -> None:
         """自己按了出擊：接下來的第一場戰鬥是開場。"""
@@ -387,11 +587,18 @@ class Eyes:
             if self.misses >= OLD_TRIES:
                 self.old = None
 
-    def see(self, png: str, items: List[Dict[str, Any]], t: float, strip_slot: Optional[int] = None, wave: Any = OCR) -> Optional[int]:
+    def see(self, png: str, items: List[Dict[str, Any]], t: float, strip_slot: Optional[int] = None, wave: Any = OCR,
+            hud: Any = HUD_AUTO) -> Optional[int]:
         """t：開始截圖的時間。strip_slot：橘色條（deck_slot）認到的。回輪到第幾顆。
         wave：這張是第幾關（單人主迴圈傳 wave_read 換算過的讀值，None＝讀不到）；沒給就用這張的 battle_no（連線、刷羈絆）。
+        hud：這張的隊伍列 hud（呼叫端看過就傳 HudFrame／None；沒給＝自己看 png）。輪到誰的 hud 規則見 _hud_turn。
         讀圖失敗就不知道輪到誰（回 None，不能只靠橘色條），原因放在 err。"""
         bn = battle_no(items) if wave is OCR else wave
+        try:
+            fr = hud_of(png, self.dev) if hud is HUD_AUTO else hud
+        except Exception:
+            fr = None
+        self.hud, self.hud_how = fr, ""
         done = time.time()
         gap = max(t - self.seen_t, done - self.done_t) if self.seen_t else 0.0
         self.done_t = done
@@ -416,6 +623,7 @@ class Eyes:
                     self.carry_d = {}
             st = self.turns.states(a, strip_slot)
             slot, how = self.turns.decide(st, strip_slot)
+            slot, how = self._hud_turn(fr, st, slot, how, t)
             self.all_down = all(s[0] == "down" for s in st)
             labels = {n: (float(v[0]), float(v[1]), float(v[2])) for n, v in V.find_labels(a).items()}
             known = {**text, **labels}
@@ -473,7 +681,38 @@ class Eyes:
                 for d in (self.pos, self.prev):      # 這一張沒有再確認：之前採用的消除法位置也收回
                     for n in [n for n, p in d.items() if p[3] == ELIM_SRC]:
                         d.pop(n)
+        try:
+            SSM.note(self.dev, t, png, fr, self.turn_id, self.round, self.log)   # SS 連續兩張確認（同一回合＝同一個 turn_id；hold 上限看 round）
+        except Exception:
+            pass
         return slot
+
+    def _hud_turn(self, fr: Any, st: List[Tuple[str, float, str]], slot: Optional[int], how: str, t: float) -> Tuple[Optional[int], str]:
+        """既有規則的結果 (slot, how) 加上 hud（見檔頭 HUD_SURE_P 那一段）。hud 沒有有把握的 active_slot → 原樣回傳。"""
+        if fr is None:
+            return slot, how
+        try:
+            k = fr.active_slot()
+            p = fr.slot(k).turn_probs["active"] if k else 0.0
+        except Exception:
+            return slot, how
+        if k is None:
+            return slot, how
+        if slot == k:
+            self.hud_how = f"hud 同意（第 {k} 顆 {p:.2f}）"
+            return slot, how
+        up = [j for j, s in enumerate(st, 1) if s[0] == "up"]
+        if slot is None and not up and st[k - 1][0] == "?":
+            if not hud_sure(fr, ss_too=False):
+                return slot, how                     # 既有規則認不出、hud 也沒把握：照舊不知道
+            self.hud_how = f"hud 第 {k} 顆 {p:.2f}（圓牌／果實欄／卡面都認不出）"
+            return k, "hud"
+        rule = (f"第 {slot} 顆（{how}）" if slot else f"第 {'、'.join(map(str, up))} 顆都像浮起" if up
+                else f"第 {k} 顆在原位（{st[k - 1][2] or '?'}）")
+        if t - self.hud_said_t >= HUD_LOG_S:
+            self.hud_said_t = t
+            self._say(f"[{self.dev}] 輪到誰：hud 說第 {k} 顆（{p:.2f}），既有規則說{rule}，不一致，這一張不認輪到誰（不射）")
+        return None, ""
 
     def _say(self, msg: str) -> None:
         try:

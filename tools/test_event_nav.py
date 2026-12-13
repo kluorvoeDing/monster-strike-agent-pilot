@@ -769,6 +769,28 @@ check("聖誕關卡檔：難度 究極／激究極／究極、隊伍4（聖夜�
       and (KING["team"], QUEEN["team"], BEAST["team"]) == ("隊伍4", "隊伍4", "")
       and all(t["aim"] == "smart" and t["source"] == "event" and t["ss"] is True for t in (KING, QUEEN, BEAST))
       and (KING["title_kw"], QUEEN["title_kw"], BEAST["title_kw"]) == ("聖夜之王", "聖誕女王", "聖夜獸"))
+# 手改關卡檔的 ss（2026-12-13）：照 ms/battle/ss_mode.py 正規化，存成 False／True／"stage2" 三種之一；"off" 不能被 bool() 讀成開
+_ss_dir = tempfile.mkdtemp()
+_ss_old = E.STAGES_DIR
+_ss_cases = (("off", False), ("stage1", True), ("stage2", "stage2"), (" Stage2 ", "stage2"), (True, True), (False, False),
+             ("garbage", True), (None, False), ("", False), ("on", True), ("true", True), ("yes", True), ("no", False), ("0", False),
+             (0, False), (1, True), ("__missing__", True))     # 2026-12-13：寫明 null／"" 照舊的 bool() 是關；沒寫才是開
+_ss_got = []
+try:
+    E.STAGES_DIR = _ss_dir
+    for _i, (_raw, _want) in enumerate(_ss_cases):
+        _d = {"engine": "unified", "quest_name": "測試", "nav": {"source": "event", "list_kw": ["測試"], "title_kw": "測試"}}
+        if _raw != "__missing__":
+            _d["ss"] = _raw
+        with open(os.path.join(_ss_dir, f"ss{_i}.json"), "w", encoding="utf-8") as _fh:
+            json.dump(_d, _fh, ensure_ascii=False)
+        _st = E.load_stage(f"ss{_i}")
+        _ss_got.append((_raw, _st and _st["ss"], _st is not None and _st["ss"] is _want if _want in (True, False) else _st and _st["ss"] == _want))
+finally:
+    E.STAGES_DIR = _ss_old
+check("手改關卡檔 ss：off→False、stage1→True、stage2→\"stage2\"、True／False 照舊；null、\"\"、no、0→False（同舊的 bool()）；"
+      "on／true／yes／1→True；認不得的和沒寫→True（預設 1 段就放）",
+      all(ok for _, _, ok in _ss_got), _ss_got)
 import datetime as _dt  # noqa: E402
 _tw = _dt.timezone(_dt.timedelta(hours=8))
 check("聖誕關卡檔：12/9 指揮艙列得出來、12/18 10:59 之後不列",

@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Optional
 from ms.screens import common as S
 from ms.battle import tactics as TC
 from ms.battle import skills as SK
+from ms.battle import ss_mode as SSMODE
 from ms.core.safety import is_continue_or_purchase
 from ms.screens import training as T
 from ms.screens.common import Item, Action, find, has, norm, ok_button, stop, tap, wait
@@ -78,7 +79,7 @@ def load_stage(sid: str) -> Optional[Dict[str, Any]]:
                difficulty=d.get("difficulty") or "究極", source=source, scenario=d.get("scenario") or "farm",
                aim=aim, aim_note=aim_note, aim_slot=int(d.get("aim_slot") or 3),
                lucifer_slots=[int(x) for x in d.get("lucifer_slots") or [] if str(x) in "1234"],
-               shot_ms=int(d.get("shot_ms") or 440), ss=bool(d.get("ss", True)), film=film_of(d.get("film")), team=str(d.get("team") or "").strip(), notes=str(d.get("notes") or ""))
+               shot_ms=int(d.get("shot_ms") or 440), ss=SSMODE.to_field(SSMODE.from_config(d)), film=film_of(d.get("film")), team=str(d.get("team") or "").strip(), notes=str(d.get("notes") or ""))
     rt = d.get("route") if isinstance(d.get("route"), dict) else {}
     kinds = rt.get("kinds") if isinstance(rt.get("kinds"), list) else []
     out["route"] = {"focus": rt.get("focus") if rt.get("focus") in ROUTE_FOCUS else "balance",

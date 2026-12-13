@@ -473,10 +473,13 @@ check("輪次看不清楚又變回同一顆：算同一回合", e_.round == 1 an
 
 
 def rounds(seq, acted=()):
-    """照 seq 的輪次看畫面（真圖，只換輪次），acted：看第幾張之前射過。回每張之後的 (回合, 這張有沒有拿來記球的樣子)。"""
+    """照 seq 的輪次看畫面（真圖，只換輪次），acted：看第幾張之前射過。回每張之後的 (回合, 這張有沒有拿來記球的樣子)。
+    這裡測的是回合計算本身：stop1.jpg 隊伍列 hud 有把握看到第 1 顆，硬塞第 2 顆會被 hud 否決，所以 hud 關掉（MS_USE_HUD_ONNX=0），結束還原。"""
     e, out, calls = eyes28(), [], []
     e.turns.decide = lambda st, strip: (seq[len(out)], "圓牌")
     _ll, BT.Tracker.learn_labels = BT.Tracker.learn_labels, lambda self, a, labels, turn=None: calls.append(turn) or False
+    _hud = os.environ.get("MS_USE_HUD_ONNX")
+    os.environ["MS_USE_HUD_ONNX"] = "0"
     try:
         for k in range(len(seq)):
             if k in acted:
@@ -486,7 +489,18 @@ def rounds(seq, acted=()):
             out.append((e.round, calls[-1] if len(calls) > n else None))
     finally:
         BT.Tracker.learn_labels = _ll
+        if _hud is None:
+            os.environ.pop("MS_USE_HUD_ONNX", None)
+        else:
+            os.environ["MS_USE_HUD_ONNX"] = _hud
     return out
+
+
+e_ = eyes28()
+e_.turns.decide = lambda st, strip: (2, "圓牌")
+s_ = e_.see(PT("stop1.jpg"), [], BE.time.time())
+check("hud 開著：既有規則硬說第 2 顆、hud 有把握看到第 1 顆 → 這一張不認輪到誰（否決，不射）",
+      s_ is None and e_.hud is not None and e_.hud.active_slot() == 1, (s_, e_.hud and e_.hud.active_slot()))
 
 
 got = rounds([1, 1, 2, 1, 1], acted=(2,))

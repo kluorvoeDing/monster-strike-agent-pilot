@@ -480,11 +480,16 @@ def shoot(dev: Device, items: List[Dict[str, Any]], mem: Dict[str, Any], slots: 
     # 全自動 SS（和單人、連線同一套 ms/battle/ss.py）：刷羈絆沒有關卡檔，預設開（設定 ss: false 可關）；
     # 仍要 BOSS 戰、這一格（me＝戰鬥隊伍列第幾張卡）的 OK 亮了、這台量過 SS 位置才點，點完再拉弓
     # 同一回合重拉（again）、這顆剛才已點過 SS（mem["ss_slot"]）：不再點；不是重拉就清掉（ss.repeat）
+    ss_mode = SSMODE.to_field(SSMODE.from_config(c))      # False／True／"stage2"（ss.py 用 ss_mode.normalize 分三段）
+    # SS 等 2 段（設定 ss＝"stage2"）：hud 剛看到黃字 OK、還沒連續兩張確認（或 ok1／ok2 互換）→ 這一張先不拉，多看一張
+    # （同一格同一回合最多 ss.STAGE2_HOLD_S 秒，過了照常拉、不放 SS；ss.hold 不點、不截圖；和 loop.py、farm_coop.py 相同）
+    if not again and SSM.hold(dev, items, pick, me, ss_mode, log):
+        return False
     if SSM.repeat(again, mem.get("ss_slot"), me):
         ss_done = False
         log(f"[{dev.name}] SS：第 {me} 顆這一回合已經點過，重拉不再點")
     else:
-        ss_done = SSM.auto(dev, items, pick, me, SSMODE.to_field(SSMODE.normalize(c.get("ss"))), log)   # False／True／"stage2"（ss.py 目前 bool()：stage2 暫時＝stage1）
+        ss_done = SSM.auto(dev, items, pick, me, ss_mode, log)
     if ss_done:
         mem["ss_slot"] = me
     elif not again:
@@ -510,6 +515,7 @@ def new_eyes(dev_name: str) -> Any:
     刷羈絆沒有跨裝置合併球位置：自己的 1P～4P／樣板（my_balls）記在 seen_t，一定蓋過記在 seen_t − 1 ms 的消除法。"""
     eyes = BE.Eyes(dev_name, D.GAME_RECTS[dev_name])
     eyes.log = lambda m: log(m)
+    SSM.reset(dev_name)                   # SS 連續兩張確認的 hud 紀錄：每一場重來，上一場的不能拿來配對（2026-12-13）
     return eyes
 
 
@@ -952,7 +958,7 @@ def main() -> None:
     c = cfg()
     auto = c["mode"] == "auto"
     began = time.time()
-    log(f"===== 刷羈絆開始：{'全自動' if auto else '半自動'}，帳號群組 {'、'.join(groups_of(c))}{'，這一輪最多 ' + str(c['round_limit']) + ' 個' if c.get('round_limit') else ''}{'，不自動放 SS' if SSMODE.normalize(c.get('ss')) == 'off' else ('，SS 等 2 段' if SSMODE.normalize(c.get('ss')) == 'stage2' else '')} =====")
+    log(f"===== 刷羈絆開始：{'全自動' if auto else '半自動'}，帳號群組 {'、'.join(groups_of(c))}{'，這一輪最多 ' + str(c['round_limit']) + ' 個' if c.get('round_limit') else ''}{'，不自動放 SS' if SSMODE.from_config(c) == 'off' else ('，SS 等 2 段' if SSMODE.from_config(c) == 'stage2' else '')} =====")
     signal.signal(signal.SIGTERM, lambda *_: STOP.set())
     if os.path.exists(STOPFILE):
         os.remove(STOPFILE)

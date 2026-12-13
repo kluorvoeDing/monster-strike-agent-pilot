@@ -239,7 +239,15 @@ check("新的一間（new_room）：思考中讀數、出手紀錄、順序、�
 
 # ======================================================================= ③ 接進 _play_round（真實 OCR＋真實看盤；12/11 主手機空等那一張）
 # 這一段測互報本身：那一張的果實欄認得出第 3 格，所以把果實欄關掉（重建：自己的眼睛圓牌、果實欄、卡面都認不出），到檔尾都關著。
+# 隊伍列 hud（ms/battle/hud.py）在這一張也有把握看到第 3 格浮起，一樣關掉（MS_USE_HUD_ONNX=0），到檔尾才還原。
+from ms.battle import eyes as EY  # noqa: E402
 TV.fruit_states = _NO_FRUIT
+_e = EY.Eyes("main16pm", GAME_RECTS["main16pm"])
+_s = _e.see(M16_JPG, M16, time.time())
+check("同一張（真實圖）、果實欄關掉、hud 開著：hud 有把握看到第 3 格（依據寫 hud）",
+      _s == 3 and _e.how == "hud", (_s, _e.how, _e.hud_how))
+_HUD_ENV = os.environ.get("MS_USE_HUD_ONNX")
+os.environ["MS_USE_HUD_ONNX"] = "0"
 class Done(Exception):
     pass
 
@@ -653,5 +661,9 @@ P.diag_line = _dl
 check("（Q3）診斷出錯：不影響戰鬥，只記一次日誌", sum("空等診斷出錯" in x for x in LOGS) == 1, [x for x in LOGS if "診斷" in x])
 
 P.PARTY[:] = list(P.DEVS)
+if _HUD_ENV is None:
+    os.environ.pop("MS_USE_HUD_ONNX", None)
+else:
+    os.environ["MS_USE_HUD_ONNX"] = _HUD_ENV
 print("\n全部通過" if not FAILS else f"\n{len(FAILS)} 項失敗")
 sys.exit(1 if FAILS else 0)

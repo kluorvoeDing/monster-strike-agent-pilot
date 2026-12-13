@@ -682,7 +682,8 @@ for rel, slot in (("ss_1211/iphone8_lit_ok10_0921.jpg", 2), ("ss_1211/ipad_lit_o
     check(f"auto（{dv}，{rel}）：第 {slot} 格文字沒認出、圖形比對亮 → 點 ss.x[{slot - 1}]，日誌註明圖形比對、不寫沒亮日誌",
           r is True and len(t_) == 1 and t_[0][1:3] == ss_tap(dv, slot)[1:3] and "文字沒認出，OK 圖形比對" in t_[0][3]
           and t_[0][3].startswith(f"SS：第 {slot} 顆（BOSS 戰，OK 亮了") and len(LOGS) == n0 and CLK.sleeps[-1] == 0.3, (d.ev, LOGS[n0:]))
-for rel, slot in (("ss_1211/iphone8_unlit_12_0919.jpg", 1), ("ss_1211/ipad_unlit_11_0919.jpg", 2), ("ss_1211/iphone8_go_overlay_0921.jpg", 4),
+# 2026-12-13：iphone8_go_overlay 第 4 格（GO!）改由 hud 判成 armed，另外在 ⑧ 測（日誌改寫「GO! 已經出來」）
+for rel, slot in (("ss_1211/iphone8_unlit_12_0919.jpg", 1), ("ss_1211/ipad_unlit_11_0919.jpg", 2),
                   ("ss_1211/iphone7_unlit_10_0919.jpg", 3), ("ss_1211/iphone8_lit_ok10_0921.jpg", 3)):
     dv = SS_TRUTH[rel][0]
     n0 = len(LOGS)
@@ -694,12 +695,292 @@ for rel, slot in (("ss_1211/iphone8_unlit_12_0919.jpg", 1), ("ss_1211/ipad_unlit
 d = ShotDev("iphone8", "ss_1211/iphone8_lit_ok10_0921.jpg")
 check("lit_tap（半自動勾 SS）也看圖形：第 2 格亮 → 點",
       SSM.lit_tap(d, fx_items("ss_1211/iphone8_lit_ok10_0921.jpg", "iphone8"), 2) is True and d.taps()[0][1:3] == ss_tap("iphone8", 2)[1:3], d.ev)
+# 2026-12-13：hud 看得到時點擊日誌多附「hud ok1 0.xx」；文字認得出就不附圖形比對（hud 關掉時和以前逐字一樣，見 ⑧）。
+# 這一項固定 MS_USE_HUD_ONNX=1（整支用 =0 跑時也一樣測 hud 那條；模型載不起來就改測舊日誌）
+_env = os.environ.get("MS_USE_HUD_ONNX")
+os.environ["MS_USE_HUD_ONNX"] = "1"
+SSM.reset()
 d = ShotDev("iphone8", "coop/iphone8_battle_ss_badge.jpg")
 r = SSM.auto(d, IT8B + [BOSS], PICKS["ally"], 1, True, LOGS.append)
-check("文字已認出 OK（OK3）：點擊日誌和以前逐字一樣（不附圖形比對）", r is True and d.taps() == [ss_tap("iphone8", 1)], d.ev)
+from ms.battle import hud as _HUD  # noqa: E402
+if _HUD.enabled():
+    check("文字已認出 OK（OK3）：點第 1 格，日誌開頭照舊、附 hud 判斷、不附圖形比對",
+          r is True and len(d.taps()) == 1 and d.taps()[0][1:3] == ss_tap("iphone8", 1)[1:3]
+          and d.taps()[0][3].startswith("SS：第 1 顆（BOSS 戰，OK 亮了") and "hud ok" in d.taps()[0][3] and "圖形比對" not in d.taps()[0][3], d.ev)
+else:
+    check("文字已認出 OK（OK3）（hud 模型載不起來）：點擊日誌和以前逐字一樣", r is True and d.taps() == [ss_tap("iphone8", 1)], d.ev)
+if _env is None:
+    os.environ.pop("MS_USE_HUD_ONNX", None)
+else:
+    os.environ["MS_USE_HUD_ONNX"] = _env
 d = ShotDev("iphone8", "ss_1211/iphone8_lit_ok10_0921.jpg")
 r = SSM.auto(d, fx_items("ss_1211/iphone8_lit_ok10_0921.jpg", "iphone8"), PICKS["ally"], 2, True, LOGS.append)
 check("圖形比對亮但不是 BOSS 戰：照樣不點、不呼叫 dev.ss()", r is False and not d.ev and d.ss_calls == 0, d.ev)
+
+
+# ======================================================================= ⑧ 隊伍列 hud＋三段（2026-12-13）
+# 這一段固定 MS_USE_HUD_ONNX=1（假的 HudFrame 不需要模型檔；整支用 =0 跑時也要測到），段尾還原
+_ENV8 = os.environ.get("MS_USE_HUD_ONNX")
+os.environ["MS_USE_HUD_ONNX"] = "1"
+# 假的 HudFrame（重建，註明）：用 hud.HudSlot／HudFrame 直接造機率；門檻用 assets/vision/hud_v1.json 的（模型檔不在時用固定值）。
+# 紀錄靠 ss.note(裝置, 截圖時間, png, frame, turn_id)，png 是暫存資料夾裡不同的小檔（只用來分「是不是同一張」）。
+from ms.battle import hud as HUD  # noqa: E402
+_TH = dict(HUD.default().th) if HUD.default()._load() else {"active_min_prob": 0.6, "active_min_margin": 0.3, "thinking_min_prob": 0.6,
+                                                              "ss_min_prob": 0.7, "ss_min_margin": 0.3, "armed_guard": 0.1}
+_SSC = ("none", "ok1", "ok2", "armed")
+
+
+def hframe(ss, active=None, dev="iphone8", low=()):
+    """ss：四格 'none'／'ok1'／'ok2'／'armed'；active：浮起的那格；low：這幾格 SS 機率壓低（hud 看不清楚 → ss(k) 是 None）。"""
+    slots = []
+    for k in (1, 2, 3, 4):
+        tp = [0.97, 0.015, 0.015] if k == active else [0.015, 0.015, 0.97]
+        sp = [0.01] * 4
+        if k in low:
+            sp = [0.05, 0.47, 0.46, 0.02]
+        else:
+            sp[_SSC.index(ss[k - 1])] = 0.97
+        slots.append(HUD.HudSlot(k, tp, sp))
+    return HUD.HudFrame(slots, dev, _TH, 1.0)
+
+
+_NPNG = [0]
+
+
+def hshot(dev, t, fr, turn=1, rnd=None):
+    """造一張「截圖」（暫存小檔）＋記進 ss 的 hud 紀錄（turn＝eyes.turn_id、rnd＝eyes.round），dev.last_png 指到它。"""
+    _NPNG[0] += 1
+    p_ = os.path.join(_TMP, f"hud_{_NPNG[0]}.png")
+    with open(p_, "wb") as f_:
+        f_.write(b"x" * _NPNG[0])
+    SSM.note(dev.name, t, p_, fr, turn, rnd, LOGS.append)
+    dev.last_png = p_
+    return p_
+
+
+def hdev(name="iphone8"):
+    d = Dev(name)
+    SSM.reset(name)
+    return d
+
+
+OKI = IT8 + [BOSS]          # 真實 OCR：四格 OK 都讀得到（文字規則四格都亮）
+UNLIT = [BOSS]              # 沒有 OK 的字（文字規則不亮；沒有真截圖，圖形比對也不看）
+# --- stage1 矩陣：hud 標籤 × 文字規則
+_bad = []
+for lab, low in (("ok1", ()), ("ok2", ()), ("none", ()), ("armed", ()), ("看不清楚", (1,))):
+    for items, ocr_lit in ((OKI, True), (UNLIT, False)):
+        for enabled in (True, "stage1", 1):
+            d = hdev()
+            hshot(d, 10.0, hframe([lab if lab in _SSC else "none", "none", "none", "none"], active=1, low=low))
+            n0 = len(LOGS)
+            r = SSM.auto(d, items, PICKS["ally"], 1, enabled, LOGS.append)
+            # 只有一張：hud ok1／ok2 要舊規則（文字）也亮才放；舊規則沒亮的要連續兩張（下面另測）
+            want_ = {"ok1": ocr_lit, "ok2": ocr_lit, "none": False, "armed": False}.get(lab, ocr_lit)
+            if r is not want_ or len(d.taps()) != int(want_) or (not want_ and len(LOGS) != n0 + 1):
+                _bad.append((lab, ocr_lit, enabled, r, d.ev, LOGS[n0:]))
+            elif want_ and lab in ("ok1", "ok2") and f"hud {lab} 0.97" not in d.taps()[0][3]:
+                _bad.append(("日誌沒寫 hud", lab, d.ev))
+check("stage1（True／\"stage1\"／1）：hud ok1、ok2＋文字也亮 → 放；只有 hud 亮（一張）、none、armed → 不放並寫一行；hud 看不清楚 → 照舊文字規則",
+      not _bad, _bad[:3])
+
+
+def s1(seq, items=UNLIT):
+    """stage1、文字沒亮：seq＝[(截圖時間, 四格標籤, turn_id)]（第 1 格輪到），最後一張是現在。回 (放了沒, dev, 日誌)。"""
+    d = hdev()
+    for t, labs, tid in seq:
+        hshot(d, t, hframe(labs, active=1), tid)
+    n0 = len(LOGS)
+    return SSM.auto(d, items, PICKS["ally"], 1, True, LOGS.append), d, LOGS[n0:]
+
+
+r, d, lg = s1([(10.0, ["ok1", "none", "none", "none"], 1), (10.4, ["ok2", "none", "none", "none"], 1)])
+check("stage1、文字／圖形沒亮：hud 連續兩張 ok1／ok2（0.4 秒、同一回合）→ 放，點擊日誌寫「文字／圖形沒認出，hud 連續兩張」",
+      r is True and len(d.taps()) == 1 and "文字／圖形沒認出，hud 連續兩張" in d.taps()[0][3], (d.ev, lg))
+for name_, seq_ in (("只差 0.1 秒", [(10.0, ["ok1"] + ["none"] * 3, 1), (10.1, ["ok1"] + ["none"] * 3, 1)]),
+                    ("上一張是 1.8 秒前（> 1.5，太舊）", [(10.0, ["ok1"] + ["none"] * 3, 1), (11.8, ["ok1"] + ["none"] * 3, 1)]),
+                    ("上一張是別的回合", [(10.0, ["ok1"] + ["none"] * 3, 1), (10.4, ["ok1"] + ["none"] * 3, 2)]),
+                    ("上一張 none", [(10.0, ["none"] * 4, 1), (10.4, ["ok1"] + ["none"] * 3, 1)])):
+    r, d, lg = s1(seq_)
+    check(f"stage1、文字沒亮、hud ok：{name_} → 不放（寫一行）", r is False and not d.ev and len(lg) == 1 and "只有 hud 說亮" in lg[0], (d.ev, lg))
+d = hdev()
+hshot(d, 10.0, hframe(["armed", "none", "none", "none"], active=1))
+n0 = len(LOGS)
+check("armed（GO!）：OCR 讀到 OK 也絕不點，日誌寫「GO! 已經出來…不點」",
+      SSM.auto(d, OKI, PICKS["ally"], 1, True, LOGS.append) is False and not d.ev and "GO! 已經出來" in LOGS[-1] and len(LOGS) == n0 + 1, (d.ev, LOGS[n0:]))
+d = hdev()
+hshot(d, 10.0, hframe(["armed", "none", "none", "none"], active=1))
+check("armed：半自動 lit_tap 也不點", SSM.lit_tap(d, OKI, 1) is False and not d.ev, d.ev)
+d = hdev()
+hshot(d, 10.0, hframe(["ok1", "none", "none", "none"], active=2))
+check("hud 說輪到第 2 顆、第 1 格 ok1：hud 的 SS 判斷不採用 → 照舊文字規則（沒字就不放）",
+      SSM.auto(d, UNLIT, PICKS["ally"], 1, True, LOGS.append) is False and not d.ev and "不採用" in LOGS[-1], (d.ev, LOGS[-1:]))
+d = hdev()
+hshot(d, 10.0, hframe(["armed", "none", "none", "none"], active=2))
+check("hud 說輪到別顆、但這格是 armed：照樣不點", SSM.auto(d, OKI, PICKS["ally"], 1, True, LOGS.append) is False and not d.ev, d.ev)
+for off in (False, None, 0, "off"):
+    d = hdev()
+    hshot(d, 10.0, hframe(["ok2", "none", "none", "none"], active=1))
+    check(f"開關 {off!r} → off：hud ok2 也不放、不呼叫 dev.ss()", SSM.auto(d, OKI, PICKS["ally"], 1, off, LOGS.append) is False
+          and not d.ev and d.ss_calls == 0, d.ev)
+
+
+# --- stage2：連續兩張（不同截圖、≥0.25 秒、同一回合）都 ok2 才放
+def s2(seq, slot=1, items=OKI, last_turn=None):
+    """seq：[(截圖時間, 四格標籤, turn_id, active)]；最後一張是現在這張。回 (放了沒, dev, 這次的日誌, hold 結果)。"""
+    d = hdev()
+    for t, labs, tid, act in seq:
+        hshot(d, t, hframe(labs, active=act), tid)
+    n0 = len(LOGS)
+    h = SSM.hold(d, items, PICKS["ally"], slot, "stage2", LOGS.append)
+    r = SSM.auto(d, items, PICKS["ally"], slot, "stage2", LOGS.append)
+    return r, d, LOGS[n0:], h
+
+
+OK2, OK1, NO = ["ok2", "none", "none", "none"], ["ok1", "none", "none", "none"], ["none"] * 4
+r, d, lg, h = s2([(10.0, OK2, 1, 1), (10.3, OK2, 1, 1)])
+check("stage2：連續兩張 ok2（相隔 0.3 秒、同一回合）→ 放，hold 不擋，點擊日誌寫「連續兩張 ok2」",
+      r is True and h is False and len(d.taps()) == 1 and "等 2 段：連續兩張 ok2" in d.taps()[0][3], (d.ev, lg))
+r, d, lg, h = s2([(10.3, OK2, 1, 1)])
+check("stage2：只有一張 ok2 → 不放；hold 回 True（多看一張），日誌寫原因",
+      r is False and h is True and not d.ev and any("等下一張確認" in x for x in lg), lg)
+r, d, lg, h = s2([(10.0, OK2, 1, 1), (10.1, OK2, 1, 1)])
+check("stage2：兩張只差 0.1 秒（< 0.25）→ 不放、hold", r is False and h is True and not d.ev, lg)
+r, d, lg, h = s2([(10.0, OK2, 1, 1), (10.4, OK2, 2, 1)])
+check("stage2：上一張是別的回合（turn_id 不同）→ 不放、hold", r is False and h is True and not d.ev, lg)
+r, d, lg, h = s2([(10.0, OK1, 1, 1), (10.4, OK2, 1, 1)])
+check("stage2：ok1 → ok2 互換（全畫面黃色閃光會把白字 OK 看成 ok2）→ 這一張不放、hold，日誌寫互換",
+      r is False and h is True and not d.ev and any("互換" in x for x in lg), lg)
+r, d, lg, h = s2([(10.0, OK2, 1, 1), (10.4, OK1, 1, 1)])
+check("stage2：ok2 → ok1 → 不放（還在第 1 段），不 hold", r is False and h is False and not d.ev and any("第 1 段" in x for x in lg), lg)
+r, d, lg, h = s2([(10.0, OK1, 1, 1), (10.4, OK1, 1, 1)])
+check("stage2：一直 ok1 → 不放、不 hold", r is False and h is False and not d.ev, lg)
+r, d, lg, h = s2([(10.0, OK2, 1, 1), (10.4, ["armed", "none", "none", "none"], 1, 1)])
+check("stage2：這一張 armed → 不放、不 hold", r is False and h is False and not d.ev and "GO!" in lg[-1], lg)
+r, d, lg, h = s2([(10.0, NO, 1, 1), (10.4, NO, 1, 1)])
+check("stage2：none → 不放、不 hold", r is False and h is False and not d.ev, lg)
+d = hdev()
+d.last_png = ""
+n0 = len(LOGS)
+check("stage2：沒有 hud（沒截圖／hud 關掉）→ OCR 讀到 OK 也不放（舊規則分不出段數），日誌寫原因、hold 不擋",
+      SSM.hold(d, OKI, PICKS["ally"], 1, "stage2", LOGS.append) is False and SSM.auto(d, OKI, PICKS["ally"], 1, "stage2", LOGS.append) is False
+      and not d.ev and "分不出第 2 段" in LOGS[-1], LOGS[n0:])
+# hold 最多 STAGE2_HOLD_S 秒（截圖時間）：第一次 hold 起過了就放棄等、這一發照常拉，日誌只寫一次
+d = hdev()
+holds = []
+for i, t in enumerate((10.0, 10.5, 11.0, 11.5, 12.0, 12.6, 13.0)):
+    labs = OK1 if i % 2 == 0 else OK2                      # 一直互換：永遠不會確認
+    hshot(d, t, hframe(labs, active=1), 1)
+    holds.append(SSM.hold(d, OKI, PICKS["ally"], 1, "stage2", LOGS.append))
+check("stage2 一直 ok1／ok2 互換：hold 最多 2 秒（之後回 False＝照常拉、不放 SS），放棄的日誌只寫一次",
+      holds[1] is True and holds[-1] is False and sum("這一發不放 SS" in x for x in LOGS[-6:]) == 1, (holds, LOGS[-4:]))
+# 2026-12-13 審查修正（先寫會失敗的測試）
+r, d, lg, h = s2([(10.0, OK2, 1, 1), (11.8, OK2, 1, 1)])
+check("stage2：上一張 ok2 是 1.8 秒前（> STAGE2_MAX_GAP_S 1.5）→ 太舊不配對：不放、hold", r is False and h is True and not d.ev
+      and any("太舊" in x for x in lg), lg)
+n0 = len(LOGS)
+r, d, lg, h = s2([(10.0, ["ok1", "ok1", "none", "none"], 1, 1), (10.4, ["ok2", "ok2", "none", "none"], 1, 1),
+                  (10.8, ["ok2", "ok2", "none", "none"], 1, 1)])
+check("stage2 閃光：同一張第 1、2 格一起 ok1→ok2（全畫面黃色閃光）→ 1 秒內的 ok2 都不算：不放、hold，日誌寫閃光",
+      r is False and h is True and not d.ev and any("閃光" in x for x in LOGS[n0:]), LOGS[n0:])
+r, d, lg, h = s2([(10.0, ["ok1", "ok1", "none", "none"], 1, 1), (10.4, ["ok2", "ok2", "none", "none"], 1, 1),
+                  (11.5, ["ok2", "ok2", "none", "none"], 1, 1), (11.9, ["ok2", "ok2", "none", "none"], 1, 1)])
+check("stage2 閃光過了 1 秒、之後連續兩張 ok2 → 放", r is True and len(d.taps()) == 1, (d.ev, lg))
+r, d, lg, h = s2([(10.0, ["ok1", "none", "none", "none"], 1, 1), (10.4, ["ok2", "ok1", "none", "none"], 1, 1),
+                  (10.8, ["ok2", "ok1", "none", "none"], 1, 1)])
+check("stage2：只有自己這一格 ok1→ok2（別格沒跟著變，不是閃光）、之後連續兩張 ok2 → 放", r is True and len(d.taps()) == 1, (d.ev, lg))
+# hold 上限用 eyes.round＋格（turn_id 因為一張看不清楚就換，不能讓它重算）
+d = hdev()
+holds = []
+for i, t in enumerate((10.0, 10.5, 11.0, 11.5, 12.0, 12.6)):
+    hshot(d, t, hframe(OK2, active=1), 100 + i, 3)          # 每一張 turn_id 都不同（輪次閃動），round 都是 3
+    holds.append(SSM.hold(d, OKI, PICKS["ally"], 1, "stage2", LOGS.append))
+check("hold 上限照 eyes.round＋格算：turn_id 每張都換也不會重算，2 秒後回 False", holds[0] is True and holds[-1] is False, holds)
+d = hdev()
+hshot(d, 10.0, hframe(OK2, active=1), 1, 1)
+check("hold：量過 SS 位置的裝置、剛看到一張 ok2 → 擋（多看一張）",
+      SSM.hold(d, OKI, PICKS["ally"], 1, "stage2", LOGS.append) is True)
+d2 = Dev("iphone8", measured=False)
+d2.last_png = d.last_png
+check("　同一張、沒量過的裝置 → hold 回 False", SSM.hold(d2, OKI, PICKS["ally"], 1, "stage2", LOGS.append) is False)
+d = hdev()
+hshot(d, 10.0, hframe(OK2, active=1), 1, 1)
+SSM.reset("iphone8")
+hshot(d, 10.4, hframe(OK2, active=1), 1, 1)
+check("SSM.reset（每一場開打）之後，上一場的那張不能拿來配對", SSM.auto(d, OKI, PICKS["ally"], 1, "stage2", LOGS.append) is False and not d.ev, d.ev)
+for f_, pat in (("ms/battle/loop.py", "SSM.reset(dev.name)"), ("farm_coop.py", "SSM.reset(dev.name)"), ("farm_bond.py", "SSM.reset(dev_name)")):
+    check(f"{f_}：每一場建 Eyes 時呼叫 {pat}", pat in open(os.path.join(ROOT, f_), encoding="utf-8").read())
+_ls0 = open(os.path.join(ROOT, "ms", "battle", "loop.py"), encoding="utf-8").read()
+check("loop.py：hold 在歸零 lost_s／stuck_s 之前（等的那幾張不算出手）",
+      0 < _ls0.find("SSM.hold(dev, items, pick, slot, mem_acc.get(\"ss\"), log_)") < _ls0.find("            lost_s = stuck_s = 0.0\n            mem.pop(\"no_basis_why\""))
+check("stage2：hold 只在 stage2 才擋（stage1／off 一律 False）",
+      SSM.hold(hdev(), OKI, PICKS["ally"], 1, True, LOGS.append) is False and SSM.hold(hdev(), OKI, PICKS["ally"], 1, False, LOGS.append) is False)
+# 原始碼：loop／farm_coop 在 SS 那一段之前呼叫 hold（重拉、半自動不呼叫）
+_ls = open(os.path.join(ROOT, "ms", "battle", "loop.py"), encoding="utf-8").read()
+check("loop.py：hold 在「半自動：只有使用者…」那一段之前、不是重拉、不是半自動",
+      0 < _ls.find("if not semi_dec and not again and SSM.hold(dev, items, pick, slot, mem_acc.get(\"ss\"), log_):") < _ls.find("# 半自動：只有使用者這一發勾了 SS 才放"))
+check("farm_coop.py：hold 在出手間隔之內、ss.auto 之前",
+      _cs.find("elif now - last_shot >= gap:") < _cs.find("if not again and SSM.hold(dev, items, pick, turn, tgt.get(\"ss\"), log):") < _cs.find("ss_done = SSM.auto(dev, items, pick, turn, tgt.get(\"ss\"), log)"))
+# MS_USE_HUD_ONNX=0：真截圖也不看 hud → stage1 和以前一樣（點擊日誌逐字一樣）
+os.environ["MS_USE_HUD_ONNX"] = "0"
+SSM.reset()
+d = ShotDev("iphone8", "coop/iphone8_battle_ss_badge.jpg")
+r = SSM.auto(d, IT8B + [BOSS], PICKS["ally"], 1, True, LOGS.append)
+check("MS_USE_HUD_ONNX=0：文字已認出 OK（OK3）→ 點擊日誌和以前逐字一樣", r is True and d.taps() == [ss_tap("iphone8", 1)], d.ev)
+d = ShotDev("iphone8", "ss_1211/iphone8_go_overlay_0921.jpg")
+n0 = len(LOGS)
+r = SSM.auto(d, fx_items("ss_1211/iphone8_go_overlay_0921.jpg", "iphone8") + [BOSS], PICKS["ally"], 4, True, LOGS.append)
+check("MS_USE_HUD_ONNX=0：GO! 那格照舊（文字＋圖形都不亮）不點，沒亮日誌照舊", r is False and not d.ev and "想放但 OK 沒亮" in LOGS[-1], LOGS[n0:])
+os.environ["MS_USE_HUD_ONNX"] = "1"
+
+# --- 真實畫面＋真的 hud 模型（模型檔不在就跳過）
+if HUD.enabled():
+    SSM.reset()
+    d = ShotDev("iphone8", "ss_1211/iphone8_go_overlay_0921.jpg")
+    n0 = len(LOGS)
+    r = SSM.auto(d, fx_items("ss_1211/iphone8_go_overlay_0921.jpg", "iphone8") + [BOSS], PICKS["ally"], 4, True, LOGS.append)
+    check("真實 GO! 畫面（iphone8_go_overlay 第 4 格）：hud armed → 不點、日誌寫 GO!", r is False and not d.ev and "GO!" in LOGS[-1], LOGS[n0:])
+    # 全部找得到的 GO!（armed）真實畫面（tools/fixtures；2026-12-13 另把 ml_work/hud manifest 的 9 列 armed 全部重播過：9／9 判在對的格、機率 0.97～0.98）
+    for rel, dv, k_go in (("ss_1211/iphone8_go_overlay_0921.jpg", "iphone8", 4), ("gauge/main16pm_1796937466.jpg", "main16pm", 4)):
+        fr_ = HUD.classify(os.path.join(FX, rel), dv)
+        got_ = [fr_.ss(k) for k in (1, 2, 3, 4)] if fr_ else None
+        d = ShotDev(dv, rel)
+        SSM.reset(dv)
+        taps_ = [SSM.auto(d, [BOSS, {"text": "OK", "x": PROFILES[dv]["ss"]["x"][k_go - 1], "y": PROFILES[dv]["ss"]["ok_y"][0], "w": 0.05, "h": 0.02}],
+                          PICKS["ally"], k_go, m_, LOGS.append) for m_ in (True, "stage2")] + [SSM.lit_tap(d, [], k_go)]
+        check(f"真實 GO! {rel}：hud 只有第 {k_go} 格是 armed；1 段（連重建的 OK 字也給）、2 段、半自動都不點",
+              got_ is not None and got_[k_go - 1] == "armed" and got_.count("armed") == 1 and taps_ == [False, False, False] and not d.ev,
+              (got_, taps_, d.ev))
+    for rel, dv in (("coop/iphone8_battle_ss_ready.png", "iphone8"), ("coop/ipad_battle_ss_ready.png", "ipad")):
+        fr_ = HUD.classify(os.path.join(FX, rel), dv)
+        act_ = fr_.active_slot() if fr_ else None
+        k2 = next((k for k in (1, 2, 3, 4) if fr_ and fr_.ss(k) == "ok2" and act_ in (None, k)), None)
+        k1 = next((k for k in (1, 2, 3, 4) if fr_ and fr_.ss(k) == "ok1" and act_ in (None, k)), None)
+        if not (k1 and k2):
+            check(f"真實 {rel}：hud 有 ok1 與 ok2 的格（跳過：{fr_}）", True)
+            continue
+        its = items_of(rel.replace(".png", ".vision.json"), dv) + [BOSS]
+        for k, lab in ((k1, "ok1"), (k2, "ok2")):
+            d = Dev(dv)
+            SSM.reset(dv)
+            for i, t in enumerate((20.0, 20.4)):         # 同一張真圖複製成兩張「截圖」（不同檔）、相隔 0.4 秒、同一回合
+                p_ = os.path.join(_TMP, f"real_{dv}_{k}_{i}.png")
+                with open(os.path.join(FX, rel), "rb") as a_, open(p_, "wb") as b_:
+                    b_.write(a_.read())
+                SSM.note(dv, t, p_, HUD.classify(p_, dv), 7)
+                d.last_png = p_
+            r1 = SSM.auto(d, its, PICKS["ally"], k, True, LOGS.append)
+            r2 = SSM.auto(d, its, PICKS["ally"], k, "stage2", LOGS.append)
+            check(f"真實 {rel} 第 {k} 格（hud {lab}）：stage1 放；stage2 {'連續兩張 ok2 才放' if lab == 'ok2' else '是 ok1 不放'}",
+                  r1 is True and r2 is (lab == "ok2"), (r1, r2, d.ev, LOGS[-2:]))
+else:
+    print("（hud 模型檔不在或 onnxruntime 載不起來：跳過真實畫面＋真模型的 hud 檢查）")
+SSM.reset()
+
+if _ENV8 is None:
+    os.environ.pop("MS_USE_HUD_ONNX", None)
+else:
+    os.environ["MS_USE_HUD_ONNX"] = _ENV8
 
 print("全部通過" if not bad else f"{bad} 項失敗")
 sys.exit(1 if bad else 0)

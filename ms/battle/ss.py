@@ -19,12 +19,28 @@ OK 判斷（2026-12-11 晚改）：越獄機上亮著的 OK 右邊常疊著回�
 見 docs/BATTLE_SPEC.md）。沒有截圖（dev.last_png 空）就只看文字，和以前一樣。
 半自動（使用者這一發勾了 SS）只看 OK 亮不亮，判斷留在 loop.py，點擊共用 lit_tap()。
 這個模組不可 import ms.battle.loop（loop import 這裡；loop.ss_boss 是這裡的同一個函式）。
+
+隊伍列 hud（ms/battle/hud.py，2026-12-13）＋三段設定（ms/battle/ss_mode.py；off／stage1／stage2）：
+  - hud 說這一格是 armed（「GO!」，SS 已啟動）：全自動、半自動都絕不點（再點會把 SS 取消）。
+  - stage1：hud 說 ok1 或 ok2、舊規則（文字／圖形）也說亮 → 放；舊規則說沒亮時要 hud 連續兩張都是 ok1／ok2 才放；
+    hud 說 none → 不放；hud 看不清楚（None）或關掉（MS_USE_HUD_ONNX=0）→ 照上面舊規則（文字／圖形）。
+  - stage2：只在 hud 連續兩張（不同截圖、相隔 STAGE2_GAP_S～STAGE2_MAX_GAP_S、同一回合）這一格都是 ok2 才放；
+    兩張之間 ok1／ok2 互換、或 FLASH_TAINT_S 內有一張多格同時 ok1→ok2（黃色全畫面閃光會讓白字 OK 被看成 ok2）這一張不放；
+    hud 看不清楚或關掉 → 不放（舊規則分不出段數），寫原因。
+    剛看到 ok2、還沒第二張確認時，呼叫端用 hold() 多看一張再拉（同一格同一輪最多 STAGE2_HOLD_S 秒，過了就這一發不放 SS 照常拉）。
+  - 「連續兩張」的紀錄每一場開打時清掉（reset，loop／farm_coop／farm_bond 建 Eyes 時呼叫）。
+  - hud 說輪到的是別格（active_slot 不是這一格）：這一格的 hud SS 判斷不採用（當成看不清楚），armed 照樣擋。
+  連續兩張的紀錄由 eyes.see 每張戰鬥畫面呼叫 note() 記（截圖時間、eyes.turn_id）；auto() 用 dev.last_png 找到同一張。
 """
+import os
 import re
+import threading
 import time
 import unicodedata
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
+from ms.battle import hud as HUD
+from ms.battle import ss_mode as SSMODE
 from ms.screens import common as S
 
 
@@ -42,7 +58,8 @@ def want(items: List[Dict[str, Any]], pick: Any, enabled: Any) -> bool:
     """全自動這一發要不要試著放 SS（還沒看裝置、OK 燈）：開關開著、BOSS 戰、不是收圖、不是友情試打。
     友情試打那一發不放：要量的是友情本身的傷害。pick 是 None（沒選到目標）時只看前兩項（呼叫端本來就不會拉弓）。"""
     p = pick if isinstance(pick, dict) else {}
-    return bool(enabled) and ss_boss(items, pick) and p.get("kind") != "collect" \
+    # 開關：ss_mode.normalize（False／None／0／"off"→off；True／1／"stage1"→stage1；"stage2"→stage2；2026-12-13 起不再用 bool()）
+    return SSMODE.normalize(enabled, default="off") != "off" and ss_boss(items, pick) and p.get("kind") != "collect" \
         and (p.get("friend") or {}).get("phase") != "trial"
 
 
@@ -205,17 +222,210 @@ def lit(items: List[Dict[str, Any]], ss: Dict[str, Any], slot: int, png: Any = "
     return _lit_how(items, ss, slot, png, rect)[0]
 
 
-def _tap(dev: Any, ss: Dict[str, Any], slot: int, pix: Optional[float] = None) -> None:
-    """pix：文字沒認出、靠圖形比對才算亮時的分數（寫進點擊日誌）。"""
-    how = "" if pix is None else f"；文字沒認出，OK 圖形比對 {pix:.2f}"
+def _tap(dev: Any, ss: Dict[str, Any], slot: int, pix: Optional[float] = None, hud: str = "") -> None:
+    """pix：文字沒認出、靠圖形比對才算亮時的分數（寫進點擊日誌）。hud：隊伍列 hud 的判斷（例如「hud ok2 0.95」）。"""
+    how = ("" if pix is None else f"；文字沒認出，OK 圖形比對 {pix:.2f}") + (f"；{hud}" if hud else "")
     dev.tap(ss["x"][slot - 1], ss["tap_y"], f"SS：第 {slot} 顆（BOSS 戰，OK 亮了{how}）")
     time.sleep(0.3)
 
 
+# ---- 隊伍列 hud（2026-12-13）--------------------------------------------------------------------------------------------
+STAGE2_GAP_S = 0.25      # 連續兩張 hud 確認（stage2 的 ok2；stage1 文字／圖形沒亮時的 ok1／ok2）：兩張截圖至少相隔這麼久（同一張重看不算兩張）
+STAGE2_MAX_GAP_S = 1.5   # ……也最多相隔這麼久（2026-12-13 審查：太舊的上一張不能拿來配對）
+STAGE2_HOLD_S = 2.0      # stage2：同一格同一輪（eyes.round）為了等第二張 ok2，最多多看這麼久（用截圖時間算）；過了這一發不放 SS 照常拉
+FLASH_MIN_SLOTS = 2      # 同一張有這麼多格從 ok1 變 ok2：當成全畫面黃色閃光（會把白字 OK 看成 ok2）
+FLASH_TAINT_S = 1.0      # 閃光那一張起這麼久（截圖時間）內的 hud 都不算確認
+HIST_N = 8               # 每台留最近幾張的 hud 結果
+_hist: Dict[str, List[tuple]] = {}      # 裝置 → [(截圖時間, 圖的指紋, eyes.turn_id, HudFrame, eyes.round)]
+_held: Dict[str, list] = {}             # 裝置 → [(round, slot), 第一次 hold 的截圖時間, 已寫過放棄日誌]
+_flash: Dict[str, float] = {}           # 裝置 → 最近一次看到閃光的截圖時間
+_hlock = threading.Lock()
+
+
+def png_key(png: Any) -> Optional[tuple]:
+    """截圖的指紋（路徑＋修改時間＋大小）：now.png 每張都蓋同一個檔，要靠這個分出是不是同一張。讀不到回 None。"""
+    if not png or not isinstance(png, str):
+        return None
+    try:
+        st = os.stat(png)
+        return (png, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _flips(prev: Any, cur: Any) -> List[int]:
+    """前一張 ok1、這一張 ok2 的格（hud 自己的門檻；看不清楚的不算）。"""
+    out = []
+    try:
+        for k in (1, 2, 3, 4):
+            if prev.ss(k) == "ok1" and cur.ss(k) == "ok2":
+                out.append(k)
+    except Exception:
+        return []
+    return out
+
+
+def note(dev_name: str, t: float, png: Any, fr: Any, turn_id: Any, rnd: Any = None, log: Any = None) -> None:
+    """eyes.see 每張戰鬥畫面呼叫（有 hud 結果才記）：連續兩張的確認要靠前後兩張。同一張圖重記只更新，不算兩張。
+    閃光：這一張和上一張比，有 FLASH_MIN_SLOTS 格以上從 ok1 變 ok2 → 記下時間（FLASH_TAINT_S 內的 hud 都不算確認），寫一行日誌。"""
+    if fr is None:
+        return
+    key = png_key(png)
+    flash = []
+    with _hlock:
+        h = _hist.setdefault(dev_name, [])
+        if h and key is not None and h[-1][1] == key:
+            h[-1] = (t, key, turn_id, fr, rnd)
+        else:
+            if h:
+                flash = _flips(h[-1][3], fr)
+            h.append((t, key, turn_id, fr, rnd))
+        del h[:-HIST_N]
+        if len(flash) >= FLASH_MIN_SLOTS:
+            _flash[dev_name] = t
+    if len(flash) >= FLASH_MIN_SLOTS and log:
+        try:
+            log(f"[{dev_name}] SS：第 {'、'.join(map(str, flash))} 格同一張從 ok1 變 ok2，當成全畫面閃光，{FLASH_TAINT_S:.0f} 秒內的 hud 不算確認")
+        except Exception:
+            pass
+
+
+def reset(dev_name: Optional[str] = None) -> None:
+    """清掉 hud 紀錄：每一場開打時（loop／farm_coop／farm_bond 建 Eyes 的地方）呼叫，上一場的不能拿來配對；dev_name 沒給＝全部（測試用）。"""
+    with _hlock:
+        for d in ([dev_name] if dev_name else list(_hist) + list(_held) + list(_flash)):
+            _hist.pop(d, None)
+            _held.pop(d, None)
+            _flash.pop(d, None)
+
+
+def _frame(dev: Any) -> Tuple[Any, Optional[int]]:
+    """dev.last_png（items 就是從這張讀的）的 hud 結果 → (HudFrame 或 None, 這張在紀錄裡的位置或 None)。
+    eyes.see 記過同一張就直接用；沒記過才自己看一次（不會記進紀錄：不知道 turn_id）。MS_USE_HUD_ONNX=0 一律 (None, None)。"""
+    if not HUD._switch_on():
+        return None, None
+    png = getattr(dev, "last_png", "") or ""
+    key = png_key(png)
+    if key is not None:
+        with _hlock:
+            h = _hist.get(getattr(dev, "name", "?")) or []
+            for i in range(len(h) - 1, -1, -1):
+                if h[i][1] == key:
+                    return h[i][3], i
+    if not key:
+        return None, None
+    return HUD.classify(png, getattr(dev, "name", "?")), None
+
+
+def _hud_ss(fr: Any, slot: int) -> Tuple[Optional[str], str]:
+    """這一格的 hud SS 判斷 → (none／ok1／ok2／armed 或 None, 日誌用文字)。armed 一律照報；
+    hud 說輪到的是別格（active_slot 不是這一格）時其他判斷不採用（None）。"""
+    if fr is None:
+        return None, ""
+    try:
+        lab = fr.ss(slot)
+        probs = fr.slot(slot).ss_probs
+        top = max(probs, key=lambda c: probs[c])
+        txt = f"hud {lab or '看不清楚'} {probs[lab or top]:.2f}" + ("" if lab else f"（最像 {top}）")
+        if lab == "armed":
+            return lab, txt
+        k = fr.active_slot()
+        if k is not None and k != slot:
+            return None, f"{txt}，但 hud 說輪到第 {k} 顆，不採用"
+        return lab, txt
+    except Exception as e:
+        return None, f"hud 出錯：{type(e).__name__}"
+
+
+def _confirm(dev_name: str, idx: Optional[int], slot: int, ok: Tuple[str, ...], flash: bool) -> Tuple[str, str, Any]:
+    """連續兩張確認 → ("fire"／"wait"／"no", 原因, 這張的 (turn_id, 截圖時間, eyes.round) 或 None)。
+    ok：這一格要是哪些標籤（stage2＝("ok2",)；stage1 文字沒亮時＝("ok1", "ok2")）。這一張和上一張（紀錄裡緊接著的前一張）都要是 ok 裡的、
+    不同截圖、相隔 STAGE2_GAP_S～STAGE2_MAX_GAP_S 秒、同一個 turn_id。flash：閃光那一張起 FLASH_TAINT_S 內不算、ok1→ok2 互換這一張不放。"""
+    if idx is None:
+        return "no", "這一張沒有 hud 紀錄（hud 關掉或看不到）", None
+    with _hlock:
+        h = list(_hist.get(dev_name) or [])
+        fl = _flash.get(dev_name)
+    if idx >= len(h):
+        return "no", "hud 紀錄對不上這一張", None
+    t, key, tid, fr, rnd = h[idx]
+    cur, ctxt = _hud_ss(fr, slot)
+    me = (tid, t, rnd)
+    if cur == "armed":
+        return "no", f"{ctxt}（SS 已啟動）", me
+    if cur not in ok:
+        return "no", ("還在第 1 段（" + ctxt + "）") if cur == "ok1" else (ctxt or "hud 看不清楚"), me
+    if flash and fl is not None and 0 <= t - fl <= FLASH_TAINT_S:
+        return "wait", f"{ctxt}，{t - fl:.1f} 秒前有全畫面閃光（多格 ok1 變 ok2），這一張不算", me
+    if idx == 0:
+        return "wait", f"{ctxt}，等下一張確認", me
+    pt, pkey, ptid, pfr, _ = h[idx - 1]
+    prev, ptxt = _hud_ss(pfr, slot)
+    if tid is None or ptid != tid:
+        return "wait", f"{ctxt}，上一張不是同一回合，等下一張確認", me
+    if flash and prev == "ok1":
+        return "wait", f"上一張 {ptxt}、這一張 {ctxt}：ok1／ok2 互換（可能是全畫面閃光），這一張不放", me
+    if prev not in ok:
+        return "wait", f"{ctxt}，上一張 {ptxt or 'hud 看不清楚'}，等下一張確認", me
+    if pkey == key or t - pt < STAGE2_GAP_S:
+        return "wait", f"{ctxt}，兩張相隔 {t - pt:.2f} 秒（< {STAGE2_GAP_S}），等下一張確認", me
+    if t - pt > STAGE2_MAX_GAP_S:
+        return "wait", f"{ctxt}，上一張是 {t - pt:.1f} 秒前（> {STAGE2_MAX_GAP_S}），太舊不配對，等下一張確認", me
+    return "fire", f"連續兩張 {'／'.join(ok)}（上一張 {ptxt}、這一張 {ctxt}，相隔 {t - pt:.2f} 秒）", me
+
+
+def _stage2(dev_name: str, idx: Optional[int], slot: int) -> Tuple[str, str, Any]:
+    """stage2：連續兩張都 ok2 才 fire（含閃光保護）。"""
+    dec, why, me = _confirm(dev_name, idx, slot, ("ok2",), True)
+    if idx is None:
+        why += "，分不出第 2 段"
+    return dec, why, me
+
+
+def hold(dev: Any, items: List[Dict[str, Any]], pick: Any, slot: Optional[int], enabled: Any, log: Any = None) -> bool:
+    """stage2 剛看到 ok2、還沒連續兩張確認（或兩張 ok1／ok2 互換、閃光）：回 True＝這一張先不拉，呼叫端多看一張再決定。
+    同一格同一輪（eyes.round＋slot；turn_id 會因為一張看不清楚就換，不用它）最多 STAGE2_HOLD_S 秒（截圖時間），過了回 False
+    （這一發照常拉；auto 會寫為什麼沒放）。不是 stage2、不想放（want）、這一格不是 1～4、這台沒量過 SS 位置：回 False，什麼都不做。不點、不截圖。"""
+    name = getattr(dev, "name", "?")
+    if SSMODE.normalize(enabled, default="off") != "stage2" or not want(items, pick, enabled) \
+            or type(slot) is not int or not 1 <= slot <= 4:
+        return False
+    fr, idx = _frame(dev)
+    dec, why, me = _stage2(name, idx, slot)
+    if dec != "wait" or me is None:
+        return False
+    if not dev.ss():
+        return False                         # 沒量過 SS 位置：本來就不會放，不必為它多等
+    tid, t, rnd = me
+    cap = (rnd if rnd is not None else ("turn", tid), slot)
+    with _hlock:
+        st = _held.get(name)
+        if not st or st[0] != cap:
+            st = _held[name] = [cap, t, False]
+            first = True
+        else:
+            first = False
+        over = t - st[1] > STAGE2_HOLD_S
+        said = st[2]
+        if over:
+            st[2] = True
+    if over:
+        if log and not said:
+            log(f"[{name}] SS：第 {slot} 顆等 2 段，{STAGE2_HOLD_S:.0f} 秒內沒有連續兩張確認（{why}），這一發不放 SS")
+        return False
+    if log and first:
+        log(f"[{name}] SS：第 {slot} 顆等 2 段，{why}，先多看一張再拉")
+    return True
+
+
 def lit_tap(dev: Any, items: List[Dict[str, Any]], slot: int) -> bool:
-    """這台量過 SS 位置、第 slot 張卡的 OK 亮了：點那張卡、等 0.3 秒，回 True；否則什麼都不做回 False。"""
+    """這台量過 SS 位置、第 slot 張卡的 OK 亮了：點那張卡、等 0.3 秒，回 True；否則什麼都不做回 False。
+    hud 說這一格是 armed（GO!，SS 已啟動）就絕不點（2026-12-13）。"""
     ss = dev.ss()
     if ss:
+        fr, _ = _frame(dev)
+        if _hud_ss(fr, slot)[0] == "armed":
+            return False
         ok, pix = _lit_how(items, ss, slot, *_shot(dev))
         if ok:
             _tap(dev, ss, slot, pix)
@@ -238,19 +448,50 @@ def unlit_why(items: List[Dict[str, Any]], ss: Optional[Dict[str, Any]], slot: i
 
 
 def auto(dev: Any, items: List[Dict[str, Any]], pick: Any, slot: Optional[int], enabled: Any, log: Any = None) -> bool:
-    """全自動 SS（拉弓之前呼叫）：want() 成立才看裝置和 OK 燈（lit）。回傳這一發有沒有放 SS（寫進 shots.jsonl 的 ss）。
+    """全自動 SS（拉弓之前呼叫）：want() 成立才看裝置和 OK 燈。回傳這一發有沒有放 SS（寫進 shots.jsonl 的 ss）。
     slot：戰鬥隊伍列第幾張卡（1～4，輪到的那顆）；不是 1～4 就不放。
-    log：想放卻沒找到亮的格時寫一行（unlit_why；None 就不寫）；點擊由 dev.tap 寫日誌。dev.ss() 只呼叫一次。
-    圖形比對用 dev.last_png（items 就是從這張讀的）＋dev.rect；沒有就只看文字。"""
+    log：想放卻沒放時寫一行（unlit_why／hud 原因；None 就不寫）；點擊由 dev.tap 寫日誌。dev.ss() 只呼叫一次。
+    段數（ss_mode）與 hud 的規則見檔頭：armed 絕不點；stage1 hud ok1／ok2 放、none 不放、看不清楚照舊規則；
+    stage2 只在連續兩張 ok2 才放。圖形比對用 dev.last_png（items 就是從這張讀的）＋dev.rect；沒有就只看文字。"""
     if not want(items, pick, enabled):
         return False
     if type(slot) is not int or not 1 <= slot <= 4:
         return False
     ss = dev.ss()
-    ok, pix = _lit_how(items, ss, slot, *_shot(dev)) if ss else (False, None)
+    name = getattr(dev, "name", "?")
+    say = (lambda m: log(f"[{name}] {m}")) if log else (lambda m: None)
+    if not ss:
+        say(unlit_why(items, ss, slot))
+        return False
+    fr, idx = _frame(dev)
+    lab, htxt = _hud_ss(fr, slot)
+    if lab == "armed":
+        say(f"SS：第 {slot} 顆 {htxt}：GO! 已經出來（SS 已啟動），再點會取消，不點")
+        return False
+    if SSMODE.normalize(enabled, default="off") == "stage2":
+        dec, why, _ = _stage2(name, idx, slot)
+        if dec == "fire":
+            _tap(dev, ss, slot, None, f"等 2 段：{why}")
+            return True
+        say(f"SS：第 {slot} 顆設定等 2 段，{why}，不放")
+        return False
+    ok, pix = _lit_how(items, ss, slot, *_shot(dev))
+    if lab in ("ok1", "ok2"):
+        if ok:                               # hud 和舊規則（文字／圖形）都說亮
+            _tap(dev, ss, slot, pix, htxt)
+            return True
+        # 舊規則說沒亮、只有 hud 說亮（2026-12-13 審查）：要 hud 連續兩張（不同截圖、0.25～1.5 秒、同一回合）都是 ok1／ok2 才放
+        dec, why, _ = _confirm(name, idx, slot, ("ok1", "ok2"), False)
+        if dec == "fire":
+            _tap(dev, ss, slot, pix, f"文字／圖形沒認出，hud {why}")
+            return True
+        say(unlit_why(items, ss, slot, pix) + f"；{htxt}，只有 hud 說亮、還沒連續兩張確認（{why}），這一張不放")
+        return False
+    if lab == "none":
+        say(unlit_why(items, ss, slot, pix) + f"；{htxt}，不放")
+        return False
     if ok:
-        _tap(dev, ss, slot, pix)
+        _tap(dev, ss, slot, pix, htxt)
         return True
-    if log:
-        log(f"[{getattr(dev, 'name', '?')}] {unlit_why(items, ss, slot, pix)}")
+    say(unlit_why(items, ss, slot, pix) + (f"；{htxt}" if htxt else ""))
     return False

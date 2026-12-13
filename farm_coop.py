@@ -76,6 +76,7 @@ GUARD_EXEMPT_WHY = ("募集名單：還沒有房間",)
 THINK_WINDOW_S = 6.0        # 隊友讀到的「第 k 格思考中」多久內算數（截圖開始的時間 t_cap，不用辨識完成的時間）
 THINK_MIN_DEVS = 2          # 三、四人房：至少這麼多台隊友在 THINK_WINDOW_S 內都讀到
 THINK_DUO_N = 2             # 兩人房：對方連續這麼多張都讀到
+THINK_PAIR_S = 0.5          # 「連續兩張」至少相隔這麼久（2026-12-13：hud 省 OCR 時一秒會記好幾張，太近的兩張不算兩個證據）
 THINK_KEEP_S = 30.0         # 每台的讀數留多久（診斷要看最近一次讀到誰）
 THINK_SRC = "隊友思考中互報"
 THINK_FRESH_S = 3.0         # 支持的隊友最新一張（而且是「第 k 格」）要在這麼久以內；之後讀到 None 或別格就作廢
@@ -102,7 +103,7 @@ TEAM: Dict[str, Any] = {"names": {}, "excl": {}, "lobby_n": 0, "host_full": "", 
 # 這一場的回合資料（new_room 清掉，見 _ROUND）：think＝每台最近讀到的 [(截圖時間, 第幾格思考中 或 None)]；fire_t／fires＝全房／每台最後一發；
 # order＝出手順序 [(時間, 第幾顆, 哪一台)]（只給交叉印證與顯示）；slots＝每台算出的自己格號；room＝房間畫面的 1P～4P 名字；
 # battle_t＝第一台看到戰鬥畫面；snap＝每台最近一張的狀態（診斷用）；diag_key＝已經記過診斷的那段空檔
-_ROUND = lambda: {"think": {}, "fire_t": 0.0, "fires": {}, "order": [], "slots": {}, "room": {}, "battle_t": 0.0,
+_ROUND = lambda: {"think": {}, "think_full": {}, "fire_t": 0.0, "fires": {}, "order": [], "slots": {}, "room": {}, "battle_t": 0.0,
                   "snap": {}, "diag_key": None, "down_t": 0.0, "pend": None}
 TEAM.update(_ROUND())
 NAMES: Dict[str, str] = {}                      # 裝置 → 遊戲裡的名字
@@ -193,17 +194,22 @@ def own_thinking(items: List[Dict[str, Any]], bar: Dict[str, Any]) -> bool:
     return bool(bar.get("thinking")) or any("思考中" in S.norm(i["text"]) for i in items)
 
 
-def note_think(dev_name: str, t_cap: float, th: Optional[int], now: float) -> None:
+def note_think(dev_name: str, t_cap: float, th: Optional[int], now: float, full: bool = True) -> None:
     """每一張戰鬥畫面都記（在 coop_screens 的「別人思考中就等」之前）：這台這張讀到第幾格思考中（None＝沒讀到）。
-    讀到的格一定不是自己的（自己的回合自己的畫面不顯示思考中）：三、四人房順便記進 excl，my_slots 推格號用。"""
+    讀到的格一定不是自己的（自己的回合自己的畫面不顯示思考中）：三、四人房順便記進 excl，my_slots 推格號用。
+    full＝False：hud 省 OCR 跳過的那一張（只看了隊伍列）。照樣記進 think（互報、診斷用），但不寫 excl、也不能當別張的佐證（2026-12-13 審查）。"""
     with _lock:
         rs = TEAM["think"].setdefault(dev_name, [])
-        prev = rs[-1][1] if rs else None
         rs.append((t_cap, th))
         rs[:] = [r for r in rs if now - r[0] <= THINK_KEEP_S][-20:]
-        # excl 要有佐證才寫（一次 OCR 讀錯會讓這間房永久排除一格）：這台連續 2 張都讀到同一格，或別台 THINK_FRESH_S 秒內也讀到同一格
-        if th and len(PARTY) != 2 and (prev == th or any(
-                s == th and abs(t - t_cap) <= THINK_FRESH_S for d, v in TEAM["think"].items() if d != dev_name for t, s in v)):
+        fs = TEAM["think_full"].setdefault(dev_name, [])
+        prev = fs[-1][1] if fs else None        # 這台上一張「全文辨識」的讀數（跳過的那幾張不算）
+        if full:
+            fs.append((t_cap, th))
+            fs[:] = [r for r in fs if now - r[0] <= THINK_KEEP_S][-20:]
+        # excl 要有佐證才寫（一次 OCR 讀錯會讓這間房永久排除一格）：這台連續 2 張全文辨識都讀到同一格，或別台 THINK_FRESH_S 秒內（全文辨識）也讀到同一格
+        if full and th and len(PARTY) != 2 and (prev == th or any(
+                s == th and abs(t - t_cap) <= THINK_FRESH_S for d, v in TEAM["think_full"].items() if d != dev_name for t, s in v)):
             TEAM["excl"].setdefault(dev_name, set()).add(th)
         TEAM["battle_t"] = TEAM["battle_t"] or t_cap
         if th:
@@ -278,9 +284,15 @@ def think_turn(dev_name: str, slots: List[int], eyes: Any, own_think: bool, now:
         sup: List[Tuple[str, float, float]] = []      # (哪一台, 最早讀到 k 的截圖時間, 最新那張的截圖時間)
         if len(PARTY) == 2:
             for d, rs in reads.items():
-                tail = rs[-THINK_DUO_N:]
-                if len(tail) == THINK_DUO_N and all(s == k and t > floor for t, s in tail) and now - tail[-1][0] <= THINK_FRESH_S:
-                    sup.append((d, tail[0][0], tail[-1][0]))
+                # 最後一段連續都是 k 的讀數（時間窗內）：張數夠、而且頭尾至少隔 THINK_PAIR_S（hud 省 OCR 時一秒好幾張，太近的不算兩張）
+                tail: List[Tuple[float, Any]] = []
+                for t, s in reversed(rs):
+                    if s != k or t <= floor:
+                        break
+                    tail.insert(0, (t, s))
+                spaced = [x for x in tail if x[0] <= tail[-1][0] - THINK_PAIR_S] if tail else []
+                if len(tail) >= THINK_DUO_N and spaced and now - tail[-1][0] <= THINK_FRESH_S:
+                    sup.append((d, spaced[-1][0], tail[-1][0]))
             ok = bool(sup)
         else:
             for d, rs in reads.items():
@@ -623,6 +635,8 @@ def play_round(dev: Any, acc: Dict[str, Any], key: str) -> str:
         return _play_round(dev, acc, key, mem, rec)
     finally:
         rec.close("過關" if mem.get("cleared") else "沒有打完")
+        if mem.get("hud_gate"):
+            mem["hud_gate"].summary()        # 看畫面計時：這一場全文辨識 vs 只看隊伍列的中位 ms、跳過比例（BE.HudGate）
 
 
 def _play_round(dev: Any, acc: Dict[str, Any], key: str, mem: Dict[str, Any], rec: Any) -> str:
@@ -635,6 +649,9 @@ def _play_round(dev: Any, acc: Dict[str, Any], key: str, mem: Dict[str, Any], re
     shot_slot: Optional[int] = None       # 上一發是哪一顆；確定輪到別顆就清掉
     ss_slot: Optional[int] = None         # 這一回合已點過 SS 的那顆（同一回合重拉不再點；不是重拉就清掉，見 ss.repeat）
     eyes = new_eyes(dev)
+    SSM.reset(dev.name)                   # SS 連續兩張確認的 hud 紀錄：每一場重來，上一場的不能拿來配對
+    # 戰鬥中省全文辨識（2026-12-13，BE.HudGate）：只有越獄機、hud 開著才會跳過；不是我的回合、隊伍列沒變才跳，最多 1 秒一定全文辨識
+    gate = mem["hud_gate"] = BE.HudGate(dev, log, "coop")
     guard = TG.TapGuard()                 # 同一點第 5 次、兩點交替第 5 輪（screen 沒換）就停，那一下不送出
     kept: set = set()
     prev = time.time()
@@ -654,7 +671,13 @@ def _play_round(dev: Any, acc: Dict[str, Any], key: str, mem: Dict[str, Any], re
             raise F.RoundFailed(f"等了 {PRE_TIMEOUT_S // 60} 分鐘還沒開打")
         t_cap = time.time()
         # 截圖前後都要在遊戲裡才看這張畫面：別的 App 不截圖，也不會改到任何狀態（2026-11-30 審查：別的 App 上的「OK」「BATTLE」會被點、被拉）
-        items = dev.look() if not dev.guard_app or dev.in_game() else None
+        items = gate.look(t_cap) if not dev.guard_app or dev.in_game() else None
+        if items is None and gate.skipped:
+            # 這一張只看了隊伍列（不是我的回合、沒變、hud 有把握）：只記 hud 讀到的隊友思考中（沒讀到不記，絕不寫 None），其他什麼都不做
+            hok, hth = BE.hud_thinking(gate.frame)
+            if hok and hth:
+                note_think(dev.name, t_cap, hth, time.time(), full=False)    # 不寫 excl、不當佐證
+            continue
         if items is None or (dev.guard_app and not dev.in_game()):
             if not host:
                 with _lock:                  # 每次都清：不然房主 20 秒內還會當成到齊、按下開始
@@ -681,6 +704,7 @@ def _play_round(dev: Any, acc: Dict[str, Any], key: str, mem: Dict[str, Any], re
         looks += 1
         now = time.time()
         screen = C.classify(items)
+        gate.seen(screen)
         guard.observe(screen)                # screen 名稱換了＝有進展（含等待畫面）：連點歷史清空
         note_screen(dev.name, screen)
         if screen in ("room_list", "team", "lobby", "recruit_method", "battle", "clear", "result", "room_closed", "info_popup", "badge_full") and screen not in kept:
@@ -720,6 +744,9 @@ def _play_round(dev: Any, acc: Dict[str, Any], key: str, mem: Dict[str, Any], re
         if screen == "battle":
             bar = S.team_bar(items, D.TEAM_NAME_Y[dev.name])
             th, my_think = bar["thinking"], own_thinking(items, bar)
+            hok, hth = BE.hud_thinking(gate.hud_now())     # 隊伍列 hud 看得清楚就用它的「第 k 格思考中」（OCR 會讀成「思老中」漏掉）；
+            if hok:                                         # 看不清楚、hud 關掉 → 照舊用 OCR。自己畫面有沒有思考中：兩個任一個有就算
+                th, my_think = hth, my_think or hth is not None
             note_think(dev.name, t_cap, th, now)     # 在 coop_screens 的「別人思考中就等」之前：每張戰鬥畫面都記（隊友互報、excl、診斷）
             items = drop_shared_labels(items)
             strip = None
@@ -775,6 +802,8 @@ def _play_round(dev: Any, acc: Dict[str, Any], key: str, mem: Dict[str, Any], re
             except Exception as e:
                 log(f"[{dev.name}] 放大辨識失敗：{e}")
         act = C.step(screen, items, mem)
+        # 下一張可以先只看隊伍列：戰鬥中、還沒過關、在等或要看輪到誰（輪到我時隊伍列有 active，gate 自己會全文辨識）
+        gate.arm(screen == "battle" and not mem.get("cleared") and act["kind"] in ("shoot", "wait"))
         if not host:
             with _lock:      # 只有確定是房主的房間才回報；離開房間就取消回報
                 if screen == "lobby" and not mem.get("bad_host") and mem.get("room_tapped"):
@@ -913,6 +942,7 @@ def _play_round(dev: Any, acc: Dict[str, Any], key: str, mem: Dict[str, Any], re
                     mem["think_said"] = said
                     log(f"[{dev.name}] 輪到第 {turn} 顆（來源：{THINK_SRC}：{via[2]}；自己的圓牌／卡面"
                         f"{'認不出' if eyes.slot is None else f'第 {eyes.slot} 顆 ×{eyes.n}'}；{order_note(turn)}）")
+            gate.arm(False)                      # 輪到我（圓牌／卡面或隊友互報）：下一張一定全文辨識
             # 再拉同一顆：只用自己這台在上一發之後、最後兩張都看到而且沒動的球（球停了，也不是出手前的位置）
             again = turn == shot_slot
             since = via[1] if via else None
@@ -957,6 +987,10 @@ def _play_round(dev: Any, acc: Dict[str, Any], key: str, mem: Dict[str, Any], re
                     dev.keep("coop_no_target")
             elif now - last_shot >= gap:
                 mem.pop("no_basis_why", None)
+                # SS 等 2 段（關卡 ss＝"stage2"）：hud 剛看到黃字 OK、還沒連續兩張確認（或 ok1／ok2 互換）→ 這一張先不拉，多看一張
+                # （同一格同一回合最多 ss.STAGE2_HOLD_S 秒，過了照常拉、不放 SS）
+                if not again and SSM.hold(dev, items, pick, turn, tgt.get("ss"), log):
+                    continue
                 # 全自動 SS（和單人同一套 ms/battle/ss.py）：關卡開了 ss、BOSS 戰、這一格（turn＝戰鬥隊伍列第幾張卡）的 OK 亮了才點，再拉弓
                 if SSM.repeat(again, ss_slot, turn):
                     ss_done = False              # 同一回合重拉、這顆剛才已點過 SS：不再點

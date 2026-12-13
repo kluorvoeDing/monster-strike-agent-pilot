@@ -68,10 +68,51 @@ def normalize(skills: Any) -> Tuple[str, ...]:
     return tuple(out)
 
 
+def _warn_shape_once(v: Any, probs: List[str]) -> None:
+    key = f"shape:{v!r}"
+    if key in _warned:
+        return
+    _warned.add(key)
+    _log.warning("關卡檔 skills 格式不對（%s；整個值 %r），格式不對的部分當成沒有能力（正確格式：[[第 1 顆], [第 2 顆], [第 3 顆], [第 4 顆]]）",
+                 "；".join(probs), v)
+
+
 def normalize_slots(v: Any) -> List[List[str]]:
-    """關卡檔的 skills（每顆一個清單）→ 剛好 4 個清單，每個都 normalize 過。不是清單的格當成沒有能力。"""
-    rows = list(v) if isinstance(v, (list, tuple)) else []
-    return [list(normalize(sk)) if isinstance(sk, (list, tuple)) else [] for sk in (rows + [[]] * SLOTS)[:SLOTS]]
+    """關卡檔的 skills（每顆一個清單）→ 剛好 4 個清單，每個都 normalize 過。
+    清單／tuple 照位置；dict 只認鍵 1～4 或 "1"～"4"（其他鍵丟掉）；None＝沒寫（不警告）；其他（字串、數字…）整個當成沒有能力。
+    不是清單的格（例如 "ms"）當成沒有能力。同一個格式不對的值只警告一次（logging，問題合成一則），不會讓程式停下來。"""
+    if v is None:
+        return [[] for _ in range(SLOTS)]
+    probs: List[str] = []
+    if isinstance(v, dict):
+        rows: List[Any] = [[]] * SLOTS
+        extra = []
+        for k, sk in v.items():
+            n = k if type(k) is int else int(k.strip()) if isinstance(k, str) and k.strip() in ("1", "2", "3", "4") else 0
+            if 1 <= n <= SLOTS:
+                rows[n - 1] = sk
+            else:
+                extra.append(k)
+        if extra:
+            probs.append(f"dict 只認鍵 1～4，{extra!r} 不用")
+    elif isinstance(v, (list, tuple)):
+        rows = list(v)
+        if len(rows) > SLOTS:
+            probs.append(f"超過 {SLOTS} 顆，多的 {rows[SLOTS:]!r} 不用")
+    else:
+        probs.append("不是清單")
+        rows = []
+    out: List[List[str]] = []
+    for i, sk in enumerate((rows + [[]] * SLOTS)[:SLOTS]):
+        if isinstance(sk, (list, tuple)):
+            out.append(list(normalize(sk)))
+        else:
+            if sk is not None:
+                probs.append(f"第 {i + 1} 顆不是清單（{sk!r}）")
+            out.append([])
+    if probs:
+        _warn_shape_once(v, probs)
+    return out
 
 
 def has(skills: Iterable[str], *codes: str) -> bool:
