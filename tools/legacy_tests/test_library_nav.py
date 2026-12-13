@@ -3,8 +3,11 @@ Offline replay of farm_library.navigate_to_library_battle on REAL screens
 (tools/fixtures/library/*.json + .png, recorded on the phone 2026-10-26).
 Run: python3 tools/test_library_nav.py
 """
-import json
 import os
+import tempfile
+for _k in ("MS_LOCK_DIR", "MS_SHOTS_DIR"):       # 直接執行也不寫進正式的鎖和出手紀錄；要在 import 專案模組之前
+    os.environ.setdefault(_k, tempfile.mkdtemp(prefix="ms_test_"))
+import json
 import sys
 
 from PIL import Image

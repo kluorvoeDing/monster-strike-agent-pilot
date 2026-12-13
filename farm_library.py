@@ -647,6 +647,8 @@ def _on_sigterm(signum: int, frame: Any) -> None:
 
 
 def main() -> None:
+    from ms.core import cli
+    cli.check_runs(sys.argv[1:])           # 不認得的參數（含 --help）不啟動，第一件事就檢查
     signal.signal(signal.SIGTERM, _on_sigterm)
     try:                                                   # 裝置鎖：主手機同時只給一支腳本用（2026-11-23）
         from bond_devices import devlock

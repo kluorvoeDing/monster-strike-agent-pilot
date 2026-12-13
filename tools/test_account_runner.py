@@ -5,8 +5,10 @@ account_runner 的離線測試：用假的手機驗證小帳迴圈的順序與�
   python3 tools/test_account_runner.py
 """
 import os
-import sys
 import tempfile
+for _k in ("MS_LOCK_DIR", "MS_SHOTS_DIR"):       # 直接執行也不寫進正式的鎖和出手紀錄；要在 import 專案模組之前
+    os.environ.setdefault(_k, tempfile.mkdtemp(prefix="ms_test_"))
+import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -29,7 +31,8 @@ class FakePhone:
         self.calls = []
         self.state = os.path.join(TMP, "state.json")
 
-    def switch(self, path, save_current=True):
+    def switch(self, path, save_current=True, if_changed=None):
+        assert if_changed == "stop", if_changed          # 小帳骨架一律明講「有變動就停」，不靠預設值
         self.calls.append(("switch", path, save_current))
         open(self.state, "w").write("{}")
 

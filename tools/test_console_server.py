@@ -1,5 +1,6 @@
 """指揮艙伺服器的離線驗證：腳本能力掃描、關卡分組、頭像裁切、關卡切換、網頁物理與腳本物理一致。
 不啟動伺服器、不連接手機、不碰正式的 config.json / stages。"""
+import ast
 import json
 import math
 import os
@@ -8,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from unittest.mock import patch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -740,6 +742,694 @@ def test_stage_aim_ss_and_skills_round_trip():
                 th.join(5)
     finally:
         shutil.rmtree(d)
+
+
+# ---------- 沿用手機存檔（--keep-phone-save）與「手機存檔有變動」停止（2026-12-14） ----------
+A28, A01 = "1 羈絆主力/A28 (010160767)", "1 羈絆主力/A01 (010111111)"
+
+
+def _summary(start, *body, end, path_name="x.log"):
+    d = tempfile.mkdtemp()
+    try:
+        p = os.path.join(d, path_name)
+        with open(p, "w", encoding="utf-8") as f:
+            f.write("".join(f"[2026-12-14 10:20:{i:02d}] {l}\n" for i, l in enumerate([start, *body, end])))
+        return W.run_summary(p, False)
+    finally:
+        shutil.rmtree(d)
+
+
+def test_run_summary_phone_save_changed():
+    """最後一行寫「手機上的存檔沒有覆蓋」：stop_code 有值、寫得出裝置與帳號、不是「跑完了」、不算失敗或打輸。"""
+    ev = f"===== 活動冒險開始：iphone8，魔王 ×2，帳號 {A28} ====="
+    key = "手機上的存檔沒有覆蓋、沒有開打"
+    # 新格式（原因裡有全形括號也行）
+    for why in (f"{A28} 在上次存回後有變動", f"{A28} 在上次存回後有變動（可能是你手動改了隊伍）"):
+        r = _summary(ev, end=f"===== 活動冒險結束（停止：iphone8 {key}：{why}）=====")
+        assert r["stop_code"] == "phone_save_changed" and r["task"] == "solo", r
+        assert r["stops"] == [{"device": "iphone8", "label": "iPhone 8", "account": A28, "name": "A28", "why": "在上次存回後有變動",
+                                "kind": "keep", "can_keep": True}], r
+        assert r["reason"] == "手機存檔有變動，已停止（沒有覆蓋、沒有開打）：iPhone 8 A28" and not (r["ok"] or r["fail"] or r["lost"]), r
+    # 舊格式：帳號和原因在上面的「停止」那一行（farm_event.on_fail＋msctl.PhoneSaveChanged 的寫法）
+    old = f"===== 活動冒險結束（停止：iphone8 {key}；原因看上面的「停止」那一行） ====="
+    line = lambda why, tail="": f"[iphone8] 停止：iphone8 上的 {A28}：{why}。這次沒有覆蓋手機上的存檔，也沒有開打{tail}"
+    r = _summary(ev, line("手機上的存檔在上次存回後有變動（可能是你手動改了隊伍或打過關，也可能是上次腳本沒收尾就被關掉）",
+                          "。要沿用手機上現在的存檔，請加 --keep-phone-save 再跑一次（指揮艙不能加，要用指令）；先不要加，確認哪一份才是新的"), end=old)
+    assert [(s["device"], s["account"], s["why"], s["can_keep"]) for s in r["stops"]] == [("iphone8", A28, "在上次存回後有變動", True)], r
+    r = _summary(ev, end=old)                # 那一行不在：帳號用這次開始時排的
+    assert r["stop_code"] == "phone_save_changed" and r["stops"][0]["account"] == A28 and r["stops"][0]["why"] == "", r
+    assert r["stops"][0]["kind"] == "unsure", r            # 不知道原因：不建議去勾
+    # 多台：連線、刷羈絆、訓練；其他帳號打完的照樣數，「收到停止」是跟著停的、不寫成手動停止
+    two = f"（停止：iphone8 {key}：{A28} 在上次存回後有變動；iphone7 {key}：{A01} 在上次離開後有變動）"
+    r = _summary(f"===== 活動冒險開始（2 台連線）：房主 iphone7，魔王 ×2；iphone8 {A28}、iphone7 {A01} =====", "[iphone7] 收到停止",
+                 end=f"===== 活動冒險結束{two}=====")
+    assert r["task"] == "coop" and [(s["device"], s["name"], s["why"]) for s in r["stops"]] == \
+        [("iphone8", "A28", "在上次存回後有變動"), ("iphone7", "A01", "在上次離開後有變動")] and "手動" not in r["reason"], r
+    r = _summary(f"===== 活動冒險開始（2 台連線）：房主 iphone7，魔王 ×2；iphone8 {A28}、iphone7 {A01} =====", end=f"===== 活動冒險結束（停止：iphone7 {key}）=====")
+    assert r["stops"][0]["account"] == A01, r
+    for task in ("刷羈絆", "訓練冒險"):
+        r = _summary(f"===== {task}開始：全自動 =====", f"[iphone7] 完成 {A01}：{{}}", f"[iphone8] 失敗：{key}", "[iphone7] 失敗：卡住",
+                     end=f"===== {task}結束{two} =====")
+        assert r["stop_code"] and r["task"] == "other" and len(r["stops"]) == 2 and (r["ok"], r["fail"], r["lost"]) == (1, 1, 0), r
+    # 同一段還有危險畫面：不能被蓋掉
+    r = _summary("===== 刷羈絆開始：全自動 =====", "[iphone7] 危險畫面：停", end=f"===== 刷羈絆結束{two}=====")
+    assert r["reason"].startswith("手機存檔有變動") and "危險畫面" in r["reason"], r
+    # 另一台是別種原因（ms/core/runner.note_end）：分開寫，不當成這台的原因，也不能只剩「跑完了」
+    lost = f"打完了但存回失敗，進度還在手機上：{A01}"
+    r = _summary("===== 刷羈絆開始：全自動 =====", end=f"===== 刷羈絆結束（停止：iphone8 {key}：{A28} 在上次存回後有變動；iphone7 {lost}）=====")
+    assert len(r["stops"]) == 1 and r["stops"][0]["why"] == "在上次存回後有變動" and r["notes"] == [f"iPhone 7 {lost}"] and lost in r["reason"], r
+    r = _summary("===== 訓練冒險開始：iphone7 =====", end=f"===== 訓練冒險結束（停止：iphone7 {lost}）=====")
+    assert (r["reason"], r["stop_code"], r["stops"]) == (f"iPhone 7 {lost}", "", []), r
+    # 短原因直接用例外全文（runner._short(e)）也行
+    r = _summary(ev, end=f"===== 活動冒險結束（停止：iphone8 {key}：iphone8 上的 {A28}：手機上的存檔在上次存回後有變動（可能是你手動改了隊伍）。這次沒有覆蓋手機上的存檔，也沒有開打）=====")
+    assert r["stops"][0]["account"] == A28 and r["stops"][0]["why"] == "在上次存回後有變動", r
+    # 改暱稱：自己的統計還在，停止說明不重複
+    r = _summary("===== 改暱稱開始：iphone8；待改 7 個 =====", end=f"===== 改暱稱結束：遊戲內已改 3 / 10（停止：iphone8 {key}：{A28} 在上次存回後有變動）=====")
+    assert r["stop_code"] and r["reason"] == "手機存檔有變動，已停止（沒有覆蓋、沒有開打）：iPhone 8 A28；遊戲內已改 3 / 10" and r["fail"] is None, r
+    # 沒有這個關鍵字：和以前一樣
+    r = _summary(ev, "[iphone8] 帳號 x 完成：打了 2/2 場", end="===== 活動冒險結束 =====")
+    assert (r["reason"], r["stop_code"], r["stops"], r["ok"]) == ("跑完了", "", [], 1), r
+    r = _summary(ev, "[iphone8] 打輸了：隊伍全滅（關遊戲、不存回）", end="===== 活動冒險結束 =====")
+    assert (r["lost"], r["fail"], r["stop_code"]) == (1, 0, ""), r
+    r = _summary(ev, "[iphone8] 收到停止", end="===== 活動冒險結束 =====")
+    assert r["reason"] == "手動停止" and r["stop_code"] == "", r
+
+
+def test_attention_ignores_phone_save_stop():
+    import datetime as dt
+    t = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S")
+    d = tempfile.mkdtemp()
+    log = os.path.join(d, "bond.log")
+    with open(log, "w", encoding="utf-8") as f:
+        f.write(f"[{t}] [iphone8] ===== 帳號 {A28}（A28 / 1）=====\n" + f"[{t}] [iphone8] 失敗：iphone8 手機上的存檔沒有覆蓋、沒有開打\n" * 3)
+    try:
+        with patch.object(W, "BOND_LOG", log), patch.object(W, "TRAINING_LOG", os.path.join(d, "none")), \
+                patch.object(W, "GACHA_LOG", os.path.join(d, "none")), patch.object(W, "device_battery", lambda n: None):
+            assert W.attention() == []
+    finally:
+        shutil.rmtree(d)
+
+
+def test_keep_phone_save_start():
+    """真的走 HTTP（隨機埠）：Popen、外部程式、日誌、停止檔全換成假的，確認什麼時候會帶 --keep-phone-save、什麼時候完全不啟動。"""
+    import http.client
+    import threading
+    import types
+    from http.server import ThreadingHTTPServer
+    d = tempfile.mkdtemp()
+    acc = os.path.join(d, "acc.json")
+    with open(acc, "w", encoding="utf-8") as f:
+        json.dump({A01: {"name": "A01"}, A28: {"name": "A28"}}, f)
+    started, state = [], {"event": False, "busy": ""}
+
+    def no_run(args, **k):
+        assert args[0] not in ("pkill",), args
+        return types.SimpleNamespace(stdout="" if k.get("text") else b"", stderr="", returncode=1)
+    fake = types.SimpleNamespace(Popen=lambda args, **k: started.append(args), run=no_run, DEVNULL=subprocess.DEVNULL)
+    names = [n for n in dir(W) if n.isupper() and isinstance(getattr(W, n), str) and os.path.isabs(getattr(W, n))
+             and getattr(W, n).endswith((".log", ".stop", ".pause", ".json"))]
+    patches = [patch.object(W, n, os.path.join(d, n + os.path.splitext(getattr(W, n))[1])) for n in names]
+    patches += [patch.object(W, "BOND_ACCOUNTS", acc), patch.object(W, "subprocess", fake), patch.object(W, "accounts_busy", lambda: {}),
+                patch.object(W, "event_running", lambda: state["event"]), patch.object(W, "farm_running", lambda: False),
+                patch.object(W, "busy_msg", lambda *a: state["busy"]), patch.object(W, "device_users", lambda: {}),
+                patch.object(W, "battle_accounts", lambda: [{"path": A01, "name": "A01", "rank": 130, "busy": ""}]),
+                patch.object(W, "stage_ended", lambda *a, **k: False)]
+    for p in patches:
+        p.start()
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), W.ConsoleHandler)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        def post(path, body):
+            c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=10)
+            c.request("POST", path, json.dumps(body).encode("utf-8"), {"Content-Type": "application/json"})
+            out = json.loads(c.getresponse().read().decode("utf-8"))
+            c.close()
+            return out
+        battle = {"stage": "event:maou", "device": "iphone8", "runs": 2, "account": A28}
+        event = {"device": "iphone8", "plan": {"maou": 2}, "account": A28}
+        base = ["--device", "iphone8", "--plan", "maou:2", "--account", A28]
+        for path, good in (("/api/battle/start", battle), ("/api/event/start", event)):
+            def ok(body, want):
+                n = len(started)
+                r = post(path, body)
+                assert r["ok"] is True and len(started) == n + 1 and started[-1][1] == W.EVENT_SCRIPT and started[-1][2:] == want, (path, body, r, started[n:])
+
+            def refused(body, word=""):
+                n = len(started)
+                r = post(path, body)
+                assert r["ok"] is False and word in r["msg"] and r["msg"] and len(started) == n, (path, body, r, started[n:])
+            ok(good, base)
+            ok(dict(good, keep_phone_save=True), base + ["--keep-phone-save"])
+            ok(good, base)                                              # 上一次帶了，這一次沒帶就沒有
+            ok(dict(good, keep_phone_save=False), base)
+            ok(dict(good, keep_phone_save=None), base)
+            ok(dict(good, keep_phone_save=True, semi=True), base + ["--semi", "--keep-phone-save"])
+            for v in ("true", "", 1, 0, 1.0, [], {}):                    # 打錯的值：講清楚，不默默當成沒帶
+                refused(dict(good, keep_phone_save=v), "true 或 false")
+            refused(dict(good, keep_phone_save=True, account="best"), "階級最高")
+            for v in ("", None, 5, [A28]):
+                refused(dict(good, keep_phone_save=True, account=v), "帳號")
+            refused({k: v for k, v in dict(good, keep_phone_save=True).items() if k != "account"}, "帳號")
+            refused(dict(good, keep_phone_save=True, account="1 羈絆主力/沒有 (1)"), "找不到")
+            for dev in ("main16pm", "ipad"):
+                refused(dict(good, keep_phone_save=True, device=dev), "iPhone 7")
+            state["event"] = True                                       # 已經在跑：拒絕，而且不會殘留到下一次
+            refused(dict(good, keep_phone_save=True), "在跑")
+            refused(good, "在跑")
+            state.update(event=False, busy="iPhone 8 正在跑刷羈絆")
+            refused(dict(good, keep_phone_save=True), "刷羈絆")
+            state["busy"] = ""
+            ok(good, base)
+        n = len(started)
+        coop = {"host": "iphone7", "accounts": {"iphone8": A28, "iphone7": A01}, "two": True}
+        for path, body in (("/api/battle/start", dict(battle, coop=coop)), ("/api/battle/start", dict(battle, coop=dict(coop, keep_phone_save=True))),
+                           ("/api/battle/start", dict(battle, stage="event:lib_sweep")), ("/api/battle/start", dict(battle, stage="373")),
+                           ("/api/event/start", dict(event, plan={"lib_sweep": 1})), ("/api/event/start", dict(event, plan={"maou": 1, "lib_sweep": 1})),
+                           ("/api/training/start", {"devices": ["iphone8"]}), ("/api/bond/start", {}), ("/api/hero/start", {}),
+                           ("/api/gacha/start", {"phones": ["iphone8"]}), ("/api/assist/start", {}), ("/api/start_farm", {"runs": 1})):
+            for v in (True, "true"):
+                r = post(path, dict(body, keep_phone_save=v))
+                assert r["ok"] is False and "沿用手機存檔" in r["msg"] and len(started) == n, (path, body, v, r, started[n:])
+        assert post("/api/battle/start", dict(battle, coop=coop))["ok"] and started[-1][1] == W.COOP_SCRIPT and "--keep-phone-save" not in started[-1]
+        assert post("/api/training/start", {"devices": ["iphone8"]})["ok"] and started[-1][2:] == ["--devices", "iphone8"], started[-1]
+        # 沒有寫進任何檔案（設定、狀態、日誌）
+        for root, _, files in os.walk(d):
+            for fn in files:
+                with open(os.path.join(root, fn), encoding="utf-8") as f:
+                    body = f.read()
+                assert "keep" not in body, (fn, body)
+        assert W.battle_state()["keep_phone_save"] == ["iphone8", "iphone7"]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        th.join(5)
+        for p in patches:
+            p.stop()
+        shutil.rmtree(d)
+
+
+def _msctl_stops():
+    """真的跑 ../../msctl/msctl.py 的 Phone.switch（碰手機的方法全換成假的）→ [(名稱, 要換的帳號, 例外, 這台的狀態)]，每一種 PhoneSaveChanged 各一個。
+    不讀正式的 sync_pending.json（指到暫存檔），也不能開任何外部程式（ssh、idevice_id）。"""
+    import contextlib
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(ROOT)), "msctl"))
+    import msctl as M
+
+    class NoRun:
+        def __getattr__(self, n): raise AssertionError(f"測試不可以開外部程式（subprocess.{n}）")
+
+    @contextlib.contextmanager
+    def iso():
+        with tempfile.TemporaryDirectory() as d, patch.object(M, "SYNC_PENDING", os.path.join(d, "sync_pending.json")), \
+                patch.object(M, "subprocess", NoRun()), patch.object(M, "log", lambda *a: None):
+            yield
+
+    class P(M.Phone):
+        def __init__(self, host="iphone8", **k):
+            super().__init__(host)
+            self.k = dict(cur="", left={}, owner=None, old=set(), every=set(), synced=False, stale=False, both=False, err=None, late=None, werr=None, relerr=None, stuck=False)
+            self.k.update(k)
+            self.n = 0
+
+        def has_data10(self):
+            self.n += 1
+            if self.k["err"] or (self.k["late"] and self.n > 1):
+                raise RuntimeError(self.k["err"] or self.k["late"])
+            return True
+
+        def drop_kept(self):
+            if self.k["relerr"]:
+                raise RuntimeError(self.k["relerr"])
+
+        def _write_left(self, *a):
+            if self.k["werr"]:
+                raise RuntimeError(self.k["werr"])
+
+        def sha(self, p): return "H"
+        def account_hashes(self): return {"H": self.k["owner"]} if self.k["owner"] else {}
+        def current_account(self): return self.k["cur"], ""
+        def _state_account(self): return self.k["cur"]
+        def _left(self): return self.k["left"]
+        def _replaced_saves(self, a): return self.k["old"], self.k["every"], self.k["synced"]
+        def stale_here(self, a): return self.k["stale"]
+        def unsynced(self, a): return self.k["both"]
+        def _drop_kept_elsewhere(self, a): pass
+        def _game_open(self): return False
+        def _game_gone(self): return not self.k["stuck"]
+        def log(self, m): pass
+        def backup_unsure(self, *a, **k): pass
+        def kill_game(self): pass
+        def launch_game(self): pass
+        def _guard_unsaved(self): raise AssertionError("測試不該走到覆蓋")
+        def sh(self, *a, **k): raise AssertionError("測試不可以碰手機")
+    ssh = "iphone8 指令失敗：test -f /x\nssh: connect to host 1.2.3.4 port 22: Operation timed out"
+    long = "2 羈絆養成/" + "很長的帳號名稱" * 5 + " (010999999)"
+    cases = [  # 名稱, 狀態, 這次要換的, if_changed, 應該的 kind, 應該指到的帳號
+        ("記錄＝自己，有變動", dict(cur=A28), A28, "stop", "keep", A28), ("離開紀錄＝自己", dict(left={"account": A28, "sha": "Q"}), A28, "stop", "keep", A28),
+        ("記錄＝別人，有變動", dict(cur=A01), A28, "stop", "keep", A01), ("離開紀錄＝別人", dict(left={"account": A01, "sha": "Q"}), A28, "stop", "keep", A01),
+        ("帳號名稱很長、短原因被截斷", dict(cur=long), long, "stop", "keep", long), ("名稱很長、記錄＝別人", dict(cur=long), A28, "stop", "keep", long),
+        ("沒有記錄", {}, A28, "stop", "keep", ""), ("離開紀錄雜湊空白", dict(left={"account": A01, "sha": ""}), A28, "stop", "keep", ""),
+        ("兩台都新", dict(cur=A28, synced=True), A28, "stop", "unsure", A28), ("兩台都新（沿用）", dict(cur=A28, synced=True), A28, "keep", "unsure", A28),
+        ("沿用：手機上是別人存好的", dict(owner=A01), A28, "keep", "saved", A01), ("沿用：記錄＝自己，存檔是別人的", dict(cur=A28, owner=A01), A28, "keep", "saved", A01),
+        ("沿用：別人存好的、名稱很長", dict(owner=long), long.replace("0999", "0888"), "keep", "saved", long),
+        ("沿用：記錄＝別人", dict(cur=A01), A28, "keep", "other", A01), ("沿用：離開紀錄＝別人", dict(left={"account": A01, "sha": "Q"}), A28, "keep", "other", A01),
+        ("沿用：舊版", dict(cur=A28, old={"H"}), A28, "keep", "old", A28),
+        ("這台的是舊存檔", dict(owner=A01, stale=True), A28, "stop", "stale", A28), ("這台的是舊存檔（沿用）", dict(cur=A28, stale=True), A28, "keep", "stale", A28),
+        ("這台的是舊存檔、名稱很長", dict(owner=A01, stale=True), long, "stop", "stale", long),
+        ("兩台都有還沒同步的進度", dict(owner=A01, stale=True, both=True), A28, "stop", "unsure", A28),
+        ("兩台都有還沒同步的進度（沿用）、名稱很長", dict(cur=long, stale=True, both=True), long, "keep", "unsure", long),
+        ("遊戲關不掉", dict(owner=A01, stuck=True), A28, "stop", "unchecked", A28),
+        ("查不出（斷線）", dict(err=ssh), A28, "stop", "unchecked", A28), ("沿用：查不出", dict(err=ssh), A28, "keep", "unchecked", A28),
+        ("關遊戲後查不出", dict(late=ssh, owner=A01), A28, "stop", "unchecked", A28),
+        ("沿用：標記寫不進去", dict(cur=A28, werr=ssh), A28, "keep", "unchecked", A28), ("沿用：備份或重開失敗", dict(cur=A28, relerr=ssh), A28, "keep", "unchecked", A28)]
+    out = []
+
+    def again(k, a, m):
+        with iso():
+            return P(**k).switch(a, if_changed=m)
+    with iso():
+        for name, k, acc, mode, kind, who in cases:
+            try:
+                P(**k).switch(acc, if_changed=mode)
+            except M.PhoneSaveChanged as e:
+                out.append((name, acc, e, kind, who, lambda a, m, k=k: again(k, a, m)))
+            else:
+                raise AssertionError(f"{name}：msctl 沒有停下來")
+    return M, out
+
+
+def test_phone_save_kinds_from_real_msctl():
+    """msctl 真正產生的每一種停止原因 → runner 真正寫的最後一行 → 指揮艙的 kind、帳號、stop_code；建議要照做得通。"""
+    import inspect
+    import re as _re
+    from ms.core import runner as RN
+    M, cases = _msctl_stops()
+    src = inspect.getsource(M.Phone)
+    sites = [i for i, l in enumerate(src.splitlines()) if _re.search(r"raise (refuse|PhoneSaveChanged)\(", l)]
+    hit, codes = set(), {"keep": "phone_save_changed", "unsure": "phone_save_changed", "unchecked": "phone_save_unchecked", "stale": "phone_save_stale"}
+    for name, acc, e, kind, who, again in cases:
+        tb = e.__traceback__
+        last = None
+        while tb:
+            if tb.tb_frame.f_code.co_filename == M.__file__ and tb.tb_frame.f_code.co_name not in ("refuse",):
+                last = tb.tb_lineno
+            tb = tb.tb_next
+        hit.add(last)
+        start = f"===== 活動冒險開始：iphone8，魔王 ×1，帳號 {acc} ====="
+        log = []
+        with patch.object(RN, "END_NOTES", []):
+            RN.note_untouched("iphone8", e, log.append)
+            end = RN.end_line("活動冒險結束")
+        for body in (log, []) if "…" not in e.short else (log,):           # 停止那一行不在也要看得懂（被截斷的短原因除外）
+            r = _summary(start, *body, end=end)
+            s = r["stops"][0]
+            assert (s["kind"], s["account"], s["can_keep"]) == (kind, who, kind == "keep"), (name, e.short, s)
+            if e.both:                       # 要明寫在 STOP_KINDS，不是靠「認不得」的退路；原因要寫到人工確認
+                assert "需要人工確認" in s["why"] and any(p.search(s["why"]) for p, _ in W.STOP_KINDS), (name, s)
+            assert r["stop_code"] == codes.get(kind, "phone_save_not_kept"), (name, r)
+            assert (r["ok"], r["fail"], r["lost"]) == (0, 0, 0) and "跑完了" not in r["reason"], (name, r)
+            assert ("有變動，已停止" in r["reason"]) == (kind in ("keep", "unsure")), (name, r["reason"])
+        # 照建議做：叫人選那個帳號、勾沿用 → 真的可以沿用
+        if kind == "keep" and who:
+            assert again(who, "keep") is True, name
+        elif kind == "saved":              # 叫人不用勾直接開始 → 不會再被擋（走到「要覆蓋」那一步）
+            try:
+                again(acc, "stop")
+            except AssertionError as x:
+                assert "不該走到覆蓋" in str(x), (name, x)
+            else:
+                raise AssertionError(name)
+    # msctl 每一個會停下來的地方都要有案例（多了新的原因，這裡會提醒補）
+    assert len(sites) >= 12 and len(hit) == len(sites), (f"msctl 有 {len(sites)} 個停止點，只測到 {len(hit)} 個", sorted(hit))
+    # 認不得的原因：不建議去勾
+    for why in (f"{A28} 以後才會有的新原因", "完全沒看過的說法", f"{A28} 在某個時候有變動"):
+        r = _summary("===== 活動冒險開始：iphone8，x ×1 =====", end=f"===== 活動冒險結束（停止：iphone8 手機上的存檔沒有覆蓋、沒有開打：{why}）=====")
+        assert r["stops"][0]["kind"] == "unsure" and not r["stops"][0]["can_keep"] and r["stop_code"] == "phone_save_changed", r
+    # 12/13 的舊格式（原因在「停止」那一行，寫「上的」）
+    for why, kind, who in (("手機上的存檔有變動，可是另一台之後也打過這個帳號，兩份都是新的，分不出要留哪一份，請人工確認", "unsure", A28),
+                           (f"手機上是 {A01}，存檔在腳本上次離開後有變動（可能是你手動改了隊伍），還沒有存回", "keep", A01)):
+        r = _summary(f"===== 活動冒險開始：iphone8，x ×1，帳號 {A28} =====", f"[iphone8] 停止：iphone8 上的 {A28}：{why}。這次沒有覆蓋手機上的存檔，也沒有開打",
+                     end="===== 活動冒險結束（停止：iphone8 手機上的存檔沒有覆蓋、沒有開打；原因看上面的「停止」那一行） =====")
+        assert (r["stops"][0]["kind"], r["stops"][0]["account"]) == (kind, who), r
+    # 兩台一台有變動、一台斷線：標題用「有變動」
+    key = "手機上的存檔沒有覆蓋、沒有開打"
+    r = _summary("===== 刷羈絆開始：全自動 =====", end=f"===== 刷羈絆結束（停止：iphone8 {key}：{A28} 查不出手機上的存檔有沒有變動：timeout；iphone7 {key}：{A01} 在上次存回後有變動）=====")
+    assert r["stop_code"] == "phone_save_changed" and [s["kind"] for s in r["stops"]] == ["unchecked", "keep"], r
+
+
+def test_run_summary_skipped():
+    """輪流換帳號時跳過舊存檔（runner.note_skip）：用真正的 end_line 寫最後一行，摘要要寫跳過幾個，不當成停止或失敗。"""
+    from ms.core import runner as RN
+    e = Exception(f"iphone8 要換 {A28}：這個帳號在另一台打過，新存檔還沒同步過來，這台的是舊的。這次沒有覆蓋手機上的存檔，也沒有開打")
+    say = "跳過 {} 個（另一台打過、還沒同步）"
+
+    e2 = Exception(f"iphone8 要換 {A28}：兩台都有還沒同步的進度，分不出哪一份是新的。這次沒有覆蓋手機上的存檔，也沒有開打")
+    e2.both = True
+
+    def run(title, paths, *body, stop=None, both=()):
+        log = []
+        with patch.object(RN, "END_NOTES", []), patch.object(RN, "SKIPPED", type(RN.SKIPPED)()), patch.object(RN, "SKIPPED_BOTH", type(RN.SKIPPED_BOTH)()):
+            for x in paths:
+                RN.note_skip("iphone8", x, e2 if x in both else e, log.append)
+            if stop:
+                RN.note_end(*stop)
+            return _summary(f"===== {title.split('結束')[0]}開始：iphone8 =====", *log, *body, end=RN.end_line(title))
+    for title in ("刷羈絆結束", "訓練冒險結束", "英雄神殿檢查結束"):
+        r = run(title, [A28, A01])
+        assert (r["reason"], r["skipped"], r["stop_code"], r["fail"], r["lost"]) == ("跑完了；" + say.format(2), 2, "", 0, 0), r
+        r = run(title, [])
+        assert (r["reason"], r["skipped"]) == ("跑完了", 0), r
+    r = run("刷羈絆結束", [A28], f"[iphone7] 完成 {A01}：{{}}", "[iphone8] 1 羈絆主力 沒有剩下要刷的帳號了")     # 說明裡的「再開始」不能被當成開始行
+    assert r["ok"] == 1, r
+    assert r["reason"] == "1 羈絆主力 沒有剩下要刷的帳號了；" + say.format(1), r
+    r = run("改暱稱結束：遊戲內已改 3 / 10", [A28])
+    assert r["reason"] == "遊戲內已改 3 / 10；" + say.format(1) and r["ok"] is None, r
+    r = run("訓練冒險結束", [A28], stop=("iphone7", f"手機上的存檔沒有覆蓋、沒有開打：{A01} 在上次存回後有變動"))
+    assert r["stop_code"] == "phone_save_changed" and len(r["stops"]) == 1 and r["skipped"] == 1 and say.format(1) in r["reason"], r
+    # 其中幾個兩台都有還沒同步的進度：要寫出需要人工確認；有別的停止原因、自己有統計的結束行也一樣
+    more = "跳過 2 個（另一台打過、還沒同步；其中 1 個兩台都有還沒同步的進度，需要人工確認）"
+    r = run("刷羈絆結束", [A28, A01], both=(A01,))
+    assert (r["reason"], r["skipped"], r["skipped_both"], r["stop_code"], r["fail"]) == ("跑完了；" + more, 2, 1, "", 0), r
+    r = run("任選徽章結束：今天領到 3、先前已領 0", [A28, A01], both=(A01,), stop=("iphone7", f"手機上的存檔沒有覆蓋、沒有開打：{A01} 在上次存回後有變動"))
+    assert r["stop_code"] == "phone_save_changed" and (r["skipped"], r["skipped_both"]) == (2, 1) and r["reason"].endswith("今天領到 3、先前已領 0；" + more), r
+    assert run("刷羈絆結束", [A28])["skipped_both"] == 0
+
+
+def test_no_phone_end_line():
+    """英雄神殿檢查、任選徽章沒接到手機：真的跑 main（手機、外部程式、日誌全換假的），要有結束行，摘要寫沒有接上手機。"""
+    import gacha_signin as G
+    import hero_check as H
+
+    def no_run(a, *_, **__):
+        assert a[0] == "pgrep", f"測試不可以開外部程式：{a}"
+        return type("R", (), {"returncode": 1, "stdout": ""})()
+    for mod, reach in ((H, (H.R, "phone_reachable")), (G, (G, "reachable"))):
+        with tempfile.TemporaryDirectory() as d, patch.object(mod, "LOG", os.path.join(d, "x.log")), patch.object(mod, "STOPFILE", os.path.join(d, "x.stop")), \
+                patch.object(mod, "OUT", os.path.join(d, "out"), create=True), patch.object(mod, "subprocess", type("S", (), {"run": staticmethod(no_run)})), \
+                patch.object(*reach, lambda n: False), patch.object(mod, "STOP", threading.Event()) as ev, patch.object(sys, "argv", ["x.py"]), \
+                patch.object(mod.R, "END_NOTES", []), patch.object(mod.R, "SKIPPED", []), patch.object(mod.R, "SKIPPED_BOTH", []):
+            try:
+                mod.main()
+            finally:
+                ev.set()
+                for t in threading.enumerate():       # 看停止檔的執行緒：換回正式的 STOP 之前先讓它結束
+                    if t.name.endswith("(watch)"):
+                        t.join(5)
+                        assert not t.is_alive(), t.name
+            r = W.run_summary(mod.LOG, False)
+            assert (r["stop_code"], r["reason"], r["ok"]) == ("", "沒有接上手機", None), (mod.__name__, r)
+
+
+def test_run_summary_no_end():
+    """最後一次有開始、沒有結束，又沒有在跑：寫「上次沒有正常結束」，不再顯示更早那一輪的結果。"""
+    d = tempfile.mkdtemp()
+    p = os.path.join(d, "x.log")
+    L = [f"[2026-12-14 10:20:00] ===== 活動冒險開始：iphone8，x ×2，帳號 {A28} =====",
+         f"[2026-12-14 10:20:30] ===== 活動冒險結束（停止：iphone8 手機上的存檔沒有覆蓋、沒有開打：{A28} 在上次存回後有變動）=====",
+         f"[2026-12-14 11:00:00] ===== 活動冒險開始：iphone8，x ×2，帳號 {A28} =====",
+         f"[2026-12-14 11:05:00] [iphone8] 帳號 {A28} 完成：打了 2/2 場", "Traceback (most recent call last):"]
+
+    def run(n, running=False):
+        with open(p, "w", encoding="utf-8") as f:
+            f.write("\n".join(L[:n]) + "\n")
+        return W.run_summary(p, running)
+    try:
+        assert run(2)["stop_code"] == "phone_save_changed"
+        r = run(5)
+        assert (r["stop_code"], r["reason"], r["end"], r["stops"], r["ok"], r["task"]) == ("no_end", "上次沒有正常結束", "12-14 11:05", [], 1, "solo"), r
+        assert run(5, True) is None                         # 正在跑：照舊不顯示
+        asked = []                                          # 剛啟動：查的時候還沒有、讀日誌時已經有開始行 → 再查一次在跑，不寫「沒有正常結束」
+        assert W.run_summary(p, False, lambda: asked.append(1) or True) is None and asked == [1]
+        assert W.run_summary(p, False, lambda: False)["stop_code"] == "no_end"
+        with open(os.path.join(ROOT, "web_console.py"), encoding="utf-8") as f:
+            calls = [c for c in ast.walk(ast.parse(f.read())) if isinstance(c, ast.Call) and getattr(c.func, "id", "") == "run_summary"]
+        assert len(calls) >= 6 and all(len(c.args) == 3 for c in calls), [(c.lineno, len(c.args)) for c in calls]      # 每個呼叫的地方都要帶重查
+        L.append("[2026-12-14 11:06:00] ===== 活動冒險結束 =====")
+        r = run(6)
+        assert (r["stop_code"], r["reason"]) == ("", "跑完了"), r
+        L[:] = ["[2026-12-14 11:00:00] ===== 刷羈絆開始：全自動 =====", "[2026-12-14 11:00:05] [iphone8] ===== 帳號 1 羈絆主力/開始結束 (1)（x / 1）=====",
+                "[2026-12-14 11:01:00] [iphone8] 未預期的錯誤：x"]
+        r = run(3)
+        assert r["stop_code"] == "no_end" and r["reason"] == "上次沒有正常結束；程式出錯停下", r
+    finally:
+        shutil.rmtree(d)
+
+
+# ---------- 前端：用 node 執行 console.html 整支腳本（假的 DOM、假的 fetch），按真的按鈕 ----------
+DOM_JS = r"""
+const vm = require('vm'), fs = require('fs');
+const IN = JSON.parse(fs.readFileSync(0, 'utf8'));
+const VOID = new Set('input img br meta link hr circle path use line rect polyline'.split(' '));
+class El {
+  constructor(tag, attrs, parent) {
+    this.tagName = tag.toUpperCase(); this.attrs = attrs; this.parent = parent; this.children = []; this.dataset = {}; this.L = {};
+    this.style = new Proxy({setProperty() {}}, {get: (o, k) => o[k] ?? ''});
+    this.hidden = 'hidden' in attrs; this.disabled = 'disabled' in attrs; this.checked = 'checked' in attrs; this.id = attrs.id || '';
+    this._html = ''; this._text = ''; this._value = attrs.value ?? ''; this.clientWidth = this.clientHeight = 300; this.width = 552; this.height = 1200;
+    for (const k in attrs) if (k.startsWith('data-')) this.dataset[k.slice(5).replace(/-(\w)/g, (_, c) => c.toUpperCase())] = attrs[k];
+    const cls = new Set((attrs.class || '').split(/\s+/).filter(Boolean)); this.cls = cls;
+    this.classList = {add: (...c) => c.forEach(x => cls.add(x)), remove: (...c) => c.forEach(x => cls.delete(x)), contains: c => cls.has(c),
+      toggle: (c, on) => { on = on === undefined ? !cls.has(c) : !!on; on ? cls.add(c) : cls.delete(c); return on; }};
+  }
+  get className() { return [...this.cls].join(' '); } set className(v) { this.cls.clear(); String(v).split(/\s+/).filter(Boolean).forEach(x => this.cls.add(x)); }
+  get innerHTML() { return this._html; }
+  set innerHTML(h) {
+    this._html = String(h); this._text = this._html.replace(/<[^>]*>/g, ''); this.children = [];
+    let at = this;
+    for (const m of this._html.matchAll(/<(\/?)([a-zA-Z][\w-]*)((?:"[^"]*"|[^">])*?)(\/?)>([^<]*)/g)) {
+      const tag = m[2].toLowerCase();
+      if (m[1]) { let e = at; while (e !== this && e.tagName !== tag.toUpperCase()) e = e.parent; if (e !== this) at = e.parent; continue; }
+      const attrs = {}; for (const x of m[3].matchAll(/([\w-]+)(?:="([^"]*)")?/g)) attrs[x[1]] = x[2] ?? '';
+      const e = new El(tag, attrs, at); e._text = m[5]; at.children.push(e); if (!m[4] && !VOID.has(tag)) at = e;
+    }
+    if (this.tagName === 'SELECT') this._value = this.options.length ? this.options[0]._value : '';
+  }
+  get textContent() { return this._text; } set textContent(t) { this._text = this._html = String(t); this.children = []; }
+  get options() { return this.querySelectorAll('option'); }
+  get value() { return this._value; }
+  set value(v) { v = String(v); this._value = this.tagName !== 'SELECT' || this.options.some(o => o._value === v) ? v : ''; }
+  get parentElement() { return this.parent || null; }
+  appendChild(c) { c.remove(); c.parent = this; this.children.push(c); return c; } append(...c) { c.forEach(x => typeof x === 'object' && this.appendChild(x)); } remove() { if (this.parent) { this.parent.children = this.parent.children.filter(x => x !== this); this.parent = null; } } insertBefore(c) { return this.appendChild(c); }
+  prepend(...c) { this.append(...c); } before() {} after() {} replaceWith() {} insertAdjacentHTML() {}
+  replaceChildren(...c) { this.children = []; this.append(...c); }
+  setAttribute(k, v) { this.attrs[k] = String(v); } getAttribute(k) { return this.attrs[k] ?? null; } removeAttribute(k) { delete this.attrs[k]; } hasAttribute(k) { return k in this.attrs; }
+  addEventListener(t, f) { (this.L[t] = this.L[t] || []).push(f); } removeEventListener() {}
+  fire(t) { const e = {target: this, type: t, stopPropagation() {}, preventDefault() {}}; if (typeof this['on' + t] === 'function') this['on' + t](e); (this.L[t] || []).forEach(f => f(e)); }
+  click() { if (!this.disabled) this.fire('click'); }
+  focus() {} blur() {} close() { this.open = false; } showModal() { this.open = true; } contains() { return false; } scrollIntoView() {}
+  getBoundingClientRect() { return {left: 0, top: 0, right: 300, bottom: 300, width: 300, height: 300}; }
+  getContext() { return new Proxy({}, {get: (o, k) => k in o ? o[k] : k === 'measureText' ? () => ({width: 10}) : () => ({addColorStop() {}}), set: (o, k, v) => { o[k] = v; return true; }}); }
+  walk() { return this.children.flatMap(c => [c, ...c.walk()]); }
+  one(sel) {            // 一段沒有空格的選擇器
+    for (const m of sel.matchAll(/:not\(([^)]*)\)|:checked|:disabled|\[([\w-]+)(?:="([^"]*)")?\]|#([\w-]+)|\.([\w-]+)|^([\w-]+)|:[\w-]+(?:\([^)]*\))?/g)) {
+      const [a, not, at, av, id, c, tag] = m;
+      if (not !== undefined) { if (this.one(not)) return false; } else if (a === ':checked') { if (!this.checked) return false; } else if (a === ':disabled') { if (!this.disabled) return false; }
+      else if (at) { if (!(at in this.attrs) || (av !== undefined && this.attrs[at] !== av)) return false; } else if (id) { if (this.id !== id) return false; }
+      else if (c) { if (!this.cls.has(c)) return false; } else if (tag) { if (this.tagName !== tag.toUpperCase()) return false; }
+    }
+    return true;
+  }
+  matches(sel) {
+    return sel.split(',').some(s => { const p = s.trim().split(/\s*>\s*|\s+/); if (!this.one(p.pop())) return false; let e = this.parent; while (p.length && e) { if (e.one(p[p.length - 1])) p.pop(); e = e.parent; } return !p.length; });
+  }
+  closest(sel) { let e = this; while (e && !e.matches(sel)) e = e.parent; return e || null; }
+  querySelectorAll(sel) { return this.walk().filter(e => e.matches(sel)); } querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+}
+const build = (n, p) => { const e = new El(n[0], n[1], p); e.children = n[2].map(c => build(c, e)); if (e.tagName === 'SELECT' && e.children.length) e._value = e.children[0]._value; return e; };
+const root = build(IN.tree, null), find = id => root.walk().find(e => e.id === id) || null;
+const D = root.matches('html') ? root : root.querySelector('html'), doc = new El('#document', {}, null);
+Object.assign(doc, {documentElement: D, body: root.querySelector('body'), activeElement: null, createElement: t => new El(t, {}, null), createElementNS: (n, t) => new El(t, {}, null),
+  getElementById: find, querySelector: s => root.querySelector(s), querySelectorAll: s => root.querySelectorAll(s), visibilityState: 'visible'});
+const LS = {...IN.ls}, POSTS = [], WL = {}, reply = {mode: 'ok'}, state = IN.state;
+const json = o => ({ok: true, status: 200, headers: {get: () => null}, json: async () => JSON.parse(JSON.stringify(o)), blob: async () => ({})});
+let release = () => {};
+const fetch = async (url, o) => {
+  if (o && o.method === 'POST') {
+    if (url !== '/api/battle/start') return json({ok: true});
+    POSTS.push(JSON.parse(o.body));
+    if (reply.mode === 'network') throw new TypeError('Failed to fetch');
+    if (reply.mode === 'hang') await new Promise(r => { release = r; });
+    return json(reply.mode === 'refuse' ? {ok: false, msg: '已經有戰鬥任務在跑，先停掉它'} : {ok: true});
+  }
+  const u = url.split('?')[0];
+  if (u === '/api/battle/state') return json(state);
+  if (u in IN.get) return json(IN.get[u]);
+  throw new TypeError('測試沒有這個網址 ' + u);
+};
+class Opt extends El { constructor(t, v) { super('option', {value: v === undefined ? t : v}, null); this.textContent = t; } }
+class Img extends El { constructor() { super('img', {}, null); } }
+const ctx = {document: doc, console, fetch, localStorage: {getItem: k => k in LS ? LS[k] : null, setItem: (k, v) => { LS[k] = String(v); }, removeItem: k => { delete LS[k]; }},
+  setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {}, requestAnimationFrame: () => 0, cancelAnimationFrame() {}, Image: Img, Option: Opt, devicePixelRatio: 1, innerWidth: 1280, innerHeight: 900,
+  getComputedStyle: () => new Proxy({}, {get: (o, k) => k === 'getPropertyValue' ? () => '' : ''}), matchMedia: () => ({matches: false, addEventListener() {}}), URL: {createObjectURL: () => '', revokeObjectURL() {}},
+  ResizeObserver: class { observe() {} }, createImageBitmap: async () => ({}), addEventListener: (t, f) => (WL[t] = WL[t] || []).push(f), location: {reload() {}}, confirm: () => true, alert() {}, navigator: {}, performance: {now: () => 0}};
+ctx.window = ctx; vm.createContext(ctx);
+const errs = []; process.on('unhandledRejection', e => errs.push(String(e && e.stack || e)));
+const run = code => vm.runInContext(code, ctx), tickQ = async () => { for (let i = 0; i < 60; i++) await new Promise(r => setImmediate(r)); };
+const $ = find, q = s => root.querySelector(s), out = [];
+const check = (n, ok, x) => out.push([n, !!ok, ok ? '' : JSON.stringify(x === undefined ? null : x)]);
+const on = () => [$('keepPhone').checked, run('keepPhone')], off = n => check(n, !on()[0] && !on()[1], on());
+const pick = v => { $('batAcc').value = v; $('batAcc').fire('change'); };
+const tick = v => { if ($('keepPhone').disabled) return; $('keepPhone').checked = v === undefined ? !$('keepPhone').checked : v; $('keepPhone').fire('change'); };
+const start = async () => { const n = POSTS.length; run('toggleRun()'); await tickQ(); return POSTS.slice(n); };
+const flag = p => p.map(x => x.keep_phone_save === true), A = IN.A28, B = IN.A01;
+const fresh = async () => { reply.mode = 'ok'; state.event.running = false; q('#tabs button[data-page="battle"]').click(); q('#scenSeg button[data-s="farm"]').click(); q('#coopSeg button[data-c="0"]').click(); q('#batDevs .dchip[data-d="iphone8"]').click(); await run('batPoll()'); pick(A); if (on()[0]) tick(false); };
+(async () => {
+  run(IN.script); await tickQ(); await fresh();
+  check('整支腳本跑得起來、選得到帳號', $('batAcc').value === A && !$('keepRow').hidden && !$('keepPhone').disabled, [$('batAcc').value, $('keepRow').hidden, $('keepPhone').disabled]);
+  off('預設沒勾');
+  tick(); check('勾選：畫面和變數一致', on()[0] && on()[1], on());
+  let p = await start(); check('勾選後開始：帶一次', JSON.stringify(flag(p)) === '[true]' && p[0].account === A && p[0].device === 'iphone8', p); off('成功後歸零');
+  p = await start(); check('下一次開始：不帶', p.length === 1 && !('keep_phone_save' in p[0]), p);
+  for (const [m, n] of [['refuse', '被拒絕'], ['network', '網路錯誤']]) {
+    await fresh(); tick(); reply.mode = m; p = await start(); check(n + '：這次有帶', JSON.stringify(flag(p)) === '[true]', p); off(n + '後歸零');
+    reply.mode = 'ok'; p = await start(); check(n + '後再開始：不帶', p.length === 1 && !('keep_phone_save' in p[0]), p);
+  }
+  await fresh(); tick(); tick(); off('取消勾選'); p = await start(); check('取消勾選後開始：不帶', p.length === 1 && !('keep_phone_save' in p[0]), p);
+  // 連點
+  await fresh(); tick(); reply.mode = 'hang'; let n = POSTS.length; run('toggleRun(); toggleRun();'); await tickQ();
+  check('連點兩下只送一次', JSON.stringify(flag(POSTS.slice(n))) === '[true]', POSTS.slice(n)); off('送出去還沒回應就已經歸零');
+  tick(); release(); await tickQ(); off('等待回應時又勾：回應後一樣歸零'); reply.mode = 'ok';
+  p = await start(); check('回應後可以再開始', p.length === 1, p);
+  // 換帳號、裝置、情境：平常
+  for (const [name, go, back] of [['帳號', () => pick(B), () => pick(A)], ['裝置', () => q('#batDevs .dchip[data-d="iphone7"]').click(), () => q('#batDevs .dchip[data-d="iphone8"]').click()],
+      ['情境', () => q('#scenSeg button[data-s="sweep"]').click(), () => q('#scenSeg button[data-s="farm"]').click()], ['人數', () => q('#coopSeg button[data-c="2"]').click(), () => q('#coopSeg button[data-c="0"]').click()],
+      ['分頁', () => q('#tabs button[data-page="daily"]').click(), () => q('#tabs button[data-page="battle"]').click()]]) {
+    await fresh(); tick(); check(`換${name}前有勾`, on()[0], on()); go(); off(`換${name}歸零`); back(); off(`換${name}再換回來不會恢復`); p = await start(); check(`換${name}後開始：不帶`, !flag(p).includes(true), p);
+  }
+  // 換帳號、裝置的處理本身就要歸零，不能只靠重畫（重畫被換成空的也一樣）
+  run('var _pb = paintBattle, _pk = paintKeep');
+  for (const [name, go, back] of [['帳號', () => pick(B), () => pick(A)], ['裝置', () => q('#batDevs .dchip[data-d="iphone7"]').click(), () => q('#batDevs .dchip[data-d="iphone8"]').click()]]) {
+    await fresh(); tick(); run('paintBattle = () => {}'); go(); back(); check(`換${name}：不靠重畫也歸零`, run('keepPhone') === false, on()); run('paintBattle = _pb');
+  }
+  // 程式自己改了裝置／帳號、還沒重畫：送出前要再核對
+  for (const [name, code] of [['裝置', "batDev = 'iphone7'"], ['帳號', `document.getElementById('batAcc').value = ${JSON.stringify(B)}`]]) {
+    await fresh(); tick(); run(code); p = await start(); check(`勾選後${name}被改掉：不送`, p.length === 0, p); off(`勾選後${name}被改掉：歸零`);
+  }
+  // 重繪、上一頁、別處開始跑
+  await fresh(); tick(); run("batDev = 'iphone7'; paintBattle()"); off('重畫發現裝置變了就歸零');
+  await fresh(); tick(); await run('batPoll()'); check('平常輪詢不會把勾選弄掉', on()[0] && on()[1], on());
+  $('keepPhone').checked = false; run('paintKeep()'); check('畫面被改掉會照變數畫回來', on()[0] && on()[1], on());
+  (WL.pageshow || []).forEach(f => f({persisted: true})); off('上一頁回來（pageshow）歸零');
+  $('keepPhone').checked = true; (WL.pageshow || []).forEach(f => f({persisted: false})); off('瀏覽器自己還原勾選：畫回沒勾');
+  await fresh(); tick(); state.event.running = true; await run('batPoll()'); off('有任務開始跑就歸零'); check('執行中不能勾', $('keepPhone').disabled);
+  // 不能勾的情況
+  await fresh(); pick('best'); check('階級最高：看得到、不能勾', !$('keepRow').hidden && $('keepPhone').disabled, [$('keepRow').hidden, $('keepPhone').disabled]);
+  $('keepPhone').checked = true; $('keepPhone').fire('change'); off('階級最高：硬勾也沒用'); p = await start(); check('階級最高開始：不帶', p.length === 1 && !('keep_phone_save' in p[0]), p);
+  for (const d of ['main16pm', 'ipad']) { await fresh(); q(`#batDevs .dchip[data-d="${d}"]`).click(); check(d + '：不顯示', $('keepRow').hidden); }
+  await fresh(); const cap = state.keep_phone_save; delete state.keep_phone_save; await run('batPoll()'); check('伺服器是舊版：不顯示', $('keepRow').hidden); state.keep_phone_save = cap;
+  check('瀏覽器儲存沒有這個值', !/keep|沿用/i.test(JSON.stringify(LS)), LS);
+  // 停止提示：後端 run_summary 的結果 → 畫面上的字
+  await fresh();
+  for (const c of IN.hints) {
+    q('#scenSeg button[data-s="farm"]').click(); pick(c.acc); state.last_event = c.last; await run('batPoll()'); const t = $('evEnd').textContent;
+    check('提示：' + c.name, c.want.every(x => t.includes(x)) && c.no.every(x => !t.includes(x)), t);
+    run(`paintEnd('bdEnd', ${JSON.stringify(c.last)}, false)`); check('每日頁提示：' + c.name, c.want.filter(x => !x.startsWith('要用手機')).every(x => $('bdEnd').textContent.includes(x)), $('bdEnd').textContent);
+  }
+  const sk = IN.hints.find(c => c.name === '只有跳過').last, hero = h => { run(`bdBoard = ${JSON.stringify(h)}; bdPaintBoard({accounts: [], devices: [], training: {accounts: []}, hero: {running: false, accounts: [], last: ${JSON.stringify(sk)}}}, new Set())`); return $('heroEnd').textContent; };
+  check('英雄神殿的帳號紀錄寫上次結果和跳過幾個', hero('hero').includes('結束：跑完了；跳過 2 個（另一台打過、還沒同步）'), $('heroEnd').textContent); check('切到訓練冒險就不顯示神殿的', hero('train') === '', $('heroEnd').textContent);
+  check('沒有漏接的錯誤', !errs.length, errs);
+  process.stdout.write(JSON.stringify(out));
+})().catch(e => { console.error(e); process.exit(2); });
+"""
+
+
+def _html_tree(html):
+    """console.html → [標籤, 屬性, 子元素]（給假的 DOM 用）。"""
+    from html.parser import HTMLParser
+    void = {"input", "img", "br", "meta", "link", "hr", "circle", "path", "use", "line", "rect", "polyline"}
+
+    class P(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.root = ["root", {}, []]
+            self.st = [self.root]
+
+        def handle_starttag(self, tag, attrs):
+            n = [tag, {k: v or "" for k, v in attrs}, []]
+            self.st[-1][2].append(n)
+            if tag not in void:
+                self.st.append(n)
+
+        def handle_startendtag(self, tag, attrs):
+            self.st[-1][2].append([tag, {k: v or "" for k, v in attrs}, []])
+
+        def handle_endtag(self, tag):
+            for i in range(len(self.st) - 1, 0, -1):
+                if self.st[i][0] == tag:
+                    del self.st[i:]
+                    break
+    p = P()
+    p.feed(html)
+    return p.root
+
+
+def test_keep_phone_save_frontend_behaviour():
+    """把 console.html 的整支腳本放進 node 跑（假的 DOM 和 fetch），真的去勾、按開始、換帳號、換裝置。沒有 node 就算失敗，不略過。"""
+    node = shutil.which("node")
+    assert node, "需要 node 才能測前端的「沿用手機存檔」；找不到 node，這一項沒有測到"
+    html = open(os.path.join(ROOT, "console.html"), encoding="utf-8").read()
+    a = html.index("<script>") + len("<script>")
+    key = "手機上的存檔沒有覆蓋、沒有開打"
+    last = lambda note, acc=A28, kind="活動冒險", head="：iphone8，x ×1": _summary(f"===== {kind}開始{head}，帳號 {acc} =====", end=f"===== {kind}結束（停止：{note}）=====")
+    tick_it = "勾「沿用手機存檔」再開始"
+    no_end = tempfile.mkdtemp()
+    with open(os.path.join(no_end, "x.log"), "w", encoding="utf-8") as f:
+        f.write("[2026-12-14 11:00:00] ===== 活動冒險開始：iphone8，x ×1 =====\n")
+    hints = [
+        {"name": "有變動、選的就是這個帳號", "acc": A28, "last": last(f"iphone8 {key}：{A28} 在上次存回後有變動"), "want": ["手機存檔有變動，已停止", "iPhone 8・A28", "要用手機上現在的隊伍，" + tick_it], "no": ["跑完了"]},
+        {"name": "有變動的是別的帳號", "acc": A28, "last": last(f"iphone8 {key}：{A01} 在上次存回後有變動，這次要換的是 {A28}"), "want": ["手機存檔有變動，已停止", "iPhone 8、A01，" + tick_it], "no": []},
+        {"name": "手機上是 A01、已經存好", "acc": A28, "last": last(f"iphone8 {key}：{A28} 手機上現在的存檔是 {A01}，不能當成這個帳號沿用"),
+         "want": ["不能沿用手機存檔，已停止", "手機上是 A01、已經存好，不用勾，直接開始"], "no": [tick_it, "有變動，已停止"]},
+        {"name": "記錄是別的帳號", "acc": A28, "last": last(f"iphone8 {key}：{A28} 帳號記錄寫的是 {A01}，不能確定手機上的存檔是這個帳號，不能沿用"), "want": ["手機上是 A01，不用勾，直接開始"], "no": [tick_it]},
+        {"name": "斷線", "acc": A28, "last": last(f"iphone8 {key}：{A28} 查不出手機上的存檔有沒有變動：ssh timeout"), "want": ["手機存檔沒查成功，已停止", "先檢查手機的連線"], "no": [tick_it, "有變動，已停止"]},
+        {"name": "這台的是舊存檔", "acc": A28, "last": last(f"iphone8 {key}：{A28} 在另一台打過、新存檔還沒同步過來；兩台都接上再開始"),
+         "want": ["這台的存檔是舊的，已停止", "把兩台手機都接上再開始，會先自動同步"], "no": [tick_it, "有變動，已停止"]},
+        {"name": "有停也有跳過", "acc": A28, "last": _summary("===== 訓練冒險開始：iphone8 =====", end=f"===== 訓練冒險結束，跳過 2 個帳號（另一台打過、新存檔還沒同步過來；兩台都接上再開始）（停止：iphone8 {key}：{A28} 在上次存回後有變動）====="),
+         "want": ["手機存檔有變動，已停止", "跳過 2 個（另一台打過、還沒同步）"], "no": []},
+        {"name": "只有跳過", "acc": A28, "last": _summary("===== 訓練冒險開始：iphone8 =====", end="===== 訓練冒險結束，跳過 2 個帳號（另一台打過、新存檔還沒同步過來；兩台都接上再開始）====="),
+         "want": ["結束：跑完了；跳過 2 個（另一台打過、還沒同步）"], "no": ["已停止"]},
+        {"name": "認不得的原因", "acc": A28, "last": last(f"iphone8 {key}：{A28} 以後才有的原因"), "want": ["先不要沿用", "需要人工確認"], "no": [tick_it]},
+        {"name": "兩台都有還沒同步的進度", "acc": A28, "last": last(f"iphone8 {key}：{A28} 兩台都有還沒同步的進度，分不出哪一份是新的，需要人工確認"),
+         "want": ["A28", "兩台都有還沒同步的進度", "先不要沿用，需要人工確認"], "no": [tick_it, "兩台手機都接上", "直接開始"]},
+        {"name": "有停也有跳過、其中有要人工確認的", "acc": A28, "last": _summary("===== 訓練冒險開始：iphone8 =====", end=f"===== 訓練冒險結束，跳過 2 個帳號（另一台打過、新存檔還沒同步過來；兩台都接上再開始；其中 1 個兩台都有還沒同步的進度，需要人工確認）（停止：iphone8 {key}：{A28} 在上次存回後有變動）====="),
+         "want": ["跳過 2 個（另一台打過、還沒同步；其中 1 個兩台都有還沒同步的進度，需要人工確認）"], "no": []},
+        {"name": "連線", "acc": A28, "last": last(f"iphone8 {key}：{A28} 在上次存回後有變動", head="（2 台連線）：房主 iphone7"), "want": ["多台連線不能沿用", tick_it], "no": []},
+        {"name": "沒有正常結束", "acc": A28, "last": W.run_summary(os.path.join(no_end, "x.log"), False), "want": ["12-14 11:00", "上次沒有正常結束"], "no": ["結束：", "存檔"]},
+        {"name": "正常跑完", "acc": A28, "last": _summary("===== 活動冒險開始：iphone8，x ×1 =====", end="===== 活動冒險結束 ====="), "want": ["結束：跑完了"], "no": ["存檔"]}]
+    shutil.rmtree(no_end)
+    stages = [dict(s, ended=False) for s in W.event_stage_list()]
+    accs = [{"path": A01, "name": "A01", "rank": 130, "busy": ""}, {"path": A28, "name": "A28", "rank": 117, "busy": ""}]
+    with patch.object(W, "event_running", lambda: False), patch.object(W, "farm_running", lambda: False), patch.object(W, "usb_ids", lambda: []), \
+         patch.object(W, "device_users", lambda: {}), patch.object(W, "battle_accounts", lambda: accs), patch.object(W, "EVENT_LOG", "/nonexistent/event.log"):
+        state = W.battle_state()
+    data = {"tree": _html_tree(html[:a]), "script": html[a:html.index("</script>", a)], "ls": {"ms_scen": "farm", "ms_bat_dev": "iphone8", "ms_page": "battle"},
+            "state": state, "get": {"/api/config": {}, "/api/stages": stages, "/api/physics": W.physics_constants(), "/api/live/status": {"available": False}},
+            "A28": A28, "A01": A01, "hints": hints}
+    r = subprocess.run([node, "-e", DOM_JS], input=json.dumps(data), capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0 and r.stdout, (r.returncode, r.stderr[-1500:])
+    rows = json.loads(r.stdout)
+    bad = [(n, x) for n, ok, x in rows if not ok]
+    assert len(rows) >= 75 and not bad, (len(rows), bad)
+
+
+def test_keep_phone_save_frontend_static():
+    """原始碼：勾選不寫進任何儲存；開關用鍵盤走得到；說明看得見（不只放在 title）。"""
+    import re as _re
+    html = open(os.path.join(ROOT, "console.html"), encoding="utf-8").read()
+    for l in html.splitlines():
+        if _re.search(r"store\.set|stLS\(|localStorage|sessionStorage|document\.cookie|/api/config|patch\(", l):
+            assert not _re.search(r"keep(Phone|Ctx|_phone_save)|沿用", l), l
+    box = _re.search(r"<input[^>]*id=\"keepPhone\"[^>]*>", html).group(0)
+    assert 'autocomplete="off"' in box and not _re.search(r"\schecked", box), box
+    css = _re.search(r"\.switch input \{([^}]*)\}", html).group(1)
+    assert "display: none" not in css and "visibility" not in css and ".switch input:focus-visible + i {" in html, css
+    assert "另一台打過" in _js_func(html, "paintKeep")
+    codes = {W.STOP_PHONE_SAVE, W.STOP_PHONE_UNCHECKED, W.STOP_PHONE_NOT_KEPT, W.STOP_PHONE_STALE}
+    assert set(_re.findall(r"(phone_save_\w+): '", html[html.index("const SAVE_STOP_TITLE"):html.index("const isSaveStop")])) == codes == set(W.STOP_TEXT)
+    kinds = {k for _, k in W.STOP_KINDS} | {"unsure"}
+    blk = html[html.index("const SAVE_HINT = {"):html.index("function saveStopHints")]
+    assert set(_re.findall(r"^  (\w+): ", blk, _re.M)) | {"keep"} == kinds, blk
 
 
 def main():

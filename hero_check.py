@@ -11,6 +11,7 @@
   python3 hero_check.py                  兩台一起跑 2 羈絆養成 全部
   python3 hero_check.py --recheck        重看還沒開放的（進度高的先看）；看到開放就自動加進刷羈絆名單
 停止：建立 hero_check.stop 檔。
+手機上有還沒存回的變動（例如你手動換了隊伍）：那一台停下來，不覆蓋、不換下一個帳號。
 """
 import datetime
 import json
@@ -28,6 +29,7 @@ import account_runner as R
 import bond_screens as S
 import training_screens as T
 from bond_devices import MSCTL_DIR, open_device
+from ms.core import cli as CLI
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RESULT = os.path.join(HERE, "hero_check.json")
@@ -243,6 +245,8 @@ def phone_loop(dev, once: bool) -> None:
         return None
 
     def on_fail(rec, e):
+        if getattr(e, "untouched", False):       # 手機上的存檔沒有覆蓋、沒檢查：結果不寫（原因由 runner 記）
+            return "fatal"
         tried[rec["path"]] = tried.get(rec["path"], 0) + 1
         log(f"[{dev.name}] 失敗：{e}（關遊戲、不存回）")
         mark(rec, status="failed", reason=str(e))
@@ -253,10 +257,15 @@ def phone_loop(dev, once: bool) -> None:
             CLAIMED.discard(rec["path"])
 
     R.run_small_accounts(dev, claim=lambda: claim(tried), release=release, play=run_account, unclaim=unclaim,
-                         on_ok=on_ok, on_fail=on_fail, log=log, stopped=STOP.is_set, stop_all=STOP.set, once=once)
+                         on_ok=on_ok, on_fail=on_fail, log=log, stopped=STOP.is_set, stop_all=STOP.set, once=once, skip_stale=True)
+
+
+def check_args(args: List[str]) -> None:
+    CLI.check(args, ("--phones", "--only"), ("--once", "--recheck"))
 
 
 def main() -> None:
+    check_args(sys.argv[1:])
     once = "--once" in sys.argv
     RECHECK[0] = "--recheck" in sys.argv
     if "--only" in sys.argv:
@@ -282,6 +291,7 @@ def main() -> None:
     phones = [n for n in SMALLS if n in want and R.phone_reachable(n)]
     log(f"===== 英雄神殿檢查開始：{'、'.join(phones) or '沒有手機'}；待檢查 {len(todo())} 個 =====")
     if not phones:
+        log(R.end_line("英雄神殿檢查結束：沒有接上手機"))      # 沒有結束行，指揮艙會寫「上次沒有正常結束」
         return
     import msctl
     msctl.sync_pending(log_fn=log)
@@ -292,14 +302,15 @@ def main() -> None:
         t.start()
     for t in threads:
         t.join()
-    log("===== 英雄神殿檢查結束 =====")
+    log(R.end_line("英雄神殿檢查結束"))
 
 
 def _guard(dev, once):
     try:
         phone_loop(dev, once)
-    except Exception:
+    except Exception as e:
         log(f"[{dev.name}] 未預期的錯誤，全部停止：\n{traceback.format_exc()}")
+        R.note_crash(dev.name, e)
         STOP.set()
     finally:
         try:

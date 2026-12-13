@@ -14,6 +14,7 @@
 
   python3 farm_bond.py            依設定跑
   python3 farm_bond.py --once     小帳只跑 1 個帳號（實測用）
+小帳手機上有還沒存回的變動（例如你手動換了隊伍）：那一台停下來，不覆蓋、不換下一個帳號；另一台小帳照常打完（沒有另一台就整輪結束）。
 """
 import datetime
 import json
@@ -38,6 +39,8 @@ import bond_devices as D  # noqa: E402
 import shot_log  # noqa: E402
 import tactics as TC  # noqa: E402
 import orb_ledger  # noqa: E402
+import account_runner as R  # noqa: E402   結束註記、離開紀錄（和其他小帳腳本同一套）
+from ms.core import cli as CLI  # noqa: E402
 from bond_devices import open_device, Device, MSCTL_DIR, TEAM_NAME_Y  # noqa: E402
 from ms.battle.loop import AIM_FRESH_S, ELIM_NOTE, deck_slot, elim_used, real_seen  # noqa: E402
 from ms.battle import ss as SSM  # noqa: E402   全自動 Strike Shot（所有戰鬥腳本共用）
@@ -728,8 +731,9 @@ def guarded(fn):
     def run(dev: Device, *a: Any) -> None:
         try:
             fn(dev, *a)
-        except Exception:
+        except Exception as e:
             log(f"[{dev.name}] 未預期的錯誤，全部停止：\n{traceback.format_exc()}")
+            R.note_crash(dev.name, e)
             try:
                 dev.keep("error")
             except Exception:
@@ -747,9 +751,9 @@ def claim_account(group: Any, dev_name: str, limit: int = 0) -> Optional[Dict[st
         if limit > 0:
             # 名額固定給清單最前面的帳號（已經開始的優先），第二台從尾端拿也不會超出這幾個
             keep = [r for r in todo if r["path"] in STARTED]
-            keep += [r for r in todo if r["path"] not in STARTED][:max(0, limit - len(STARTED))]
+            keep += [r for r in todo if r["path"] not in STARTED and r["path"] not in CLAIMED][:max(0, limit - len(STARTED))]
             todo = sorted(keep, key=lambda r: todo.index(r))
-        pending = [r for r in todo if r["path"] not in CLAIMED and TRIED.get(r["path"], 0) < 2]
+        pending = [r for r in todo if r["path"] not in CLAIMED and r["path"] not in R.NO_RECLAIM and TRIED.get(r["path"], 0) < 2]
         if dev_name != cfg()["small_devices"][0]:
             # 第二台從尾端拿：相鄰帳號名字很像（3-01／3-02），同一間房會分不出誰是誰。
             # 只在同一層裡反過來：群組帳號（A 系列）全部拿完才輪到另加的 B 系列
@@ -791,6 +795,7 @@ def small_loop(dev: Device, slots: List[int], once: bool) -> None:
     fails_in_row = 0
     just_saved = False
     busy_waited = 0
+    halted = False
     try:
         while not STOP.is_set():
             while cfg().get("paused") and not STOP.is_set():
@@ -823,19 +828,32 @@ def small_loop(dev: Device, slots: List[int], once: bool) -> None:
                 log(f"[{dev.name}] ===== 帳號 {rec['path']}（{rec.get('name')} / {rec.get('id')}）=====")
                 set_status(dev.name, account=rec["path"])
                 try:
-                    phone.switch(rec["path"], save_current=not just_saved)   # 剛存回過就不用再比對 88 個檔的雜湊
+                    phone.switch(rec["path"], save_current=not just_saved, if_changed="stop")
                     just_saved = False
                     orb_ledger.begin(dev, rec["path"])
                     time.sleep(4)   # 太早看會看到 iOS 主畫面，開場動畫的「點中央」會點到別的 App
                     r = play_round(dev, "small", slots, my_name=rec.get("name") or "")
                     if not r.pop("name_ok", False):
                         raise RoundFailed("沒有核對到遊戲裡登入的暱稱，不存回")
+                except msctl.PhoneSaveChanged as e:
+                    if e.stale:                        # 只是這台的是舊存檔：跳過，不歸還認領（這一輪不會再領到），換下一個帳號
+                        R.note_skip(dev.name, rec["path"], e, log)
+                        with _claim_lock:
+                            STARTED.discard(rec["path"])       # 沒打，不佔這一輪的名額（round_limit）
+                        continue
+                    # 手機上的存檔沒有覆蓋、沒開打：帳本不寫、遊戲和帳號記錄不動、不換下一個帳號，這台停止
+                    release_account(rec["path"], failed=False)
+                    R.note_untouched(dev.name, e, log)
+                    set_status(dev.name, action=f"停止：{e.short}")
+                    halted = True
+                    break
                 except RoundFailed as e:
                     release_account(rec["path"], failed=True)
                     fails_in_row += 1
                     log(f"[{dev.name}] 失敗：{e}（不存回、不記為完成）")
                     ledger_mark(rec, "failed", reason=str(e))
                     phone.kill_game()
+                    R.mark_left(dev.name, phone, rec["path"], log)     # RoundFailed 一定是換進這個帳號之後才有
                     if os.path.exists(phone.state):
                         os.remove(phone.state)
                     if fails_in_row >= 3:
@@ -848,7 +866,12 @@ def small_loop(dev: Device, slots: List[int], once: bool) -> None:
                     orb_ledger.end(dev)
                     with _team_lock:
                         ACTIVE_SMALLS.discard(dev.name)
-                phone.saveback(rec["path"])            # 內含雜湊驗證，失敗會丟例外
+                try:
+                    phone.saveback(rec["path"])        # 內含雜湊驗證，失敗會丟例外
+                except Exception as e:                 # 帳號記錄留著、不記離開紀錄：下次換帳號會被擋下來，進度不會被蓋掉
+                    err = R.save_failed(dev.name, phone, rec["path"], e, log)
+                    release_account(rec["path"], failed=True)
+                    raise err from e
                 just_saved = True
                 fails_in_row = 0
                 started = r.pop("started", 0.0)
@@ -862,7 +885,7 @@ def small_loop(dev: Device, slots: List[int], once: bool) -> None:
                     ledger_mark(rec, "failed", at=started, reason=why)
                     release_account(rec["path"], failed=True)
                     log(f"[{dev.name}] 打完但{why}：存回、不記為完成，稍後重刷 {rec['path']}")
-                    msctl.sync_after_saveback(phone, rec["path"], log_fn=lambda m: log(f"[{dev.name}] {m}"))
+                    R.sync_safe(dev, rec["path"], phone, msctl.sync_after_saveback, log)
                     if once:
                         break
                     continue
@@ -870,7 +893,7 @@ def small_loop(dev: Device, slots: List[int], once: bool) -> None:
                 release_account(rec["path"], failed=False)
                 log(f"[{dev.name}] 完成 {rec['path']}：{r}")
                 # 每一台小帳都放同一批帳號：存檔同步過去（沒接上的記著，下次開始時補），避免下次用到舊存檔
-                msctl.sync_after_saveback(phone, rec["path"], log_fn=lambda m: log(f"[{dev.name}] {m}"))
+                R.sync_safe(dev, rec["path"], phone, msctl.sync_after_saveback, log)
                 if once:
                     break
             finally:
@@ -883,7 +906,7 @@ def small_loop(dev: Device, slots: List[int], once: bool) -> None:
             FINISHED.set()
             STOP.set()   # 最後一台小帳跑完，整輪結束（先跑完的那台不能把另一台正在打的一場停掉）
         else:
-            log(f"[{dev.name}] 這台沒有帳號了，等另一台小帳打完")
+            log(f"[{dev.name}] {'這台停止（手機上的存檔沒有覆蓋）' if halted else '這台沒有帳號了'}，等另一台小帳打完")
 
 
 @guarded
@@ -949,7 +972,12 @@ def small_reachable(name: str) -> bool:
     return True
 
 
+def check_args(args: List[str]) -> None:
+    CLI.check(args, (), ("--once",))
+
+
 def main() -> None:
+    check_args(sys.argv[1:])
     once = "--once" in sys.argv
     # 2026-11-23 起各腳本可以同時跑在不同裝置上（裝置鎖、帳號鎖），只有改暱稱要獨佔
     if subprocess.run(["pgrep", "-f", "rename_accounts.py"], capture_output=True).returncode == 0:
@@ -1035,7 +1063,7 @@ def main() -> None:
             except Exception as e:
                 log(f"釋放 {d.name} 失敗：{e}")
         battle_review.log_batch(began, log)
-        log("===== 刷羈絆結束 =====")
+        log(R.end_line("刷羈絆結束"))
 
 
 if __name__ == "__main__":

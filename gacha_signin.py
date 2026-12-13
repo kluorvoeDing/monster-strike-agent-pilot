@@ -15,6 +15,7 @@
   python3 gacha_signin.py --groups "1 羈絆主力"   只領指定分類（預設：1 羈絆主力、2 羈絆養成）
   python3 gacha_signin.py --only "1 羈絆主力/7-2零珠雙潘 (439865844)"   只跑這一個帳號
 停止：建立 gacha_signin.stop 檔。
+手機上有還沒存回的變動（例如你手動換了隊伍）：那一台停下來，不覆蓋、不換下一個帳號。
 """
 import datetime
 import json
@@ -31,6 +32,7 @@ import bond_screens as S
 import reward_screens as RW
 from bond_devices import MSCTL_DIR, open_device
 from gacha_icon import find_gift_icon, find_market_icon
+from ms.core import cli as CLI
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.environ.get("MS_CONSOLE_DATA") or HERE
@@ -450,19 +452,26 @@ def phone_loop(dev, groups: List[str], once: bool) -> None:
         return None
 
     def on_fail(rec: Dict[str, Any], e: Exception) -> str:
+        if getattr(e, "untouched", False):       # 手機上的存檔沒有覆蓋、沒領：帳本不寫（原因由 runner 記）
+            return "fatal"
         tried[rec["path"]] = tried.get(rec["path"], 0) + 1
         log(f"[{dev.name}] 失敗：{e}（不存回）")
         ledger_mark(rec, "failed", reason=str(e))
         return "count"
 
     R.run_small_accounts(dev, claim=lambda: claim(groups, tried), release=release, play=run_account,
-                         on_ok=on_ok, on_fail=on_fail, log=log, stopped=STOP.is_set, stop_all=STOP.set, once=once)
+                         on_ok=on_ok, on_fail=on_fail, log=log, stopped=STOP.is_set, stop_all=STOP.set, once=once, skip_stale=True)
 
 
 reachable = R.phone_reachable
 
 
+def check_args(args: List[str]) -> None:
+    CLI.check(args, ("--phones", "--groups", "--only"), ("--once", "--no-draw", "--no-rewards", "--spend-all"))
+
+
 def main() -> None:
+    check_args(sys.argv[1:])
     once = "--once" in sys.argv
     OPTS["draw"] = "--no-draw" not in sys.argv
     OPTS["rewards"] = "--no-rewards" not in sys.argv
@@ -495,6 +504,7 @@ def main() -> None:
     log(f"===== 任選徽章開始：{'、'.join(phones) or '沒有手機'}；分類 {'、'.join(groups)}；"
         f"待領 {len(todo(groups))} 個（遊戲日 {game_day()}）=====")
     if not phones:
+        log(R.end_line("任選徽章結束：沒有接上手機"))      # 沒有結束行，指揮艙會寫「上次沒有正常結束」
         return
     import msctl
     msctl.sync_pending(log_fn=log)
@@ -513,14 +523,15 @@ def main() -> None:
     if n_none and not (n_got or n_al):
         # 全部帳號都找不到圖示：可能不是「參與完了」，而是圖示換了圖（比對模板 market_icon_template.png 失效）
         log(f"！！注意：今天 {n_none} 個帳號都找不到市場圖示、沒有一個進得去。請確認是不是圖示換了，不然最後一天會抽不到")
-    log(f"===== 任選徽章結束：今天領到 {n_got}、先前已領 {n_al}、沒有入口 {n_none}、失敗 {n_fail} =====")
+    log(R.end_line(f"任選徽章結束：今天領到 {n_got}、先前已領 {n_al}、沒有入口 {n_none}、失敗 {n_fail}"))
 
 
 def _guard(dev, groups: List[str], once: bool) -> None:
     try:
         phone_loop(dev, groups, once)
-    except Exception:
+    except Exception as e:
         log(f"[{dev.name}] 未預期的錯誤，全部停止：\n{traceback.format_exc()}")
+        R.note_crash(dev.name, e)
         STOP.set()
     finally:
         try:

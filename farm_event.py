@@ -11,8 +11,8 @@
 - 裝置走 bond_devices（遊戲座標、Mac 文字辨識），所以換裝置、換帳號都能沿用：
   越獄小帳（iphone8／iphone7）可用 --account 換帳號（打完存回＋同步；打輸、出錯關遊戲、不存回）；
   主手機、iPad 只打目前登入的帳號，遊戲要先開著。
-- 小帳機上就是這個帳號、但存檔在上次存回（或打輸離開）後有變動（例如你手動換了隊伍）：停下來，不覆蓋、不關遊戲、不開打（2026-12-13）。
-  要用手機上現在的存檔就加 --keep-phone-save：重開遊戲、主選單的暱稱核對無誤才開打，打完照常存回；打輸或出錯不存回，手機上的存檔留著。
+- 小帳機上的存檔在上次存回（或打輸離開）後有變動（例如你手動換了隊伍；不管手機上是不是這個帳號）：停下來，不覆蓋、不開打。
+  手機上就是這個帳號、要用現在的存檔就加 --keep-phone-save（指揮艙單人活動勾「沿用手機存檔」）：重開遊戲、主選單的暱稱核對無誤才開打，打完照常存回；打輸或出錯不存回，手機上的存檔留著。
   不知道手機上是哪個帳號（沒有帳號記錄）時也可以用：以 --account 指定的為準，暱稱核對無誤才寫帳號記錄。
 - 隊伍用遊戲裡「上次使用的隊伍」（請先在遊戲裡換好對應陷阱能力的角色），不點道具。例外：書庫在 iPhone 7／8、關卡檔寫了 team 時，
   隊伍頁會橫向滑到指定的「隊伍N」（2026-12-05，event_screens.team_check + PROFILES[...]["library"]["team_swipe"]）；
@@ -37,6 +37,7 @@ import event_screens as E  # noqa: E402
 import library_screens as L  # noqa: E402
 from ms.battle import loop as F  # noqa: E402   單人主迴圈 F.play_stage（2026-12-07 從 farm_training 搬出；不再載入 farm_training）
 from ms.battle.loop import RoundFailed  # noqa: E402
+from ms.core import cli as CLI  # noqa: E402
 from ms.screens import common as S  # noqa: E402
 from account_runner import jload, jsave  # noqa: E402
 from bond_devices import GAME_RECTS, MSCTL_DIR, PROFILES  # noqa: E402
@@ -61,7 +62,6 @@ TIMEOUT_S = 900            # 一場最多 15 分鐘
 TW = datetime.timezone(datetime.timedelta(hours=8))
 
 STOP = threading.Event()
-END_NOTE: List[str] = []       # 沒開打就停的原因，接在最後一行
 _lock = threading.RLock()
 log = R.make_log(LOG, _lock)
 
@@ -119,14 +119,18 @@ def guard_device(dev) -> None:
 
 
 def parse_plan(args: List[str]) -> List[Tuple[str, int]]:
-    """--plan roa:2,maou:1，或 --stage roa --count 2（--stage 可用逗號列多關，每關各 --count 場）。"""
+    """--plan roa:2,maou:1，或 --stage roa --count 2（--stage 可用逗號列多關，每關各 --count 場）。兩個都沒給就不啟動。"""
+    if "--plan" not in args and "--stage" not in args:
+        raise SystemExit("要用 --plan 或 --stage 指定關卡，沒有啟動")
     if "--plan" in args:
         out = []
         for part in args[args.index("--plan") + 1].split(","):
             sid, _, n = part.partition(":")
+            if n and not n.strip().isdigit():
+                raise SystemExit(f"場數要是數字：{part}")
             out.append((sid.strip(), int(n or 1)))
     else:
-        stages = args[args.index("--stage") + 1].split(",") if "--stage" in args else ["roa"]
+        stages = args[args.index("--stage") + 1].split(",")
         n = int(args[args.index("--count") + 1]) if "--count" in args else 1
         out = [(s.strip(), n) for s in stages]
     for sid, n in out:
@@ -314,15 +318,21 @@ class NameFirst:
         return self._s.step(screen, items, mem)
 
 
-def small_run(dev, account: str, plan: List[Tuple[str, int]], keep_phone_save: bool = False) -> None:
-    """越獄小帳：換到指定帳號打完計畫；成功存回＋同步，失敗關遊戲不存回（account_runner）。
-    手機上就是這個帳號、存檔又有變動：預設停下來不動；keep_phone_save＝沿用手機上的存檔。"""
+def account_name(account: str, keep_phone_save: bool = False) -> str:
+    """--account 的暱稱；帳號不在 accounts.json、或要沿用手機存檔卻沒有暱稱可以核對，就不啟動。"""
     acc = jload(ACCOUNTS_JSON, {})
     if account not in acc:
-        raise SystemExit(f"accounts.json 沒有這個帳號：{account}")
+        raise SystemExit(f"accounts.json 沒有這個帳號：{account}，沒有啟動")
     name = acc[account].get("name") or ""
     if keep_phone_save and not name:
         raise SystemExit(f"accounts.json 沒有 {account} 的暱稱，沒辦法核對是不是這個帳號，不能用 --keep-phone-save")
+    return name
+
+
+def small_run(dev, account: str, plan: List[Tuple[str, int]], keep_phone_save: bool = False) -> None:
+    """越獄小帳：換到指定帳號打完計畫；成功存回＋同步，失敗關遊戲不存回（account_runner）。
+    手機上的存檔有還沒存回的變動：預設停下來不動；keep_phone_save＝就是這個帳號時沿用手機上的存檔。"""
+    name = account_name(account, keep_phone_save)
     given = {"n": 0}
 
     def claim() -> Optional[Dict[str, Any]]:
@@ -347,11 +357,7 @@ def small_run(dev, account: str, plan: List[Tuple[str, int]], keep_phone_save: b
         log(f"[{dev.name}] 帳號 {rec['path']} 完成：打了 {res[0]}/{res[1]} 場")
 
     def on_fail(rec: Dict[str, Any], e: Exception) -> str:
-        if getattr(e, "untouched", False):       # msctl.PhoneSaveChanged：沒開打，帳號上次跑完的狀態照舊
-            log(f"[{dev.name}] 停止：{e}" + ("。要沿用手機上現在的存檔，請加 --keep-phone-save 再跑一次"
-                                             "（指揮艙不能加，要用指令；會重開遊戲，暱稱核對無誤才開打，打完照常存回）；"
-                                             "這個帳號最近如果在另一台打過，先不要加，確認哪一份才是新的" if getattr(e, "can_keep", False) else ""))
-            END_NOTE.append(f"（停止：{dev.name} 手機上的存檔沒有覆蓋、沒有開打；原因看上面的「停止」那一行）")
+        if getattr(e, "untouched", False):       # msctl.PhoneSaveChanged：沒開打，帳號上次跑完的狀態照舊（原因由 runner 記）
             return "fatal"
         kind = getattr(e, "kind", "failed")
         mark_status(rec["path"], "safe_stop" if getattr(e, "safe", False) else kind, str(e))
@@ -380,23 +386,8 @@ def single_run(dev, plan: List[Tuple[str, int]]) -> None:
     log(f"[{dev.name}] 完成：打了 {done}/{total} 場")
 
 
-VALUE_ARGS = ("--device", "--plan", "--stage", "--count", "--account")
-FLAG_ARGS = ("--semi", "--keep-phone-save")
-
-
 def check_args(args: List[str]) -> None:
-    """不認得的參數就不啟動：打錯字會被當成沒加（--keep-phone-save 打錯就是用舊存檔開打）。"""
-    i = 0
-    while i < len(args):
-        a = args[i]
-        if a in VALUE_ARGS:
-            if i + 1 >= len(args) or args[i + 1].startswith("--"):
-                raise SystemExit(f"{a} 後面要接內容")
-            i += 2
-            continue
-        if a not in FLAG_ARGS and a.startswith(("-", "—", "–")):
-            raise SystemExit(f"不認得的參數：{a}（可用：{' '.join(VALUE_ARGS + FLAG_ARGS)}）")
-        i += 1
+    CLI.check(args, ("--device", "--plan", "--stage", "--count", "--account"), ("--semi", CLI.KEEP), numbers=("--count",))
 
 
 def main() -> None:
@@ -412,6 +403,8 @@ def main() -> None:
     keep_phone_save = "--keep-phone-save" in args
     if keep_phone_save and not account:
         raise SystemExit("--keep-phone-save 要和 --account 一起用（要核對手機上是不是這個帳號）")
+    if account:
+        account_name(account, keep_phone_save)
     global SEMI
     SEMI = "--semi" in args
     for f in (STOPFILE, PAUSEFILE, semi_decision_file(dev_name)):
@@ -430,6 +423,8 @@ def main() -> None:
         log(f"[{dev_name}] 這台不能換帳號，--account 不適用")
         dev.close()
         return
+    if account:
+        R.sync_before(log)
     target = small_run if account else single_run
     th = threading.Thread(target=R.guarded(target, log), args=(dev, account, plan, keep_phone_save) if account else (dev, plan),
                           daemon=True)
@@ -448,7 +443,7 @@ def main() -> None:
         pass
     write_status(device=dev_name, state="IDLE")
     battle_review.log_batch(began, log)
-    log(f"===== 活動冒險結束{''.join(END_NOTE[-1:])} =====")      # 指揮艙只顯示最後一行
+    log(R.end_line("活動冒險結束"))      # 指揮艙只顯示最後一行
 
 
 if __name__ == "__main__":

@@ -832,6 +832,8 @@ def _on_sigterm(signum: int, frame: Any) -> None:
 
 
 def main() -> None:
+    from ms.core import cli
+    cli.check_runs(sys.argv[1:])           # 不認得的參數（含 --help）不啟動，第一件事就檢查
     signal.signal(signal.SIGTERM, _on_sigterm)
     num_runs = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 1
     t_start = time.time()

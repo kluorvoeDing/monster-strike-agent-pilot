@@ -11,7 +11,7 @@ import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlencode, urlparse
 
 from ms.battle import skills as SK          # 球能力代碼（關卡檔 route.skills；唯一的常數表）
@@ -606,6 +606,29 @@ def start_farm_proc(runs: int) -> Tuple[bool, str]:
     return True, ""
 
 
+KEEP_SAVE_SOLO = "「沿用手機存檔」只能用在單人活動冒險"
+
+
+def keep_phone_save_flag(data: Any) -> Tuple[bool, str]:
+    """請求裡的 keep_phone_save → (這次要不要沿用手機存檔, 錯誤訊息)。只有 JSON 的 true 才算；沒帶、null、false＝不要。
+    "true"、1 這種打錯的值直接退回：當成沒帶，使用者會以為有沿用。只看這一次請求，不存到任何地方。"""
+    v = data.get("keep_phone_save") if isinstance(data, dict) else None
+    if v is None or v is False:
+        return False, ""
+    if v is not True:
+        return False, "「沿用手機存檔」只能是 true 或 false"
+    return True, ""
+
+
+def keep_phone_save_refused(raw: str) -> str:
+    """單人活動冒險以外的「開始」（訓練、刷羈絆、簽到…）：帶了沿用手機存檔就回錯誤訊息，不默默忽略。"""
+    try:
+        keep, err = keep_phone_save_flag(json.loads(raw or "{}"))
+    except ValueError:
+        return ""                 # 不是 JSON：照各端點原本的處理
+    return err or (KEEP_SAVE_SOLO if keep else "")
+
+
 def battle_plan(data: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], str]:
     """/api/battle/start 的檢查與分流（不啟動）：回 ({kind: event|farm, ...}, 錯誤訊息)。同一時間只跑一個戰鬥任務。"""
     stage, dev = str(data.get("stage") or ""), data.get("device")
@@ -613,6 +636,13 @@ def battle_plan(data: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], str]:
         runs = int(data.get("runs") or 1)
     except (TypeError, ValueError):
         return None, "場數要是數字"
+    keep, err = keep_phone_save_flag(data)
+    if not keep and not err and isinstance(data.get("coop"), dict):
+        keep, err = keep_phone_save_flag(data["coop"])
+    if err:
+        return None, err
+    if keep and (data.get("coop") or not stage.startswith("event:")):
+        return None, KEEP_SAVE_SOLO + ("，多台連線不能用" if data.get("coop") else "")
     if farm_running() or event_running():
         return None, "已經有戰鬥任務在跑，先停掉它"
     if data.get("coop"):
@@ -626,7 +656,8 @@ def battle_plan(data: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], str]:
             return None, "這個活動已經結束"
         if em and dev not in em["devices"]:
             return None, "這關目前只能用主手機"
-        args, err = event_args({"device": dev, "plan": {stage[6:]: runs}, "account": data.get("account"), "semi": data.get("semi")})
+        args, err = event_args({"device": dev, "plan": {stage[6:]: runs}, "account": data.get("account"), "semi": data.get("semi"),
+                                "keep_phone_save": keep})
         return ({"kind": "event", "args": args} if args else None), err
     if data.get("semi"):
         return None, "半自動（Mac 出手）只支援新引擎的關卡"
@@ -667,10 +698,12 @@ def battle_state() -> Dict[str, Any]:
         if os.path.isfile(fn):
             boards[d] = int(os.path.getmtime(fn))
     users, ids = device_users(), usb_ids()
-    return {"coop": {"hosts": list(COOP_HOSTS), "smalls": list(EVENT_SMALLS)}, "event": ev, "boards": boards, "farm": farm_running(), "in_use": users, "accounts": battle_accounts(),
+    return {"coop": {"hosts": list(COOP_HOSTS), "smalls": list(EVENT_SMALLS)},
+            "keep_phone_save": list(EVENT_SMALLS),     # 哪幾台能勾「沿用手機存檔」；前端沒看到這個鍵（伺服器還是舊版）就不顯示
+            "event": ev, "boards": boards, "farm": farm_running(), "in_use": users, "accounts": battle_accounts(),
             "usb": {n: BOND_DEVICE_UDIDS[n] in ids for n in BATTLE_DEVICES},
             "link": device_links(ids, users, lines[-400:]), "usb_error": usb_error(),     # link：usb／wifi／""（都沒有在線證據）
-            "last_event": run_summary(EVENT_LOG, ev["running"])}
+            "last_event": run_summary(EVENT_LOG, ev["running"], event_running)}
 
 
 def farm_running() -> bool:
@@ -783,9 +816,9 @@ def bond_state() -> Dict[str, Any]:
             "gacha": gacha_state(), "training": training_state(), "event": event_state(), "hero": (hero := hero_state()),
             "smalls": smalls_state(orbs_state(), hero),
             "attention": attention(), "in_use": device_users(), "acc_in_use": accounts_busy(),
-            "last": {"bond": run_summary(BOND_LOG, running), "training": run_summary(TRAINING_LOG, training_running()),
-                     "gacha": run_summary(GACHA_LOG, gacha_running()),
-                     "event": run_summary(EVENT_LOG, event_running())}}
+            "last": {"bond": run_summary(BOND_LOG, running, bond_running), "training": run_summary(TRAINING_LOG, training_running(), training_running),
+                     "gacha": run_summary(GACHA_LOG, gacha_running(), gacha_running),
+                     "event": run_summary(EVENT_LOG, event_running(), event_running)}}
 
 
 # ---------- 任選轉蛋市場徽章簽到（gacha_signin.py；活動限定，2026-12-01 起自動隱藏） ----------
@@ -900,6 +933,16 @@ def event_args(data: Dict[str, Any]) -> Tuple[Optional[List[str]], str]:
             plan.append(f"{sid}:{n}")
     if not plan:
         return None, "至少排一場"
+    keep, err = keep_phone_save_flag(data)
+    if err:
+        return None, err
+    if keep:          # 要核對「手機上就是這個帳號」，所以帳號要先講清楚；「階級最高」不行（不知道會挑到誰）
+        if any(unified_source(x.split(":")[0]) != "event" for x in plan):
+            return None, KEEP_SAVE_SOLO
+        if dev not in EVENT_SMALLS:
+            return None, "「沿用手機存檔」只能用在 iPhone 7、iPhone 8"
+        if not isinstance(data.get("account"), str) or data["account"] in ("", "best"):
+            return None, "「沿用手機存檔」要先選定一個帳號，不能用「階級最高」"
     args = ["--device", dev, "--plan", ",".join(plan)]
     if dev in EVENT_SMALLS:
         acc = data.get("account") or "best"
@@ -919,6 +962,8 @@ def event_args(data: Dict[str, Any]) -> Tuple[Optional[List[str]], str]:
         args += ["--account", acc]
     if data.get("semi") is True:
         args.append("--semi")
+    if keep:
+        args.append("--keep-phone-save")
     return args, ""
 
 
@@ -1310,19 +1355,115 @@ def device_links(ids: List[str], users: Dict[str, str], log_lines: List[str], no
     return out
 
 
-def run_summary(path: str, running: bool) -> Optional[Dict[str, Any]]:
-    """上一次跑完的結果：幾點結束、為什麼結束、成功幾個、失敗幾個（從紀錄檔最後一段「開始…結束」整理）。"""
-    if running:
-        return None
-    lines = _tail(path)
-    end = next((i for i in range(len(lines) - 1, -1, -1) if "=====" in lines[i] and "結束" in lines[i]), None)
-    if end is None:
-        return None
-    start = next((i for i in range(end, -1, -1) if "=====" in lines[i] and "開始" in lines[i]), 0)
-    seg = lines[start:end + 1]
+STOP_PHONE_SAVE = "phone_save_changed"          # 手機上的存檔有變動
+STOP_PHONE_UNCHECKED = "phone_save_unchecked"   # 斷線之類，沒查成功，不知道有沒有變動
+STOP_PHONE_NOT_KEPT = "phone_save_not_kept"     # 勾了沿用，但手機上不是這個帳號或是舊版：不用勾就能開始
+STOP_PHONE_STALE = "phone_save_stale"           # 這個帳號在另一台打過、新存檔還沒同步過來，這台的是舊的
+STOP_NO_END = "no_end"                          # 日誌有開始、沒有結束（程式被關掉、當掉）
+STOP_TEXT = {STOP_PHONE_SAVE: "手機存檔有變動，已停止（沒有覆蓋、沒有開打）", STOP_PHONE_UNCHECKED: "手機存檔沒查成功，已停止（沒有覆蓋、沒有開打）",
+             STOP_PHONE_NOT_KEPT: "不能沿用手機存檔，已停止（沒有覆蓋、沒有開打）", STOP_PHONE_STALE: "這台的存檔是舊的，已停止（沒有覆蓋、沒有開打）"}
+PHONE_SAVE_KEY = "手機上的存檔沒有覆蓋"        # 腳本寫在最後一行的固定關鍵字
+# runner.note_skip：輪流換帳號時跳過舊存檔，寫在「（停止：…）」前面；第二個數字＝其中兩台都有還沒同步的進度、要人工確認的
+SKIP_NOTE = re.compile(r"，跳過 (\d+) 個帳號（另一台打過[^）]*?(?:；其中 (\d+) 個兩台都有還沒同步的進度[^）]*)?）")
+STOP_NOTE = re.compile(r"（停止：(.*)）\s*=+\s*$")       # 貪婪：原因裡面也可能有全形括號
+ACC_PATH = r"(?:\d+ )?[^\s/：；，（）]{1,20}/[^/]+?\s\((?:\d+|ID未知)\)"       # 「1 羈絆主力/A28 (010160767)」
+# 短原因（拿掉開頭的帳號之後）→ 種類。只有認得的「keep」才建議去勾沿用；認不得的一律 unsure，不建議。
+# keep＝選 account 那個帳號再勾就可以；saved＝手機上是別的帳號、已經存好；other＝這台記的是別的帳號（有沒有變動還沒查）；
+# old＝手機上是舊版；stale＝這台的是舊存檔，等另一台同步過來；unchecked＝沒查成功。saved／other／old 不勾沿用直接開始就好（msctl 會再查一次，有變動照樣停）。
+# 句子照 msctl._phone_save_changed／switch；改了那邊，tools/test_console_server.py 會擋下來。
+STOP_KINDS = [(re.compile(p), k) for p, k in (
+    (r"^(?:手機上的存檔)?在(?:腳本)?上次(?:存回|離開)後有變動(?:$|[，（…])", "keep"),
+    (rf"^手機上(?:記錄的帳號)?是 {ACC_PATH}，存檔在(?:腳本)?上次(?:存回|離開)後有變動", "keep"),
+    (r"^不知道手機上是哪個帳號，存檔和每個帳號存好的都不一樣", "keep"),
+    (r"^手機上的存檔和每個帳號存好的都不一樣，也沒有記錄是哪個帳號", "keep"),
+    (r"^手機上現在的存檔是 .*不能當成這個帳號沿用", "saved"),
+    (r"^(?:帳號記錄寫的是|腳本上次在這台用的帳號是) .*不能沿用", "other"),
+    (r"^手機上現在的是舊版存檔", "old"),
+    (r"^兩台都有還沒同步的進度", "unsure"),          # 接上兩台也不會自動同步，要人工確認
+    (r"^(?:這個帳號)?在另一台打過[、，]新存檔還沒同步過來", "stale"),
+    (r"^(?:關遊戲後)?查不出(?:手機上的)?存檔有沒有變動", "unchecked"),
+    (r"^沿用前的標記寫不進去", "unchecked"),
+    (r"^要沿用手機上的存檔，但備份或重開遊戲失敗", "unchecked"))]
+
+
+def end_notes(line: str) -> List[Tuple[str, str]]:
+    """日誌最後一行「（停止：<裝置> <原因>；<裝置> <原因>）」→ [(裝置, 原因)]（ms/core/runner.end_line）。沒有就是空的。"""
+    m = STOP_NOTE.search(line)
+    if not m:
+        return []
+    dev = "|".join(DEV_LABEL)
+    out = []
+    for x in re.split(rf"(?:；|）（停止：)(?=(?:{dev}) )", m.group(1)):      # 原因裡面也會有「；」：後面接裝置名稱才算下一台
+        d = re.match(rf"({dev}) (.*)$", x.strip())
+        out.append((d.group(1), d.group(2).strip()) if d else ("", x.strip()))
+    return out
+
+
+def _acc_name(path: str) -> str:
+    return re.sub(r"\s*\((?:\d+|ID未知)\)$", "", path.rsplit("/", 1)[-1]).strip()
+
+
+def phone_save_stop(dev: str, note: str, seg: List[str]) -> Dict[str, Any]:
+    """一台「手機上的存檔沒有覆蓋」的註記 → {device, label, account, name, why, kind, can_keep}；kind 見 STOP_KINDS。
+    新格式：手機上的存檔沒有覆蓋、沒有開打：<短原因>。舊格式只寫「；原因看上面的「停止」那一行」：
+    帳號、原因從那一行（[裝置] 停止：<裝置> 上的／要換 <帳號>：<原因>。…）拿。
+    account 是「手機上那一份」是誰的（要沿用就選它）；和這次要換的帳號可能不同，查不出來就留空白，不拿要換的帳號充數。"""
+    rest = re.sub(r"^.*?" + PHONE_SAVE_KEY + r"(?:、沒有開打)?", "", note)
+    short = rest[1:].strip() if rest.startswith("：") else ""      # 「；原因看上面…」不是原因
+    line = next((l for l in reversed(seg[:-1]) if f"[{dev}] 停止：" in l), "")
+    d = re.search(rf"(?:上的|要換) ({ACC_PATH})：([^。]*)", line)
+    full = d.group(2) if d else ""
+    head = re.match(rf"(?:{dev} (?:上的|要換) )?({ACC_PATH})\s*[：，]?\s*", short)
+    why = (short[head.end():] if head else short or full).split("。這次沒有覆蓋")[0].strip()
+    kind = next((k for p, k in STOP_KINDS if p.search(why)), "")
+    if not kind and why.endswith("…"):          # 帳號名稱太長、短原因被截斷：看完整的那一行
+        kind = next((k for p, k in STOP_KINDS if p.search(full)), "")
+    kind = kind or "unsure"
+    a = re.search(rf"(?:，帳號|[；、]{dev}) ({ACC_PATH})", seg[0])            # 這次開始時排的（單人「，帳號 X」、連線「iphone8 X」）
+    target = d.group(1) if d else a.group(1) if a else ""
+    acc = head.group(1) if head else target
+    on_phone = re.compile(rf"(?:手機上(?:記錄的帳號|現在的存檔)?是|帳號記錄寫的是|腳本上次在這台用的帳號是) ({ACC_PATH})")
+    hit = on_phone.search(why) or on_phone.search(full)
+    if hit:
+        acc = hit.group(1)
+    elif kind in ("saved", "other") or re.search(r"不知道手機上是哪個帳號|沒有記錄是哪個帳號", why):
+        acc = ""
+    if kind in ("saved", "other"):              # 「不能當成這個帳號沿用」配上手機上那個帳號的名字會看不懂，改寫清楚
+        want = _acc_name(target or (head.group(1) if head else ""))
+        why = ("手機上是這個帳號的存檔" if kind == "saved" else "這台上次用的是這個帳號") + (f"，這次要打的是 {want}" if want else "")
+    else:
+        why = why.split("；兩台都接上")[0]            # 怎麼處理由前端寫，不重複
+        why = re.sub(r"^手機上的存檔(?=在)", "", re.sub(r"（[^（）]*）$", "", why).strip())
+    return {"device": dev, "label": DEV_LABEL.get(dev, dev), "account": acc, "name": _acc_name(acc),
+            "why": why, "kind": kind, "can_keep": kind == "keep"}
+
+
+def phone_save_code(stops: List[Dict[str, Any]]) -> str:
+    """整段的 stop_code：有一台是真的有變動（或認不得）就算有變動，沒有才照 不能沿用 → 舊存檔 → 沒查成功 的順序。"""
+    kinds = {s["kind"] for s in stops}
+    if not kinds or kinds & {"keep", "unsure"}:
+        return STOP_PHONE_SAVE
+    if kinds & {"saved", "other", "old"}:
+        return STOP_PHONE_NOT_KEPT
+    return STOP_PHONE_STALE if "stale" in kinds else STOP_PHONE_UNCHECKED
+
+
+def is_phone_save_stop(line: str) -> bool:
+    """這一行是「手機上的存檔沒覆蓋，也沒開打」：不是打失敗，不算進失敗次數。"""
+    return PHONE_SAVE_KEY in line or ("沒有覆蓋" in line and "沒有開打" in line)
+
+
+# 整輪的開始／結束：時間後面直接接 =====（每個帳號那行中間還有 [裝置]，名字裡有「開始」「結束」也不會認錯）
+# 只看任務名稱那一小段（第一個標點之前）：結束行後面的說明會寫「兩台都接上再開始」。
+RUN_START = re.compile(r"^\[[^\]]*\] ===== [^，（：；]*開始")
+RUN_END = re.compile(r"^\[[^\]]*\] ===== (?:[^，（：；]*|只補資料夾，)結束")
+
+
+def _seg_counts(seg: List[str]) -> Tuple[int, int, int, str]:
+    """一段日誌 → (完成幾個, 失敗幾個, 打輸幾個, 為什麼停；看不出來是空字串)。"""
     body = lambda l: re.sub(r"^\[[^\]]*\]\s*(\[[\w]+\]\s*)?", "", l)
     ok = sum(1 for l in seg if re.search(r"\] 完成 |完成：打了|\] \[\w+\] 完成：", l))
-    fail = sum(1 for l in seg if re.search(r"\] (房主|主帳)?失敗：", l) and "已停止" not in l)
+    fail = sum(1 for l in seg if re.search(r"\] (房主|主帳)?失敗：", l) and "已停止" not in l and not is_phone_save_stop(l))
     lost = sum(1 for l in seg if re.search(r"打輸了[：，]", l))
     reason = ""
     for pat, text in ((r"危險畫面", "看到危險畫面（寶珠／購買／接關）停下"), (r"未預期的錯誤", "程式出錯停下"),
@@ -1332,18 +1473,72 @@ def run_summary(path: str, running: bool) -> Optional[Dict[str, Any]]:
         if hit:
             reason = text or body(hit[-1])
             break
-    m = re.search(r"結束：(.+?)\s*=+$", seg[-1])
+    return ok, fail, lost, reason
+
+
+def _no_end_summary(seg: List[str]) -> Dict[str, Any]:
+    """有開始、沒有結束那一行（程式被關掉、當掉）：end＝日誌最後寫到什麼時候。"""
+    ok, fail, lost, reason = _seg_counts(seg)
+    t = next((m for m in (re.match(r"^\[(\d{4})-(\d\d-\d\d \d\d:\d\d)", l) for l in reversed(seg)) if m), None)
+    return {"end": t.group(2) if t else "", "reason": "上次沒有正常結束" + (f"；{reason}" if reason else ""), "ok": ok, "fail": fail, "lost": lost,
+            "review": [], "stop_code": STOP_NO_END, "stops": [], "notes": [], "skipped": 0, "skipped_both": 0, "task": _run_task(seg[0], seg[0])}
+
+
+def _run_task(first: str, last: str) -> str:
+    """solo（單人活動）／coop（多台連線）／other。"""
+    return "other" if "活動冒險" not in last else "coop" if re.search(r"活動冒險開始（\d+ 台連線", first) else "solo"
+
+
+def run_summary(path: str, running: bool, recheck: Optional[Callable[[], bool]] = None) -> Optional[Dict[str, Any]]:
+    """上一次跑完的結果：幾點結束、為什麼結束、成功幾個、失敗幾個（從紀錄檔最後一段「開始…結束」整理）。
+    stop_code＝特別的停法（STOP_*；一般是空字串），stops＝哪幾台、哪個帳號、哪一種，
+    notes＝最後一行寫的其他停止原因（例如打完了但存回失敗），skipped＝跳過幾個帳號（另一台打過、還沒同步），
+    skipped_both＝其中幾個兩台都有還沒同步的進度、要人工確認，
+    task＝solo（單人活動）／coop（多台連線）／other：前端照這些欄位決定怎麼寫，不比對中文。
+    recheck＝再查一次有沒有在跑：running 是讀日誌之前查的，剛啟動時日誌已經有開始行，會誤以為沒有正常結束。"""
+    if running:
+        return None
+    lines = _tail(path)
+    end = next((i for i in range(len(lines) - 1, -1, -1) if RUN_END.search(lines[i])), None)
+    last = next((i for i in range(len(lines) - 1, -1, -1) if RUN_START.search(lines[i])), None)
+    if last is not None and (end is None or last > end):      # 最後一次有開始、沒結束，又沒有在跑：不要拿上一輪的結果充數
+        return None if recheck and recheck() else _no_end_summary(lines[last:])
+    if end is None:
+        return None
+    start = next((i for i in range(end, -1, -1) if RUN_START.search(lines[i])), 0)
+    seg = lines[start:end + 1]
+    ok, fail, lost, reason = _seg_counts(seg)
+    marks = end_notes(seg[-1])
+    stops = [phone_save_stop(d, n, seg) for d, n in marks if PHONE_SAVE_KEY in n]
+    notes = [" ".join(x for x in (DEV_LABEL.get(d, d), n) if x) for d, n in marks if PHONE_SAVE_KEY not in n]
+    kept = PHONE_SAVE_KEY in seg[-1]
+    code = phone_save_code(stops) if kept else ""
+    tail = STOP_NOTE.sub(" =====", seg[-1])
+    skip = SKIP_NOTE.search(tail)
+    skipped, both = (int(n or 0) for n in skip.groups()) if skip else (0, 0)
+    tail = SKIP_NOTE.sub(" ", tail)
+    if kept and reason == "手動停止":
+        reason = ""             # 一台停下來，其他台會跟著寫「收到停止」：不是使用者按的
+    if notes:                   # 最後一行自己講了原因：比上面猜的清楚
+        reason = "；".join(([] if not reason or reason in ("程式出錯停下", "名單刷完了") else [reason]) + notes)
+    m = re.search(r"結束：(.+?)\s*=+$", tail)
     if m:                       # 結束那行自己有統計（簽到領獎）：用它，不再另外數
         reason = (reason + "；" if reason and reason != "名單刷完了" else "") + m.group(1)
         ok = fail = lost = None
-    elif not reason:
+    elif not reason and not kept:
         reason = "跑完了"
-    stopped_dev = [body(l) for l in seg if "這台先停" in l]
+    if kept:       # 放最前面；同一段還有別的停止原因（危險畫面、程式出錯）照樣接在後面
+        who = "、".join(" ".join(x for x in (s["label"], s["name"]) if x) for s in stops)
+        reason = STOP_TEXT[code] + (f"：{who}" if who else "") + (f"；{reason}" if reason else "")
+    if skipped:
+        reason += f"；跳過 {skipped} 個（另一台打過、還沒同步" + (f"；其中 {both} 個兩台都有還沒同步的進度，需要人工確認" if both else "") + "）"
+    stopped_dev = [l for l in seg if "這台先停" in l]
     if stopped_dev:
-        reason += "；" + "、".join(re.sub(r"^\[|\].*", "", l) for l in [x for x in seg if "這台先停" in x]) + " 連續出錯先停"
+        reason += "；" + "、".join(re.sub(r"^\[|\].*", "", l) for l in stopped_dev) + " 連續出錯先停"
     t = re.match(r"^\[(\d{4})-(\d\d-\d\d \d\d:\d\d)", seg[-1])
     review = [l.split("檢討：", 1)[1] for l in seg if "] 檢討：" in l]          # battle_review.log_batch
-    return {"end": t.group(2) if t else "", "reason": reason, "ok": ok, "fail": fail, "lost": lost, "review": review}
+    return {"end": t.group(2) if t else "", "reason": reason, "ok": ok, "fail": fail, "lost": lost, "review": review,
+            "stop_code": code, "stops": stops, "notes": notes, "skipped": skipped, "skipped_both": both, "task": _run_task(seg[0], seg[-1])}
 
 
 def _capture_near(dev: str, when: str) -> Optional[str]:
@@ -1387,7 +1582,7 @@ def attention() -> List[Dict[str, Any]]:
                 cur[dev] = a.group(1)
                 continue
             f = re.match(r"(?:房主|主帳)?失敗：(.*)", msg)
-            if f and dev in cur and "已停止" not in f.group(1) and "收到停止" not in msg:
+            if f and dev in cur and "已停止" not in f.group(1) and "收到停止" not in msg and not is_phone_save_stop(msg):
                 k = (what, cur[dev])
                 e = fails.setdefault(k, {"n": 0})
                 e.update(n=e["n"] + 1, t=t, dev=dev, reason=re.sub(r"（(關遊戲|不存回).*?）$", "", f.group(1)))
@@ -1447,7 +1642,7 @@ def hero_state() -> Dict[str, Any]:
                      "clears": (tled.get(k) or {}).get("clears_total")})
     run = hero_running()
     return {"running": run, "stopping": run and os.path.exists(HERO_STOPFILE), "accounts": rows, "in_bond": sum(1 for x in rows if x["status"] == "done"),
-            "last": run_summary(HERO_LOG, hero_running())}
+            "last": run_summary(HERO_LOG, run, hero_running)}
 
 
 ORB_GROUPS = ("1 羈絆主力", "2 羈絆養成")
@@ -2045,6 +2240,11 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "error": "無法讀寫協助資料，請稍後重試"})
             return
         raw = self.rfile.read(length).decode("utf-8") if length else "{}"
+        if p.endswith("/start") and p not in ("/api/battle/start", "/api/event/start") or p == "/api/start_farm":
+            err = keep_phone_save_refused(raw)
+            if err:
+                self._json({"ok": False, "msg": err})
+                return
         if p == "/api/config":
             data = json.loads(raw)
             cur_cfg = _read_json(CONFIG_PATH) if os.path.isfile(CONFIG_PATH) else {}
@@ -2319,7 +2519,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             data = json.loads(raw or "{}")
             args, err = event_args(data)
             if event_running():
-                self._json({"ok": True})
+                self._json({"ok": False, "msg": "活動冒險已經在跑，這次沒有開始"})      # 以前回 ok：會以為這次的設定（帳號、沿用存檔）有生效
             elif err:
                 self._json({"ok": False, "msg": err})
             elif busy_msg([data["device"]]):

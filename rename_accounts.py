@@ -13,6 +13,7 @@
   python3 rename_accounts.py --only A01         只改這一個（新暱稱）
   python3 rename_accounts.py --once             每台只改 1 個（實測用）
   python3 rename_accounts.py --folders-only     只補改資料夾／帳本（遊戲內已經改好的）
+手機上有還沒存回的變動（例如你手動換了隊伍）：那一台停下來，不覆蓋、不換下一個帳號。
 停止：建立 rename.stop 檔。進度記在 rename_ledger.json，中斷後重跑會接著做。
 """
 import csv
@@ -27,8 +28,10 @@ import time
 import traceback
 from typing import Any, Dict, List, Optional
 
+import account_runner as R
 import bond_screens as S
 from bond_devices import MSCTL_DIR, open_device
+from ms.core import cli as CLI
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PLAN = os.path.join(MSCTL_DIR, "rename_plan.csv")
@@ -344,7 +347,8 @@ def update_mac_records(row: Dict[str, str]) -> None:
             if k == f"path:{old}":
                 day[f"path:{new}"] = day.pop(k)
     jsave(bl, b)
-    for ph in msctl.PHONES.values():
+    for host, ph in msctl.PHONES.items():
+        msctl.Phone(host).rename_left(old, new)       # 離開紀錄的帳號也跟著改
         st = os.path.join(MSCTL_DIR, ph["state"])
         if os.path.exists(st) and open(st, encoding="utf-8").read().strip() == old:
             with open(st, "w", encoding="utf-8") as f:
@@ -438,7 +442,8 @@ def phone_loop(dev, once: bool, only: Optional[str]) -> None:
     tried: set = set()
     while not STOP.is_set():
         with _lock:
-            row = next((r for r in todo(only) if r["新暱稱"] not in CLAIMED and r["新暱稱"] not in tried), None)
+            row = next((r for r in todo(only) if r["新暱稱"] not in CLAIMED and r["新暱稱"] not in tried
+                        and r["舊資料夾"] not in R.NO_RECLAIM), None)
             if row:
                 CLAIMED.add(row["新暱稱"])
         if not row:
@@ -446,15 +451,28 @@ def phone_loop(dev, once: bool, only: Optional[str]) -> None:
             return
         tried.add(row["新暱稱"])
         log(f"[{dev.name}] ===== {row['舊資料夾']} → {row['新暱稱']} =====")
+        switched = False
         try:
-            phone.switch(row["舊資料夾"], save_current=not just_saved)
+            phone.switch(row["舊資料夾"], save_current=not just_saved, if_changed="stop")
+            switched = True
             just_saved = False
             time.sleep(4)
             run_account(dev, row)
         except Exception as e:
+            if getattr(e, "stale", False):      # 只是這台的是舊存檔：跳過，不歸還認領（這一輪不會再領到），換下一個帳號
+                R.note_skip(dev.name, row["舊資料夾"], e, log)
+                continue
+            if getattr(e, "untouched", False):
+                # 手機上的存檔沒有覆蓋、沒開始改：進度檔不寫、遊戲和帳號記錄不動、不換下一個帳號，這台停止
+                with _lock:
+                    CLAIMED.discard(row["新暱稱"])
+                R.note_untouched(dev.name, e, log)
+                return
             log(f"[{dev.name}] 失敗：{e}（不存回）")
             mark(row, error=str(e))
             phone.kill_game()
+            if switched:
+                R.mark_left(dev.name, phone, row["舊資料夾"], log)     # 遊戲內還沒改成功，資料夾還是舊名字
             if os.path.exists(phone.state):
                 os.remove(phone.state)
             fails += 1
@@ -466,12 +484,15 @@ def phone_loop(dev, once: bool, only: Optional[str]) -> None:
             if once:
                 return
             continue
-        phone.saveback(row["舊資料夾"])
+        try:
+            phone.saveback(row["舊資料夾"])
+        except Exception as e:          # 帳號記錄留著、不記離開紀錄：下次換帳號會被擋下來，進度不會被蓋掉
+            raise R.save_failed(dev.name, phone, row["舊資料夾"], e, log) from e
         just_saved = True
         fails = 0
         mark(row, game=True, error=None, time=datetime.datetime.now(TW).strftime("%m-%d %H:%M"))
         log(f"[{dev.name}] 遊戲內已改成 {row['新暱稱']}")
-        msctl.sync_after_saveback(phone, row["舊資料夾"], log_fn=lambda m: log(f"[{dev.name}] {m}"))
+        R.sync_safe(dev, row["舊資料夾"], phone, msctl.sync_after_saveback, log)
         with _lock:
             try:
                 apply_folder(row)
@@ -498,7 +519,12 @@ def reachable(name: str) -> bool:
     return r.stdout.strip() == "ok"
 
 
+def check_args(args: List[str]) -> None:
+    CLI.check(args, ("--phones", "--only"), ("--once", "--folders-only"))
+
+
 def main() -> None:
+    check_args(sys.argv[1:])
     if MSCTL_DIR not in sys.path:
         sys.path.insert(0, MSCTL_DIR)
     import msctl
@@ -550,15 +576,16 @@ def main() -> None:
         t.join()
     led = jload(LEDGER, {})
     done = sum(1 for r in load_plan() if led.get(r["新暱稱"], {}).get("game"))
-    log(f"===== 改暱稱結束：遊戲內已改 {done} / {len(load_plan())} =====")
     msctl.push_status(log)
+    log(R.end_line(f"改暱稱結束：遊戲內已改 {done} / {len(load_plan())}"))      # 指揮艙只顯示最後一行，放最後
 
 
 def _guard(dev, once: bool, only: Optional[str]) -> None:
     try:
         phone_loop(dev, once, only)
-    except Exception:
+    except Exception as e:
         log(f"[{dev.name}] 未預期的錯誤，全部停止：\n{traceback.format_exc()}")
+        R.note_crash(dev.name, e)
         STOP.set()
     finally:
         try:

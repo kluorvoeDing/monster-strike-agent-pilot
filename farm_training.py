@@ -13,7 +13,7 @@
   停止：touch training.stop
 
 - 越獄小帳（iPhone 8／7）：輪流切換「1 羈絆主力」「2 羈絆養成」的帳號；打到沒有 NEW、或第一次打輸就換下一個。
-  打完存回並同步到另一台；打輸、出錯就關遊戲、不存回。
+  打完存回並同步到另一台；打輸、出錯就關遊戲、不存回。手機上有還沒存回的變動（例如你手動換了隊伍）就停這一台，不覆蓋、不換下一個帳號。
 - iPad、主手機：只打目前登入的帳號；打輸就停（不點接關，請手動處理）。
 - **iPad 打完訓練冒險後，主選單的 SHORT CUT 會指到訓練冒險**，刷羈絆的房主靠 SHORT CUT 開時之間 壹：
   刷羈絆前要先在 iPad 手動開一次時之間 壹的房間（腳本結束時也會提醒）。
@@ -49,6 +49,7 @@ from ms.battle.loop import (  # noqa: E402,F401   共用戰鬥 helper（2026-12-
     AIM_FRESH_S, PULL, RoundFailed, deck_fractions, deck_slot, pull_deg, pull_points, semi_candidates, semi_shot)
 from ms.battle import loop as _loop  # noqa: E402   單人主迴圈本體（2026-12-07 搬出）
 from ms.battle import ss_mode as SSMODE  # noqa: E402   自動 SS 三段（off／stage1／stage2）
+from ms.core import cli as CLI  # noqa: E402
 from ms.battle.loop import (  # noqa: E402,F401   主迴圈的常數、STOP、接回用的 eyes 檔（同一個物件；F.xxx 照舊可讀）
     EYES_DIR, LOOK_MAX_S, NO_BASIS_S, NO_TURN_S, RESHOOT_S, ROUND_TIMEOUT_S, SHOT_MS, STOP, ZOOM_S, _play_stage,
     eyes_file, last_eyes_file, same_name)
@@ -173,6 +174,8 @@ def small_loop(dev: Device, max_n: int, once: bool, recheck: bool) -> None:
         log(f"[{dev.name}] 帳號 {rec['path']} 完成：打了 {clears} 關（{'已經沒有 NEW' if status == 'no_new' else '到上限'}）")
 
     def on_fail(rec: Dict[str, Any], e: Exception) -> str:
+        if getattr(e, "untouched", False):       # 手機上的存檔沒有覆蓋、沒開打：帳號狀態照舊（原因由 runner 記）
+            return "fatal"
         kind = "no_stamina" if "體力罐" in str(e) else getattr(e, "kind", "failed")
         log(f"[{dev.name}] {'打輸了' if kind == 'lost' else '失敗'}：{e}（關遊戲、不存回）")
         mark(rec["path"], status="lost" if kind == "lost" else kind, reason=str(e), safe=getattr(e, "safe", False))
@@ -180,7 +183,7 @@ def small_loop(dev: Device, max_n: int, once: bool, recheck: bool) -> None:
 
     R.run_small_accounts(dev, claim=lambda: claim(recheck), release=release, play=play, on_ok=on_ok, on_fail=on_fail,
                          log=log, stopped=stopped, stop_all=STOP.set, once=once, limit=ACCOUNTS_LIMIT,
-                         expected=(RoundFailed,), fail_stop_device_only=True)
+                         expected=(RoundFailed,), fail_stop_device_only=True, skip_stale=True)
 
 
 def single_loop(dev: Device, max_n: int, once: bool) -> None:
@@ -201,8 +204,14 @@ def single_loop(dev: Device, max_n: int, once: bool) -> None:
         log("[ipad] 提醒：SHORT CUT 現在指到訓練冒險；刷羈絆前請先在 iPad 手動開一次時之間 壹的房間")
 
 
+def check_args(args: List[str]) -> None:
+    CLI.check(args, ("--devices", "--max", "--accounts", "--only", "--ss-mode"), ("--once", "--recheck", "--no-ss"),
+              numbers=("--max", "--accounts"))
+
+
 def main() -> None:
     args = sys.argv[1:]
+    check_args(args)
     devs = args[args.index("--devices") + 1].split(",") if "--devices" in args else ["ipad", "iphone8"]
     max_n = int(args[args.index("--max") + 1]) if "--max" in args else 0
     once, recheck = "--once" in args, "--recheck" in args
@@ -225,7 +234,7 @@ def main() -> None:
         os.remove(STOPFILE)
     began = time.time()
     log(f"===== 訓練冒險開始：{'、'.join(devs)}" + (f"，每個帳號最多 {max_n} 關" if max_n else "") + (" ，只打一關" if once else "") + ("" if AUTO_SS is True else ("，不自動放 SS" if AUTO_SS is False else "，SS 等 2 段")) + " =====")
-    threads = []
+    threads, devs_open = [], []
     for n in devs:
         if n not in GAME_RECTS:
             log(f"不認得的裝置：{n}")
@@ -233,7 +242,10 @@ def main() -> None:
         got = R.open_devices([n], log)     # 別的腳本正在用這台就略過（裝置鎖）
         if not got:
             continue
-        dev = got[0]
+        devs_open.append(got[0])
+    if any(d.can_switch for d in devs_open):
+        R.sync_before(log)
+    for dev in devs_open:
         target = R.guarded(small_loop if dev.can_switch else single_loop, log)
         extra = (max_n, once, recheck) if dev.can_switch else (max_n, once)
         th = threading.Thread(target=target, args=(dev, *extra), daemon=True)
@@ -253,7 +265,7 @@ def main() -> None:
         except Exception:
             pass
     battle_review.log_batch(began, log)
-    log("===== 訓練冒險結束 =====")
+    log(R.end_line("訓練冒險結束"))
 
 
 if __name__ == "__main__":

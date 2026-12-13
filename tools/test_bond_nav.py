@@ -4,15 +4,16 @@
 
   python3 tools/test_bond_nav.py
 """
+import os
+import tempfile
+for _k in ("MS_LOCK_DIR", "MS_SHOTS_DIR"):       # 直接執行也不寫進正式的鎖和出手紀錄；要在 import 專案模組之前
+    os.environ.setdefault(_k, tempfile.mkdtemp(prefix="ms_test_"))
 import glob
 import json
-import os
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-import tempfile as _tf  # noqa: E402
-os.environ.setdefault("MS_SHOTS_DIR", _tf.mkdtemp(prefix="ms_shots_"))   # 不寫進真正的 shots.jsonl／runs.jsonl
 import bond_screens as S  # noqa: E402
 from bond_devices import GAME_RECTS  # noqa: E402
 

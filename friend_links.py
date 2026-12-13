@@ -13,6 +13,7 @@ B 系列小帳（2 羈絆養成）向主帳、副帳送好友申請：用好友�
   python3 friend_links.py --once             每台只做 1 個帳號（實測用）
   python3 friend_links.py --only "2 羈絆養成/B01 (640185699)"   只做這一個
 停止：建立 friend_links.stop 檔。
+手機上有還沒存回的變動（例如你手動換了隊伍）：那一台停下來，不覆蓋、不換下一個帳號。
 """
 import datetime
 import json
@@ -27,6 +28,7 @@ from typing import Any, Dict, List, Optional
 import account_runner as R
 import bond_screens as S
 from bond_devices import MSCTL_DIR, open_device
+from ms.core import cli as CLI
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.environ.get("MS_CONSOLE_DATA") or HERE
@@ -318,6 +320,8 @@ def phone_loop(dev, once: bool) -> None:
         return None
 
     def on_fail(rec: Dict[str, Any], e: Exception) -> str:
+        if getattr(e, "untouched", False):       # 手機上的存檔沒有覆蓋、沒送申請：帳本不寫（原因由 runner 記）
+            return "fatal"
         tried[rec["path"]] = tried.get(rec["path"], 0) + 1
         log(f"[{dev.name}] 失敗：{e}（關遊戲、不存回）")
         prev = list(load_json(LEDGER, {}).get(rec["path"], {}).get("to", []))
@@ -325,10 +329,15 @@ def phone_loop(dev, once: bool) -> None:
         return "count"
 
     R.run_small_accounts(dev, claim=lambda: claim(tried), release=release, play=run_account,
-                         on_ok=on_ok, on_fail=on_fail, log=log, stopped=STOP.is_set, stop_all=STOP.set, once=once)
+                         on_ok=on_ok, on_fail=on_fail, log=log, stopped=STOP.is_set, stop_all=STOP.set, once=once, skip_stale=True)
+
+
+def check_args(args: List[str]) -> None:
+    CLI.check(args, ("--phones", "--only"), ("--once",))
 
 
 def main() -> None:
+    check_args(sys.argv[1:])
     once = "--once" in sys.argv
     if "--only" in sys.argv:
         ONLY[0] = sys.argv[sys.argv.index("--only") + 1]
@@ -366,14 +375,15 @@ def main() -> None:
     led = load_json(LEDGER, {})
     n_ok = sum(1 for r in led.values() if r["status"] == "sent")
     n_fail = sum(1 for r in led.values() if r["status"] == "failed")
-    log(f"===== B 系列加好友結束：已送出 {n_ok}、失敗 {n_fail}、還剩 {len(todo())} =====")
+    log(R.end_line(f"B 系列加好友結束：已送出 {n_ok}、失敗 {n_fail}、還剩 {len(todo())}"))
 
 
 def _guard(dev, once: bool) -> None:
     try:
         phone_loop(dev, once)
-    except Exception:
+    except Exception as e:
         log(f"[{dev.name}] 未預期的錯誤，全部停止：\n{traceback.format_exc()}")
+        R.note_crash(dev.name, e)
         STOP.set()
     finally:
         try:

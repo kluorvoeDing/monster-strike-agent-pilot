@@ -1120,6 +1120,8 @@ def play_one_zen_run(client: iPhoneClient, run_idx: int, total_runs: int) -> Opt
 
 
 def main() -> None:
+    from ms.core import cli
+    cli.check_runs(sys.argv[1:])           # 不認得的參數（含 --help）不啟動，第一件事就檢查
     total_runs = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 5
     start_watchdog(360)
 

@@ -30,7 +30,12 @@ def hold(dev_name: str, path: str, do_switch: bool) -> None:
         raise SystemExit(f"{path} 正在被{(dl.account_owner(path) or {}).get('task')}使用")
     if do_switch:
         dev = D.JailbreakDevice(dev_name, print)
-        dev.m.switch(path, save_current=False)
+        try:
+            dev.m.switch(path, save_current=False)
+        except Exception as e:
+            if getattr(e, "untouched", False):      # msctl.PhoneSaveChanged：手機上有還沒存回的變動，沒有覆蓋
+                raise SystemExit(f"沒有換帳號：{e}。{e.hint}") from None
+            raise
     print(f"佔位中：{dev_name}、{path}", flush=True)
     while True:
         time.sleep(5)

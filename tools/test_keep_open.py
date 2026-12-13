@@ -3,10 +3,12 @@
 
   python3 tools/test_keep_open.py
 """
-import json
 import os
-import sys
 import tempfile
+for _k in ("MS_LOCK_DIR", "MS_SHOTS_DIR"):       # 直接執行也不寫進正式的鎖和出手紀錄；要在 import 專案模組之前
+    os.environ.setdefault(_k, tempfile.mkdtemp(prefix="ms_test_"))
+import json
+import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -42,6 +44,7 @@ class Phone(M.Phone):
     def v(self, acc): return f"{M.ACCOUNTS}/{acc}/data10.bin"
     def log(self, msg): pass
     def game_proc(self): return self.proc
+    def _game_gone(self): return not self.proc
     def current_account(self): return None, False
     def has_data10(self): return bool(self.files.get(self.data10))
     def account_hashes(self): return {self.files[self.v(a)]: a for a in "AB" if self.v(a) in self.files}
@@ -126,7 +129,6 @@ p = fresh()
 check("記錄的帳號不是它：丟例外、不存回", (live(p, "B"), vault(p)), ("身分變了", {"A": "a0", "B": "b0"}))
 
 # ---------- 真正的 run_one_account：存回時帳號被換掉，A、B 的資料夾都不能變 ----------
-os.environ["MS_LOCK_DIR"] = os.path.join(TMP, "locks_unused")
 sys.path.insert(0, ROOT)
 import account_runner as R  # noqa: E402
 import types  # noqa: E402
@@ -147,6 +149,7 @@ def ssh_down(p):
 
 def run_one(before=lambda p: None, during=lambda p: None, keep=True):
     p = fresh()
+    p.files[p.data10] = "a0"             # 開始時都存回過（不然換帳號會停下來）
     ev = []
 
     def play(dev, rec):
@@ -172,6 +175,15 @@ for name, kw in (("存回前就換成 B", {"before": mss}), ("存回等待的 1.
     p, ev = run_one(**kw)
     check(f"{name}：A、B 資料夾都沒變、不同步、不留著、不關遊戲，記失敗",
           (ev, vault(p), CALLS, os.path.exists(p.kept_file), os.path.exists(p.state)), (["release0", "fail", "fatal"], {"A": "a0", "B": "b0"}, [], False, False))
+    if name == "ssh 斷線":                # 連備份都做不到：進度還在手機上，連線恢復後換帳號會停下來、不會被蓋掉
+        del p.sha
+        try:
+            p.switch("B")
+            r = "換了"
+        except M.PhoneSaveChanged:
+            r = "停"
+        check(f"{name}：備份不了，之後換帳號會停、進度還在手機上", (r, p.files[p.data10]), ("停", "a1"))
+        continue
     check(f"{name}：遊戲裡的存檔另外備份成「未確認」", any("未確認" in k for k in p.files), True)
 p, ev = run_one(during=lambda p: p.files.update({p.data10: "a2"}))
 check("只是檔案還在寫（帳號、程序都沒變）：照舊關遊戲存回＋同步", (ev, vault(p), CALLS, os.path.exists(p.kept_file)),
@@ -250,39 +262,50 @@ check("同步出錯：已存回，照樣留著", (vault(p), CALLS, os.path.exist
 p, ev = run_stop(R.Stopped(), keep=None)
 check("沒有用 keep 的腳本：行為不變（關遊戲、不存回、不多備份）", (ev, vault(p), CALLS, unsure(p)), (["release0", "stopped"], {"A": "a0", "B": "b0"}, ["kill"], []))
 
-# ---------- 換帳號前的保護：還沒存回的存檔，備份並核對過才准覆蓋（所有腳本） ----------
+# ---------- 換帳號前的保護：還沒存回的存檔，沒講就停；明講 overwrite 也要備份並核對過才准覆蓋 ----------
 for save_current in (True, False):
     for st in ("A", ""):
         p = fresh()
         open(p.state, "w").write(st)
-        p.switch("B", save_current=save_current)
+        p.switch("B", save_current=save_current, if_changed="overwrite")
         check(f"存檔對不上任何帳號（記錄「{st}」、save_current={save_current}）：先備份再換", (unsure(p), p.files[p.data10], vault(p)), (["a1"], "b0", {"A": "a0", "B": "b0"}))
     for st, data in (("A", "a0"), ("", "a0"), ("B", "a0")):
         p = fresh()
         open(p.state, "w").write(st)
         p.files[p.data10] = data
-        p.switch("B", save_current=save_current)
+        p.switch("B", save_current=save_current, if_changed="overwrite")
         check(f"存檔和帳號資料夾一樣（記錄「{st}」）：不用備份，照常換", (unsure(p), p.files[p.data10]), ([], "b0"))
     for bad in ("fail", "corrupt"):
         p = fresh()
         HOOK["bad_cp"] = bad
         try:
-            p.switch("B", save_current=save_current)
+            p.switch("B", save_current=save_current, if_changed="overwrite")
             r = "換了"
         except RuntimeError:
             r = "擋下"
         check(f"備份{'失敗' if bad == 'fail' else '的雜湊不符'}：不覆蓋遊戲裡的存檔", (r, p.files[p.data10], "launch" in CALLS), ("擋下", "a1", False))
 p = fresh()
 p.files[p.data10] = ""
-p.switch("B")
+p.switch("B", if_changed="overwrite")
 check("剛重裝、沒有存檔：照常換", (p.files[p.data10], unsure(p)), ("b0", []))
 p = fresh()
 p.keep_open("A", p.proc)
 p.files[p.data10] = "整理過"
 rec = json.load(open(p.kept_file))
 json.dump(dict(rec, t=0), open(p.kept_file, "w"))
-p.resume("A") or p.switch("A")
+p.resume("A") or p.switch("A", if_changed="overwrite")
 check("留著的遊戲整理過、超過 3 小時才換：整理後的存檔有備份", unsure(p), ["整理過"])
+
+for acc in "AB":
+    p = fresh()
+    p.keep_open("A", p.proc)
+    p.files[p.data10] = "整理過"
+    try:
+        p.switch(acc)
+        r = "換了"
+    except M.PhoneSaveChanged as e:
+        r = e.can_keep
+    check(f"留著的遊戲整理過、換成 {acc}（沒講怎麼辦＝停）：不覆蓋、不關遊戲、留著的紀錄還在", (r, p.files[p.data10], CALLS, os.path.exists(p.kept_file)), (acc == "A", "整理過", [], True))
 
 # ---------- 待同步：這台是舊的就完全不碰；連打每場存回 ----------
 
@@ -325,7 +348,7 @@ def run_rounds(rounds, exc=None, pending=(), keep=lambda: True, saves=True, duri
 
 for exc in (None, R.Stopped()):
     p, ev, before = run_rounds(1, exc, pending=[{"account": "A", "from": "iphone7", "to": "iphone8"}])
-    check("另一台的新存檔還沒同步過來：遊戲、存檔、記錄都不碰", (ev, p.files == before, CALLS, os.path.exists(p.state)), (["release0", "fatal"], True, [], True))
+    check("另一台的新存檔還沒同步過來：遊戲、存檔、記錄都不碰", (ev, p.files == before, CALLS, os.path.exists(p.state)), (["release0", "fail", "fatal"], True, [], True))
 p, ev, _ = run_rounds(1, pending=[{"account": "B", "from": "iphone7", "to": "iphone8"}, {"account": "A", "from": "iphone8", "to": "iphone7"}])
 check("別的帳號、或「這台→另一台」的待同步：照常打", ev, ["sync:a1", "第1場後", "ok", "sync:a9", "release1", "ok"])
 p, ev, _ = run_rounds(3)
@@ -432,7 +455,7 @@ for name, change in (("遊戲被關掉過又開", lambda p: setattr(p, "proc", "
     change(p)
     before = dict(p.files)
     check(f"{name}：不沿用、不動任何檔案", (p.resume("A"), p.files == before, CALLS), (False, True, []))
-    p.switch("B")
+    p.switch("B", if_changed="overwrite")
     check(f"{name}：照常能換別的帳號", (p.files[p.data10], os.path.exists(p.kept_file)), ("b0", False))
 p = fresh()
 p.keep_open("A", p.proc)

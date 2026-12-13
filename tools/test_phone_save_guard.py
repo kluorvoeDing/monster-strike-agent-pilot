@@ -1,5 +1,6 @@
 """
-手機上的存檔在上次存回後有變動（使用者手動換了隊伍）時，farm_event 不可以覆蓋（2026-12-13 23:40 A28 事故）。
+手機上的存檔在上次存回後有變動（使用者手動換了隊伍）時，msctl.switch 與 farm_event 不可以覆蓋（2026-12-13 23:40 A28 事故）。
+其他會換帳號的腳本、結束行、參數防呆在 test_phone_save_guard_all.py。
 不連手機：假的手機用暫存資料夾當檔案系統，msctl 的指令（cp／mv／find／sha256sum）在本機真的執行；關遊戲、開遊戲只記錄。
 
   python3 tools/test_phone_save_guard.py
@@ -16,7 +17,9 @@ TMP = tempfile.mkdtemp(prefix="ms_guard_")
 os.environ["MS_LOCK_DIR"] = os.path.join(TMP, "locks")
 os.environ["MS_SHOTS_DIR"] = os.path.join(TMP, "shots")
 os.environ.pop("MS_DECLINE_RESUME", None)
-sys.path[:0] = [ROOT, os.path.join(os.path.dirname(os.path.dirname(ROOT)), "msctl")]
+sys.path[:0] = [os.path.join(ROOT, "tools"), ROOT, os.path.join(os.path.dirname(os.path.dirname(ROOT)), "msctl")]
+import no_phone  # noqa: E402
+no_phone.install()
 import msctl as M  # noqa: E402
 import account_runner as R  # noqa: E402
 import event_screens as E  # noqa: E402
@@ -25,7 +28,9 @@ from ms.battle import loop as BL  # noqa: E402
 
 M.LOG = os.path.join(TMP, "msctl.log")
 M.SYNC_PENDING = os.path.join(TMP, "sync_pending.json")
+M.HERE = TMP                     # Phone() 的 state／kept／left 都不會指到正式檔
 M.sync_after_saveback = lambda phone, path, **kw: CMDS.append("sync")
+M.push_status = M.sync_pending = lambda *a, **k: None
 R.orb_ledger = types.SimpleNamespace(begin=lambda *a: None, end=lambda *a: None, script_name=lambda: "t")
 LOGS, CMDS, FAILS = [], [], []
 FE.log = LOGS.append
@@ -57,7 +62,7 @@ class Phone(M.Phone):
             os.makedirs(os.path.join(M.ACCOUNTS, a))
             put(self.folder(a), f"{a} 舊")
         put(self.data10, f"{B} 舊")
-        self.broken = ""
+        self.broken, self.open = "", False        # open＝遊戲有沒有開著
 
     def folder(self, a):
         return os.path.join(M.ACCOUNTS, a, "data10.bin")
@@ -72,8 +77,15 @@ class Phone(M.Phone):
         return r.stdout
 
     def log(self, msg): pass
-    def kill_game(self): CMDS.append("KILL")
-    def launch_game(self): CMDS.append("LAUNCH")
+    def _game_gone(self): return not self.open
+
+    def kill_game(self):
+        CMDS.append("KILL")
+        self.open = False
+
+    def launch_game(self):
+        CMDS.append("LAUNCH")
+        self.open = True
 
 
 def put(path, text):
@@ -126,7 +138,15 @@ for bad in ("sha256sum", "find ", "test -f"):
     p.broken = bad
     check(f"查到一半斷線（{bad.strip()}）：也停、什麼都不動", (switch(p, A, if_changed="stop"), switch(p, A, if_changed="keep"), writes(), snap(p) == before), ("停", "停", [], True))
 p.broken = ""
-check("沒帶參數（其他腳本）：照舊備份後覆蓋", (switch(p, A), get(p.data10), [get(os.path.join(M.UNSURE, f)) for f in os.listdir(M.UNSURE)]),
+check("沒帶參數＝停", (switch(p, A), writes(), snap(p) == before), ("可沿用", [], True))
+for bad in ("", None, "yes"):
+    try:
+        p.switch(A, if_changed=bad)
+        got = "換了"
+    except ValueError:
+        got = "拒絕"
+    check(f"if_changed={bad!r}：不接受、什麼都不動", (got, writes(), snap(p) == before), ("拒絕", [], True))
+check("明講 overwrite：備份後覆蓋", (switch(p, A, if_changed="overwrite"), get(p.data10), [get(os.path.join(M.UNSURE, f)) for f in os.listdir(M.UNSURE)]),
       (False, "腳本打完", ["使用者換了隊伍"]))
 
 for opt in ("stop", "keep"):
@@ -135,7 +155,27 @@ for opt in ("stop", "keep"):
 
 p = after_saveback()
 put(p.data10, "使用者換了隊伍")
-check("換不同帳號（stop）：照舊備份後換", (switch(p, B, if_changed="stop"), get(p.data10), get(p.state), len(os.listdir(M.UNSURE))), (False, f"{B} 舊", B, 1))
+before = snap(p)
+try:
+    p.switch(B)
+    e = None
+except M.PhoneSaveChanged as x:
+    e = x
+check("換不同帳號：也停、不能沿用，什麼都不動", (e is not None and e.can_keep, writes(), snap(p) == before), (False, [], True))
+check("　訊息講清楚手機上是誰、有變動、這次要換誰；short 一行含兩個帳號；怎麼處理", (all(k in str(e) for k in (A, B, "有變動", "還沒有存回")), e.short == f"{A} 在上次存回後有變動，這次要換的是 {B}",
+      all(k in e.hint for k in (A, "沿用手機存檔", f'switch "{B}" --overwrite'))), (True, True, True))
+for what, data in (("離開紀錄", "打輸留下的"), ("別的帳號資料夾", f"{B} 舊"), ("這個帳號的舊版", f"{A} 舊"), ("別的帳號的舊版", "第三個帳號的舊版")):
+    p = after_saveback()
+    put(p.data10, data)
+    p._write_left(A, p.sha(p.data10) if what == "離開紀錄" else "別的雜湊")
+    put(os.path.join(M.BACKUP, "20261201-000000_同步前_2 羈絆養成_B43 (815908177).bin"), "第三個帳號的舊版")
+    check(f"換不同帳號、手機上和{what}一樣：有存著，照常換", (switch(p, B), get(p.data10), get(p.state)), (False, f"{B} 舊", B))
+p = after_saveback()
+p.sh = lambda cmd, check=True: (_ for _ in ()).throw(RuntimeError("iphone8 指令失敗：x\nkex_exchange: closed\n"))
+try:
+    p.switch(B)
+except M.PhoneSaveChanged as x:
+    check("ssh 錯誤有換行：short 還是一行", ("\n" in x.short, B in x.short and "查不出" in x.short), (False, True))
 p = after_saveback()
 put(p.data10, "使用者換了隊伍")
 before = snap(p)
@@ -154,7 +194,7 @@ for what, data in (("這個帳號的舊版", f"{A} 舊"), ("別的帳號的舊�
 p = after_saveback()
 put(p.data10, "使用者換了隊伍")
 os.remove(p.state)
-check("帳號記錄不明（沒帶參數，其他腳本）：照舊備份後覆蓋", (switch(p, A), get(p.data10), len(os.listdir(M.UNSURE))), (False, "腳本打完", 1))
+check("帳號記錄不明（明講 overwrite）：備份後覆蓋", (switch(p, A, if_changed="overwrite"), get(p.data10), len(os.listdir(M.UNSURE))), (False, "腳本打完", 1))
 for st in (A, ""):
     p = after_saveback()
     if not st:
@@ -228,8 +268,18 @@ p.broken = "mkdir -p " + M.q(M.UNSURE)
 before = snap(p)
 check("沿用前的備份失敗：停、不開遊戲，存檔和帳號記錄都還在", (switch(p, A, if_changed="keep"), "LAUNCH" in CMDS, snap(p) == before), ("停", False, True))
 p = after_saveback()
-p.kill_game = lambda: (CMDS.append("KILL"), put(p.data10, "檢查後才存檔"))[0]
-check("檢查時相同、關遊戲後才變：也不覆蓋、不開遊戲", (switch(p, A, if_changed="stop"), get(p.data10), "LAUNCH" in CMDS, get(p.state)), ("可沿用", "檢查後才存檔", False, A))
+
+for was_open in (True, False):
+    for acc, want in ((A, "可沿用"), (B, "停")):
+        p = after_saveback()
+        p.open = was_open
+        p.kill_game = lambda p=p: (CMDS.append("KILL"), setattr(p, "open", False), put(p.data10, "檢查後才存檔"))[0]
+        check(f"檢查時相同、關遊戲後才變（原本遊戲{'開著' if was_open else '沒開'}、換 {acc[-16:]}）：不覆蓋、記錄還在，{'重新打開遊戲' if was_open else '不開遊戲'}",
+              (switch(p, acc), get(p.data10), p.open, CMDS.count("LAUNCH"), get(p.state)), (want, "檢查後才存檔", was_open, int(was_open), A))
+p = after_saveback()
+p.open, p.launch_game = True, lambda: (_ for _ in ()).throw(RuntimeError("打不開"))
+p.kill_game = lambda: (CMDS.append("KILL"), setattr(p, "open", False), put(p.data10, "檢查後才存檔"))[0]
+check("　重新打開失敗：照樣是停，記錄還在", (switch(p, A), get(p.data10), get(p.state)), ("可沿用", "檢查後才存檔", A))
 p = after_saveback()
 os.remove(p.data10)
 check("剛重裝、沒有存檔：照常換", (switch(p, A, save_current=False, if_changed="stop"), get(p.data10)), (False, "腳本打完"))
@@ -286,7 +336,7 @@ put(p.data10, "使用者換了隊伍")
 before = snap(p)
 check("farm_event 事故重播：連跑 2 次都停、沒開打、沒有動手機，帳號記錄還在", (event(p), event(p), writes(), snap(p) == before), ([], [], [], True))
 check("日誌（指揮艙看得到）：講清楚原因、沒覆蓋沒開打、怎麼沿用；沒有寫成關遊戲",
-      (len(LOGS), all(k in LOGS[-1] for k in (A, "有變動", "手動改了隊伍", "沒有覆蓋", "沒有開打", "--keep-phone-save", "另一台打過")), any("關遊戲、不存回" in x for x in LOGS)), (4, True, False))
+      (len(LOGS), all(k in LOGS[-1] for k in ("停止：", A, "有變動", "手動改了隊伍", "沒有覆蓋", "沒有開打", "--keep-phone-save", "『沿用手機存檔』", "另一台打過")), any("關遊戲、不存回" in x for x in LOGS)), (4, True, False))
 check("沒開打：不改這個帳號上次跑完的狀態", ledger(), None)
 check("帳號鎖有放掉", R.claim_free(iter([{"path": A}, None]).__next__, lambda r: None, __import__("devlock"), "t", "iphone8")[0], {"path": A})
 __import__("devlock").unlock_account(A)
@@ -340,7 +390,7 @@ check("離開紀錄是別的帳號、之後有人動過：沿用、沒加參數�
 p = after_lost()
 check("離開紀錄是別的帳號、之後沒有人動過：照舊換，不誤停", (switch(p, B, if_changed="stop"), get(p.data10), p._left()), (False, f"{B} 舊", {}))
 p = after_lost()
-switch(p, B)                # 其他腳本換過帳號（沒帶參數），之後出錯刪了記錄
+switch(p, B)                # 其他腳本換過帳號，之後沒記離開紀錄就刪了記錄
 os.remove(p.state)
 put(p.data10, "別的腳本打的")
 check("其他腳本換過帳號：離開紀錄失效；沒有記離開紀錄的腳本留下的存檔 -> 停", (p._left(), switch(p, A, if_changed="stop"), get(p.data10)), ({}, "可沿用", "別的腳本打的"))
@@ -354,7 +404,7 @@ check("離開紀錄讀不懂：當成不明，停", (switch(p, A, if_changed="st
 
 
 def other_script(p, acc, boom):
-    """別的小帳腳本（沒帶 if_changed）跑 acc 出錯。"""
+    """別的小帳腳本跑 acc 出錯。"""
     def play(dev, rec):
         put(p.data10, "別的腳本打輸時的存檔")
         raise boom
@@ -418,24 +468,31 @@ except Killed:
     pass
 check("標記在關遊戲之前就寫好", p._left().get("account"), A)
 p = unknown()
-FE.END_NOTE.clear()
+R.END_NOTES.clear()
 event(p)
-check("指揮艙（沒加參數）在帳號不明時也停：訊息講清楚，最後一行接上原因",
-      (all(k in LOGS[-1] for k in ("沒有記錄是哪個帳號", "改了隊伍", "沒有覆蓋", "沒有開打", "--keep-phone-save", "指揮艙不能加")), "沒有覆蓋、沒有開打" in FE.END_NOTE[-1]), (True, True))
+check("帳號不明時也停：訊息講清楚，最後一行接上原因",
+      (all(k in LOGS[-1] for k in ("沒有記錄是哪個帳號", "改了隊伍", "沒有覆蓋", "沒有開打", "--keep-phone-save")),
+       R.end_line("活動冒險結束").startswith("===== 活動冒險結束（停止：iphone8 手機上的存檔沒有覆蓋、沒有開打：不知道手機上是哪個帳號"), R.end_line("x").endswith("）=====")), (True, True, True))
+p = after_saveback()
+p._game_gone, n_ = lambda: next(n_) >= 2, iter(range(99))
+check("離開時前兩次還沒關乾淨、之後好了：有限次重試後記下來", (p.mark_left(A), p._left().get("sha") == p.sha(p.data10)), (True, True))
+p = after_saveback()
+p._write_left(A, "舊的")
+p._game_gone, n_ = lambda: next(n_) < 0, iter(range(99))
+check("離開時一直關不乾淨：最多看 5 次就放棄，舊紀錄也失效", (p.mark_left(A), next(n_), p._left()), (False, 5, {}))
 for what in ("遊戲沒關掉", "存檔還在變", "讀不到"):
     p = after_saveback()
     if what == "遊戲沒關掉":
-        p._game_gone = lambda: False
+        p._game_gone = lambda: "LAUNCH" not in CMDS          # 換帳號那一次關得掉，打完離開時關不掉
     elif what == "存檔還在變":
         n_ = iter(range(99))
         real_sha, p.sha = p.sha, lambda path: f"{real_sha(path)}{next(n_) if path == p.data10 and 'KILL2' in CMDS else ''}"
         p.kill_game = lambda: CMDS.extend(("KILL", "KILL2")) if CMDS.count("LAUNCH") else CMDS.append("KILL")
     else:
-        p._game_gone = lambda: (_ for _ in ()).throw(RuntimeError("ssh 斷線"))
+        p._game_gone = lambda: "LAUNCH" not in CMDS or (_ for _ in ()).throw(RuntimeError("ssh 斷線"))
     event(p, result=LOST)
     check(f"離開時{what}：不記，收尾照常（刪帳號記錄、不存回）", (p._left(), os.path.exists(p.state), get(p.folder(A))), ({}, False, "腳本打完"))
 p = after_saveback()
-put(p.data10, f"{B} 還沒存回的進度")
 p.broken = f"cp -p {M.q(p.folder(B))}"
 event(p, acc=B, result=LOST)
 check("換帳號途中就失敗：遊戲裡不是這個帳號，不記離開紀錄", (p._left(), os.path.exists(p.state)), ({}, False))
@@ -549,7 +606,9 @@ R.open_devices = lambda *a, **k: CMDS.append("OPEN") or []
 for args, want in ((["--stage", "roa", "--keep-phone-save"], "要和 --account 一起用"),
                    (["--stage", "roa", "--account", A, "--keep-phone-saves"], "不認得的參數：--keep-phone-saves"),
                    (["--stage", "roa", "--account", A, "—keep-phone-save"], "不認得的參數"),
-                   (["--stage", "roa", "--account", "--keep-phone-save"], "--account 後面要接內容"), (["--plan"], "--plan 後面要接內容")):
+                   (["--stage", "roa", "--account", "--keep-phone-save"], "--account 後面要接內容"), (["--plan"], "--plan 後面要接內容"),
+                   (["--account", A], "--plan 或 --stage"), ([], "--plan 或 --stage"), (["--stage", "roa", "--account", ""], "--account 後面要接內容"),
+                   (["--stage", "roa", "--account", "1 羈絆主力/沒有這個"], "沒有這個帳號"), (["--plan", "roa:x"], "場數要是數字")):
     sys.argv = ["farm_event.py", *args]
     CMDS.clear()
     try:
@@ -557,7 +616,7 @@ for args, want in ((["--stage", "roa", "--keep-phone-save"], "要和 --account �
         got = ""
     except SystemExit as e:
         got = str(e)
-    check(f"參數 {args[2:]}：不啟動", (want in got, CMDS), (True, []))
+    check(f"參數 {args}：不啟動", (want in got, CMDS), (True, []))
 sys.argv = argv
 import web_console as W  # noqa: E402
 W.accounts_busy = lambda: {}
@@ -566,8 +625,9 @@ for d in ("iphone8", "main16pm", "ipad"):
     for semi in (True, False):
         a, err = W.event_args({"device": d, "plan": {W.event_stages()[0][0]: 2}, "account": A, "semi": semi})
         check(f"指揮艙會傳的參數都認得（{d}、半自動 {semi}）", (err, FE.check_args(a or ["--bad"])), ("", None))
-for a in (["--stage", "roa", "--count", "2", "--account", "best"], ["--plan", "roa:2,maou:1", "--account", A], ["--device", "main16pm", "--stage", "maou", "--count", "3"], []):
+for a in (["--stage", "roa", "--count", "2", "--account", "best"], ["--plan", "roa:2,maou:1", "--account", A], ["--device", "main16pm", "--stage", "maou", "--count", "3"]):
     check(f"說明裡的用法都認得：{a}", FE.check_args(a), None)
+check("絆線：整支測試沒有想碰真的手機", no_phone.HITS, [])
 
 print(f"\n{'ALL TESTS PASSED' if not FAILS else str(len(FAILS)) + ' 項失敗：' + '、'.join(FAILS)}")
 sys.exit(1 if FAILS else 0)

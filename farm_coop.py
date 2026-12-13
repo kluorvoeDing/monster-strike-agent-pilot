@@ -16,6 +16,7 @@
 - 體力不夠只用體力罐（指揮艙的「體力罐」關掉就停）。打輸不接關。
 - 房主要「其他台都回報人在房間裡」而且房裡人數剛好才開始；加入者只進房主名字＋關卡名都對的房間。
 - 有一台出問題：不再開新的一場；已經在打的那一場，其他台會打完再停。
+- 小帳手機上有還沒存回的變動（例如你手動換了隊伍）：那一台不覆蓋、不開打，全部停下來；哪一台、為什麼寫在日誌最後一行。
 - 規則：AGENTS.md（不花寶珠、不點獎勵關卡、每次點擊寫日誌、認不出就停）。
 """
 import copy
@@ -40,6 +41,7 @@ import bond_screens as S  # noqa: E402
 import coop_screens as C  # noqa: E402
 import event_screens as E  # noqa: E402
 import farm_event as FE  # noqa: E402
+from ms.core import cli as CLI  # noqa: E402
 from ms.battle import loop as F  # noqa: E402   共用戰鬥 helper（RoundFailed、deck_slot、AIM_FRESH_S、pull_deg；原本借 farm_training）
 import shot_log  # noqa: E402
 import tactics as TC  # noqa: E402
@@ -1159,6 +1161,9 @@ def small_worker(dev: Any, account: str, role: str, schedule: List[str], opts: D
         log(f"[{dev.name}] 帳號 {rec['path']} 完成：打了 {n}/{len(schedule)} 場")
 
     def on_fail(rec: Dict[str, Any], e: Exception) -> str:
+        if getattr(e, "untouched", False):       # 手機上的存檔沒有覆蓋、沒開打：帳號狀態照舊（原因由 runner 記）
+            set_status(dev.name, short("沒有開打：" + (getattr(e, "short", "") or str(e))), code="stop")
+            return "fatal"
         kind = getattr(e, "kind", "failed")
         FE.mark_status(rec["path"], kind, str(e))
         set_status(dev.name, short(("打輸了：" if kind == "lost" else "") + str(e)), code="stop")
@@ -1206,14 +1211,14 @@ def parse_accounts(s: str) -> Dict[str, str]:
     return {d: out[d] for d in SMALLS}
 
 
-FLAGS, OPTS = ["--no-main", "--dry", "--smalls-only"], ["--plan", "--host", "--accounts", "--stage", "--count"]
+def check_args(args: List[str]) -> None:
+    """「--no-main」打錯不能當成沒寫：會變成四台、連上主手機。"""
+    CLI.check(args, ("--plan", "--host", "--accounts", "--stage", "--count"), ("--no-main", "--dry", "--smalls-only"), numbers=("--count",))
 
 
 def main() -> None:
     args = sys.argv[1:]
-    bad = [a for i, a in enumerate(args) if a not in FLAGS + OPTS and not (i and args[i - 1] in OPTS)]
-    if bad:     # 「--no-main」打錯不能當成沒寫：會變成四台、連上主手機
-        raise SystemExit(f"不認得的參數：{' '.join(bad)}")
+    check_args(args)
     plan = FE.parse_plan(args)
     host = args[args.index("--host") + 1] if "--host" in args else "ipad"
     PARTY[:] = list(SMALLS) if "--smalls-only" in args else [d for d in DEVS if not (d == "main16pm" and "--no-main" in args)]
@@ -1284,7 +1289,7 @@ def main() -> None:
             seq = _take_seq()
         _write(seq, {"device": host, "state": "IDLE"})
         battle_review.log_batch(began, log)
-        log("===== 活動冒險結束 =====")
+        log(R.end_line("活動冒險結束"))
 
 
 if __name__ == "__main__":

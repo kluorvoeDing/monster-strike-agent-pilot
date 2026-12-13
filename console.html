@@ -138,6 +138,7 @@
   .bd-acc .res .dd.neg { color: var(--red); }
   .bd-acc .res .dd.old { color: var(--muted); font-weight: 500; margin: 0 6px 0 0; }
   .task-last { margin: 8px 0 0; font-size: 12px; line-height: 1.45; color: var(--muted); min-height: 1.4em; overflow-wrap: anywhere; }   /* 換行，不切掉結束原因（AGENTS 3.5） */
+  #heroEnd { margin: 0 0 10px; } #heroEnd:empty { display: none; }
   .task-last b { font-weight: 600; color: var(--text); }
   .task-last .bad { color: var(--red); }
   .tabs #bellBtn { margin-left: auto; position: relative; padding: 0 9px; }
@@ -303,7 +304,8 @@
   .sw-row + .sw-row, .knob + .sw-row, .sw-row + .knob { border-top: 1px solid var(--line); }
   .sw-row small { display: block; color: var(--muted); font-size: 11.5px; line-height: 1.35; }
   .switch { position: relative; flex: none; }
-  .switch input { display: none; }
+  .switch input { position: absolute; top: 0; left: 0; width: 32px; height: 19px; margin: 0; opacity: 0; pointer-events: none; }     /* 看不到，但 Tab 走得到、空白鍵能切 */
+  .switch input:focus-visible + i { outline: 2px solid var(--accent); outline-offset: 2px; }
   .switch i { display: block; width: 32px; height: 19px; border-radius: 99px; background: #D9D7D2; position: relative; transition: background .15s; }
   .switch i::after { content: ''; position: absolute; top: 2px; left: 2px; width: 15px; height: 15px; border-radius: 50%; background: #fff; transition: transform .15s; box-shadow: 0 1px 2px #0003; }
   .switch input:checked + i { background: var(--ink); }
@@ -692,6 +694,13 @@
   .ev-last { margin: 0; font-size: 12px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 10px; min-height: 1.5em; }
   .ev-last b { color: var(--text); }
   .ev-last .bad, .lib-diff .bad { color: var(--red); }
+  /* 手機存檔有變動所以停下來：戰鬥頁、每日頁共用（evEnd／bdEnd／trEnd 是 <p>，裡面只放 span） */
+  .save-stop { display: grid; gap: 3px; padding: 9px 12px; border-radius: 9px; border: 1px solid color-mix(in srgb, var(--yellow) 45%, var(--line)); background: var(--yellow-bg); color: var(--text); font-size: 12.5px; line-height: 1.55; min-width: 0; overflow-wrap: anywhere; }
+  .save-stop .hd { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; }
+  .save-stop .hd b { color: var(--yellow); font-size: 13.5px; font-weight: 600; }
+  .save-stop .hd small { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .save-stop .bad { color: var(--red); }
+  .save-stop .who b { color: var(--ink); font-weight: 600; }
   .kv-list { display: grid; gap: 8px; align-content: start; }
   .kv-list > div { display: grid; grid-template-columns: 4.5em minmax(0, 1fr); gap: 10px; font-size: 13px; padding: 8px 10px; border-radius: 9px; background: var(--soft); }
   .kv-list span { color: var(--muted); }
@@ -714,6 +723,12 @@
   .ss-seg button { min-width: 3.2em; justify-content: center; }
   .ev-row .ss-seg { justify-self: start; }
   .ev-row.ss-row { grid-template-columns: 5em auto minmax(0, 1fr); }    /* 三顆按鈕照內容寬，說明吃剩下的寬度（窄螢幕換行，不疊到按鈕） */
+  /* 沿用手機存檔：開關和上下列的控制項切齊，說明吃剩下的寬度 */
+  .ev-row.keep-row { grid-template-columns: 5em auto minmax(0, 1fr); }
+  .keep-row b { display: block; font-size: 12.5px; font-weight: 600; color: var(--text); }
+  .keep-row.on b { color: var(--yellow); }
+  .keep-row label.switch { cursor: pointer; }
+  .keep-row input:disabled + i { opacity: .45; cursor: not-allowed; }
   .ss-pick { cursor: default; white-space: nowrap; }
   .tasks .task-opts .ss-pick .seg { height: 28px; }
   .tasks .task-opts .ss-pick .seg button { padding: 0 8px; }
@@ -1027,6 +1042,8 @@
             <div class="ev-row coop-only" hidden><span class="lbl">iPhone 7</span><select class="stage" id="coopAcc7" data-d="iphone7" aria-label="iPhone 7 的帳號"></select></div>
             <div class="ev-row coop-only" hidden><span class="lbl">演練</span>
               <label class="switch"><input type="checkbox" id="coopDry" aria-label="演練"><i></i></label><small class="muted">全員進房就取消，不開打</small></div>
+            <div class="ev-row keep-row" id="keepRow" hidden title="平常手機上的存檔和上次存回的不一樣就會停下來，不覆蓋也不開打。勾了就用手機上現在的存檔（例如你剛換好的隊伍），主選單的暱稱核對無誤才開打"><span class="lbl">存檔</span>
+              <label class="switch"><input type="checkbox" id="keepPhone" autocomplete="off" aria-label="沿用手機存檔（只限這一次）" aria-describedby="keepNote"><i></i></label><small class="muted"><b>沿用手機存檔（只限這一次）</b><span id="keepNote"></span></small></div>
             <div class="ev-row"><span class="lbl">瞄準</span>
               <span class="seg" id="aimSeg"><button data-a="ally">最近隊友</button><button data-a="slot">指定格</button><button data-a="lucifer">路西法優先</button><button data-a="route" title="看懂敵人、BOSS 和牆的位置，算反彈路線">自動選路線</button><button data-a="combo" title="找一個前後 1 度都會經過 2 顆以上隊友的方向；找不到就撞最近隊友">撞兩個隊友</button><button data-a="smart" title="依盤面自動切換：小怪撞雙隊友、貫通刷弱點、反射穩健卡點並自動避開無對應陷阱">智慧戰術</button></span></div>
             <div class="ev-row route-only" hidden><span class="lbl">打法重點</span>
@@ -1264,6 +1281,7 @@
     </span>
   </div>
   <div class="bd-bar"><i id="bdBar"></i></div>
+  <p class="task-last" id="heroEnd"></p>
   <p class="bd-hint" id="bdPickHint" hidden></p>
   <div id="bdAccounts" class="bd-accs"></div>
 </dialog>
@@ -1436,7 +1454,7 @@ function setUi(m) { document.documentElement.dataset.ui = m; store.set('ms_ui', 
 function toggleUi() { setUi(document.documentElement.dataset.ui === 'light' ? 'dark' : 'light'); }
 function setTab(t) {
   if (t === 'team' || t === 'settings' || !document.getElementById('pane-' + t)) t = 'run';
-  tab = t; store.set('ms_tab', t); document.body.dataset.tab = t;
+  tab = t; store.set('ms_tab', t); document.body.dataset.tab = t; resetKeep();
   document.querySelector('main').classList.toggle('solo', t === 'bond');
   document.querySelector('.side').dataset.view = t;
   // 日誌列不再跟著分頁切換：預設「自動」跟著正在跑的任務（活動／連線、羈絆），使用者選了別的就照選的
@@ -1481,14 +1499,71 @@ async function toggleRun() {
     const d = await post('/api/battle/stop');
     if (d.kind === 'farm') toast(d.forced ? '已強制停止，手機可能仍被占用' : '已停止，手機已釋放');
   } else {
-    const acc = $('batAcc').hidden ? '' : $('batAcc').value;
-    const coop = coopOn() ? {host: coopHostNow(), accounts: {iphone8: $('coopAcc8').value, iphone7: $('coopAcc7').value}, dry: $('coopDry').checked, main: coopN() === 4, two: coopN() === 2} : null;
-    const d = await post('/api/battle/start', {stage: batStage, device: batDev, runs, account: acc, semi: scen === 'semi', ...(coop && {coop})});
-    if (!d.ok) { toast(d.msg || '無法開始'); return; }
-    if (coop) { toast(coop.dry ? '連線演練：全員進房就取消' : `${coopN()} 台連線開始打 ${runs} 場`); poll(); batPoll(); return; }
-    toast(scen === 'semi' ? `開始打 ${runs} 場（半自動：每一發等你選）` : `開始打 ${runs} 場`);
+    if (starting) { toast('還在等指揮艙回應，先不要再按'); return; }      // 連點兩下：第二下不帶沿用，不要送出去
+    const want = keepPhone, keep = want && keepOk() && keepCtx === keepCtxNow();
+    resetKeep();                           // 只限這一次：先歸零再送，成功、被拒絕、網路錯誤都不會留到下一次
+    if (want && !keep) { toast('裝置或帳號變了，「沿用手機存檔」已取消；確認後再按開始'); return; }
+    starting = true;
+    try { await startRun(keep); }
+    catch (e) { toast('連不上指揮艙，不確定有沒有開始，先看狀態'); }
+    finally { starting = false; resetKeep(); }
   }
   poll(); batPoll();
+}
+let starting = false;
+async function startRun(keep) {
+    const acc = $('batAcc').hidden ? '' : $('batAcc').value;
+    const coop = coopOn() ? {host: coopHostNow(), accounts: {iphone8: $('coopAcc8').value, iphone7: $('coopAcc7').value}, dry: $('coopDry').checked, main: coopN() === 4, two: coopN() === 2} : null;
+    const d = await post('/api/battle/start', {stage: batStage, device: batDev, runs, account: acc, semi: scen === 'semi', ...(coop && {coop}), ...(keep && {keep_phone_save: true})});
+    if (!d.ok) { toast((d.msg || '無法開始') + (keep ? '（「沿用手機存檔」已關掉，要用請重新勾）' : '')); return; }
+    if (coop) { toast(coop.dry ? '連線演練：全員進房就取消' : `${coopN()} 台連線開始打 ${runs} 場`); return; }
+    toast(`開始打 ${runs} 場` + (keep ? '，這次沿用手機上的存檔' : '') + (scen === 'semi' ? '（半自動：每一發等你選）' : ''));
+}
+/* 沿用手機存檔（--keep-phone-save）：只有單人活動＋小帳手機＋選定帳號能勾，只限這一次。
+   只放在這個變數裡，不寫瀏覽器儲存、設定檔或伺服器；換裝置、帳號、關卡、情境、人數、分頁，或有任務開始跑，都會歸零。 */
+let keepPhone = false, keepCtx = '';
+const keepCtxNow = () => [tab, scen, batStage, batDev, $('batAcc').value, coopOn()].join('|');
+const keepShow = () => ((batState || {}).keep_phone_save || []).includes(batDev) && tab === 'run' && isEventSel() && !coopOn() && (selMeta() || {}).scenario === 'farm';
+const keepOk = () => keepShow() && !battleBusy() && !!$('batAcc').value && $('batAcc').value !== 'best';
+function resetKeep() { keepPhone = false; keepCtx = ''; paintKeep(); }
+function paintKeep() {
+  const ok = keepOk();
+  if (keepPhone && (!ok || keepCtx !== keepCtxNow())) keepPhone = false;
+  const box = $('keepPhone');
+  $('keepRow').hidden = !keepShow(); $('keepRow').classList.toggle('on', keepPhone);
+  box.disabled = !ok; box.checked = keepPhone;
+  $('keepNote').textContent = battleBusy() ? '執行中不能改。' : ok ? '用手機上現在的存檔開打，打完存回。先確認手機上就是這個帳號；最近在另一台打過就先不要勾。'
+    : '要先在上方選定一個帳號，「階級最高」不能用。';
+}
+$('keepPhone').onchange = e => { keepPhone = e.target.checked && keepOk(); keepCtx = keepPhone ? keepCtxNow() : ''; paintKeep(); };
+window.addEventListener('pageshow', () => resetKeep());      // 重新整理、上一頁：瀏覽器可能自己還原勾選
+/* 上一次是因為手機存檔停下來的（後端 stop_code）：用醒目的框寫哪一台、哪個帳號、怎麼處理。要不要叫人去勾沿用，看後端給的 kind，不比對中文 */
+const SAVE_STOP_TITLE = {phone_save_changed: '手機存檔有變動，已停止', phone_save_unchecked: '手機存檔沒查成功，已停止', phone_save_not_kept: '不能沿用手機存檔，已停止',
+  phone_save_stale: '這台的存檔是舊的，已停止'};
+const isSaveStop = L => !!L && Object.hasOwn(SAVE_STOP_TITLE, L.stop_code || '');
+const endCounts = L => { const n = [L.ok ? `完成 ${L.ok}` : '', L.fail ? `<span class="bad">失敗 ${L.fail} 次</span>` : '', L.lost ? `打輸 ${L.lost}` : ''].filter(Boolean).join('・'); return n ? `<span>${n}</span>` : ''; };
+/* 上次結束那一行的開頭；有開始、沒有結束（no_end）時，時間是日誌最後寫到的時候 */
+const endHead = L => L.stop_code === 'no_end' ? `<b>${esc(L.end)}</b>　<span class="bad">${esc(L.reason)}</span>` : `上次 <b>${esc(L.end)}</b> 結束：${esc(L.reason)}`;
+function keepHint(L, s) {
+  if (L.task === 'solo' && keepShow() && s.device === batDev && s.account === $('batAcc').value) return '要用手機上現在的隊伍，勾「沿用手機存檔」再開始。';
+  const here = tab === 'run' && scen === 'farm' && isEventSel(), many = L.stops.filter(x => x.kind === 'keep').length > 1;
+  return `${L.task === 'coop' ? '多台連線不能沿用。' : ''}要用手機上現在的隊伍：${here ? (coopOn() ? '人數改「單人」，' : '') + '先選' : '到戰鬥頁「周回」的單人活動，選'} ${s.label}、${s.name || '手機上那個帳號'}，勾「沿用手機存檔」再開始。${many ? '一次處理一台。' : ''}`;
+}
+const SAVE_HINT = {
+  saved: s => `手機上是 ${s.name || '別的帳號'}、已經存好，不用勾，直接開始。`,
+  other: s => `手機上是 ${s.name || '別的帳號'}，不用勾，直接開始；那一份要是有變動會再停下來。`,
+  old: () => '手機上是舊版存檔，已經有更新的，不用勾，直接開始。',
+  stale: () => '把兩台手機都接上再開始，會先自動同步。',
+  unchecked: () => '手機上的存檔沒有動。先檢查手機的連線（遊戲關不掉就先手動關掉），再開始一次。',
+  unsure: () => '先不要沿用，需要人工確認哪一份才是新的；詳細看最下面的日誌。'};
+function saveStopHints(L) {
+  const stops = L.stops || [], keep = stops.find(s => s.kind === 'keep');
+  const out = [keep ? keepHint(L, keep) : '', ...stops.filter(s => s.kind !== 'keep').map(s => (SAVE_HINT[s.kind] || SAVE_HINT.unsure)(s))];
+  return stops.length ? [...new Set(out.filter(Boolean))] : [SAVE_HINT.unsure()];
+}
+function saveStopHtml(L) {
+  const who = (L.stops || []).map(s => `<span class="who"${s.account ? ` title="${esc(s.account)}"` : ''}><b>${esc(s.label)}${s.name ? `・${esc(s.name)}` : ''}</b>${s.why ? `　${esc(s.why)}` : ''}</span>`).join('');
+  return `<span class="save-stop"><span class="hd"><b>${SAVE_STOP_TITLE[L.stop_code]}</b><small>沒有覆蓋、沒有開打・${esc(L.end)}</small></span>${who}${saveStopHints(L).map(x => `<span>${esc(x)}</span>`).join('')}${(L.notes || []).map(x => `<span class="bad">另外：${esc(x)}</span>`).join('')}${L.skipped ? `<span>另外：跳過 ${+L.skipped} 個（另一台打過、還沒同步${L.skipped_both ? `；其中 ${+L.skipped_both} 個兩台都有還沒同步的進度，需要人工確認` : ''}）</span>` : ''}</span>` + endCounts(L);
 }
 function togglePause() {
   if (evRunning()) { post('/api/battle/pause', {paused: !batState.event.paused}).then(batPoll); return; }
@@ -1647,7 +1722,7 @@ function paintBattle() {
   document.body.classList.toggle('ev-sel', ev && tab === 'run');
   if (ev) paintEvHeader(); else paintHeader();
   paintModeNote(); paintReview();
-  paintCoop(); paintEvPane(); paintTactics(); paintGuide(); paintAim(); evBoardSync();
+  paintCoop(); paintKeep(); paintEvPane(); paintTactics(); paintGuide(); paintAim(); evBoardSync();
   if (libFor !== batStage) { libFor = batStage; renderLibrary(); }     // 只在換關卡時重畫（每次 poll 都重畫會打斷點擊）
 }
 let libFor = null;
@@ -1730,7 +1805,8 @@ function paintEvPane() {
   $('evSub').classList.toggle('coop-sub', coopRun());
   paintSemi(st);
   const L = (batState || {}).last_event;
-  $('evEnd').innerHTML = !e.running && L ? `上次 <b>${esc(L.end)}</b> 結束：${esc(L.reason)}` + (L.ok ? `　完成 ${L.ok}` : '') + (L.fail ? `　<span class="bad">失敗 ${L.fail}</span>` : '') + (L.lost ? `　打輸 ${L.lost}` : '') : '';
+  if (!e.running && isSaveStop(L)) $('evEnd').innerHTML = saveStopHtml(L);
+  else $('evEnd').innerHTML = !e.running && L ? endHead(L) + (L.ok ? `　完成 ${L.ok}` : '') + (L.fail ? `　<span class="bad">失敗 ${L.fail}</span>` : '') + (L.lost ? `　打輸 ${L.lost}` : '') : '';
   // 玩家看的一句話；細節放 hover（體力誰付、各台出幾隻、怎麼收工）
   const accTip = coopOn() ? `體力由房主付，小帳當房主就不用主帳、副帳的體力。${coopN() === 2 ? '兩台各出上次隊伍的前 2 隻，不用主手機和 iPad。' : (coopN() === 3 ? '房主出 2 隻，其他人各出上次隊伍的第 1 隻。' : '每個人只出上次隊伍的第 1 隻。')}兩台小帳整輪打完會存回，遊戲留著不關，下次直接沿用。要好好收工：先暫停，這一場打完停下來再按停止。`
     : (batDev === 'iphone8' || batDev === 'iphone7') ? '換進上方選的帳號打，打完存回並同步到另一台。' : '打目前登入的帳號。';
@@ -1866,9 +1942,9 @@ function paintAim() {
   el.hidden = !el.textContent;
 }
 document.querySelectorAll('#batDevs .dchip').forEach(b => b.onclick = () => {
-  batDev = b.dataset.d; store.set('ms_bat_dev', batDev); liveDevChanged(); paintBattle();
+  batDev = b.dataset.d; store.set('ms_bat_dev', batDev); resetKeep(); liveDevChanged(); paintBattle();
 });
-$('batAcc').onchange = e => store.set('ms_bat_acc', e.target.value);
+$('batAcc').onchange = e => { store.set('ms_bat_acc', e.target.value); resetKeep(); paintBattle(); };
 
 /* =====================================================================
  * 刷關頁：現在狀態、統計
@@ -2961,6 +3037,7 @@ function bdPaintBoard(s, nowSet) {
   hb.hidden = !hr; hb.disabled = false;
   hb.textContent = h.running ? (h.stopping ? '停止中…' : '停止檢查') : '重新檢查';
   hb.dataset.run = h.running ? '1' : '';
+  paintEnd('heroEnd', hr ? h.last : null, h.running);
   const n = k => rows.filter(a => a.status === k).length, total = pick ? rows.filter(a => a.picked).length : rows.length, done = n('done'), failed = n('failed');
   const names = ob ? {all: '全部', todo: '沒紀錄', done: '今天增加', failed: '減少'} : tr ? {all: '全部', todo: '還沒打完', done: '打完', failed: '卡住'} : hr ? {all: '全部', todo: '未開放', done: '已加入', failed: '失敗'}
     : {all: '全部', todo: '未刷', done: '完成', failed: '失敗'};
@@ -3362,8 +3439,8 @@ function paintEnd(id, L, running) {
   if (!el) return;
   if (running || !L) { el.innerHTML = ''; el.title = ''; return; }
   const n = [L.ok ? `完成 ${L.ok}` : '', L.fail ? `<span class="bad">失敗 ${L.fail} 次</span>` : '', L.lost ? `打輸 ${L.lost}` : ''].filter(Boolean).join('・');
-  el.innerHTML = `上次 <b>${esc(L.end)}</b> 結束：${esc(L.reason)}` + (n ? `　${n}` : '');
-  el.title = [`上次 ${L.end} 結束：${L.reason}`, ...(L.review || [])].join('\n');
+  el.innerHTML = isSaveStop(L) ? saveStopHtml(L) : endHead(L) + (n ? `　${n}` : '');
+  el.title = [L.stop_code === 'no_end' ? `${L.end} ${L.reason}` : `上次 ${L.end} 結束：${L.reason}`, ...(L.review || [])].join('\n');
 }
 function attnRender(list) {
   const btn = document.getElementById('bellBtn'), n = document.getElementById('bellN');

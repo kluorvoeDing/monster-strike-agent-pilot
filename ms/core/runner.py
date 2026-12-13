@@ -6,6 +6,7 @@
 
 - run_small_accounts：越獄小帳的「認領 → 換帳號 → 跑 → 存回 → 同步」迴圈
 - Pacer：量每一步「點完到畫面變化」花多久，越獄手機自動縮短／拉長點擊後的等待
+- note_untouched／note_end／end_line：停止原因記在共用的結束註記，日誌最後一行帶出來（指揮艙只顯示最後一行）
 - make_log／jload／jsave／phone_reachable／others_running／guarded：零碎工具
 """
 import datetime
@@ -105,12 +106,108 @@ def others_running() -> List[str]:
     return out
 
 
+# ---------- 結束註記：日誌最後一行要說得出為什麼停 ----------
+END_NOTES: List[str] = []
+SKIPPED: List[str] = []       # 這一輪跳過的帳號（note_skip）
+SKIPPED_BOTH: List[str] = []  # 其中兩台都有還沒同步的進度、要人工確認的
+KEPT_TEXT = "手機上的存檔沒有覆蓋、沒有開打"      # 指揮艙靠「手機上的存檔沒有覆蓋」辨識，不可以改
+
+
+def _short(text: Any, n: int = 120) -> str:
+    s = " ".join(str(text).split())           # 有換行會把最後一行切開
+    return s if len(s) <= n else s[:n - 1] + "…"
+
+
+def note_end(dev_name: str, why: Any) -> None:
+    note = f"{dev_name} {_short(why)}"
+    if note not in END_NOTES:
+        END_NOTES.append(note)
+
+
+def note_crash(dev_name: str, e: Exception) -> None:
+    """未預期的錯誤讓這台（或整輪）停下來；原因已經記過的（save_failed）不重複寫。"""
+    if not getattr(e, "noted", False):
+        note_end(dev_name, f"未預期的錯誤：{e}")
+
+
+def note_untouched(dev_name: str, e: Exception, log: Callable[[str], None]) -> None:
+    """switch 停下來（msctl.PhoneSaveChanged：沒有覆蓋、沒有開打）：寫日誌（原因＋接下來怎麼做），並記到結束註記。"""
+    hint = getattr(e, "hint", "")
+    log(f"[{dev_name}] 停止：{_short(e, 400)}" + (f"。{hint}" if hint else ""))
+    note_end(dev_name, f"{KEPT_TEXT}：{_short(getattr(e, 'short', '') or e)}")
+
+
+def note_skip(dev_name: str, path: str, e: Exception, log: Callable[[str], None]) -> None:
+    """輪流換帳號時遇到「這台的是舊存檔」（PhoneSaveChanged.stale）：跳過、換下一個。呼叫的人不可以歸還認領（不然會一直領到同一個）。"""
+    log(f"[{dev_name}] 跳過 {path}：{_short(e, 400)}。{getattr(e, 'hint', '')}")
+    for names in (SKIPPED, SKIPPED_BOTH) if getattr(e, "both", False) else (SKIPPED,):
+        if path not in names:
+            names.append(path)
+
+
+def end_note() -> str:
+    """跳過不是停止：寫在「（停止：…）」前面、不用括號，指揮艙才不會把它當成停止原因。"""
+    both = len(SKIPPED_BOTH)
+    skip = (f"，跳過 {len(SKIPPED)} 個帳號（另一台打過、新存檔還沒同步過來；兩台都接上再開始"
+            + (f"；其中 {both} 個兩台都有還沒同步的進度，需要人工確認" if both else "") + "）") if SKIPPED else ""
+    return skip + (f"（停止：{'；'.join(END_NOTES)}）" if END_NOTES else "")
+
+
+def end_line(title: str) -> str:
+    """日誌最後一行，例如 end_line("訓練冒險結束")；有跳過的帳號、停止原因就接在後面。"""
+    note = end_note()
+    return f"===== {title}{note}{'' if note.endswith('）') else ' '}====="
+
+
+# 這一輪兩台都不可以再領的帳號（存回失敗）：進度還在原本那台手機上，另一台的存檔是舊的，再打一次就會有兩份。
+# 同一支腳本的兩台共用；claim_free 會擋，自己挑帳號的腳本（farm_bond、rename_accounts）挑的時候也要看。
+NO_RECLAIM: set = set()
+
+
+def mark_left(dev_name: str, phone: Any, path: str, log: Callable[[str], None]) -> None:
+    """關遊戲、不存回之後，刪帳號記錄之前呼叫：記下離開時的存檔，下次才分得出是腳本留下的、還是有人動過。
+    只能在「已經換進 path」之後用；打完卻存不回（進度還在手機上）不可以用。失敗只寫日誌。"""
+    try:
+        if hasattr(phone, "mark_left"):
+            phone.mark_left(path)
+    except Exception as e:
+        log(f"[{dev_name}] 離開時的存檔沒記下來（下次換帳號可能會多停一次）：{e}")
+
+
+def save_failed(dev_name: str, phone: Any, path: str, e: Exception, log: Callable[[str], None]) -> RuntimeError:
+    """打完了、saveback 卻丟例外：進度還在手機上。呼叫的人不可以刪帳號記錄、不可以記離開紀錄（下次換帳號才擋得住覆蓋）。
+    這一輪兩台都不會再領到這個帳號（NO_RECLAIM）：一定要在歸還認領之前呼叫。回傳說明原因的例外，給 on_fail 或往外丟。"""
+    NO_RECLAIM.add(path)
+    log(f"[{dev_name}] 打完了，但存回失敗，進度還在手機上：{path}（{_short(e)}）")
+    note_end(dev_name, f"打完了但存回失敗，進度還在手機上：{path}")
+    try:
+        if phone.current_account() == (path, True):      # 其實換上去了，是之後的核對才斷線：另一台的就是舊的，要記待同步
+            phone.mark_pending(path)
+    except Exception:
+        pass
+    err: Any = RuntimeError(f"打完了，但存回失敗，進度還在手機上（{_short(e)}）")
+    err.noted = True
+    return err
+
+
+def sync_before(log: Callable[[str], None]) -> None:
+    """開始換帳號之前，把上次沒同步的存檔補上（兩台都接上才補得了）。失敗只寫日誌：這台的是舊存檔時 switch 照樣會擋。"""
+    try:
+        import msctl
+        n = msctl.sync_pending(log_fn=log)
+        if n:
+            log(f"補同步了 {n} 個之前沒同步的存檔")
+    except Exception as e:
+        log(f"之前沒同步的存檔沒有補成：{e}")
+
+
 def guarded(fn: Callable, log: Callable[[str], None]) -> Callable:
     def run(dev, *a: Any) -> None:
         try:
             fn(dev, *a)
-        except Exception:
+        except Exception as e:
             log(f"[{dev.name}] 未預期的錯誤，這台停止：\n{traceback.format_exc()}")
+            note_crash(dev.name, e)
             try:
                 dev.keep("error")
             except Exception:
@@ -204,20 +301,26 @@ def run_small_accounts(dev, *, claim: Callable[[], Optional[Dict[str, Any]]],
                        sync: Optional[Callable] = None, expected: Tuple[type, ...] = (),
                        boot_wait_s: float = 4.0, fail_stop_device_only: bool = False,
                        unclaim: Optional[Callable[[Dict[str, Any]], None]] = None, busy_wait_s: float = 30.0,
-                       keep: Optional[Callable[[], bool]] = None) -> None:
+                       keep: Optional[Callable[[], bool]] = None, skip_stale: bool = False) -> None:
     """
     一台越獄小帳手機輪流處理帳號。
 
     claim()            認領下一個帳號 {"path", "name", ...}；沒有了回傳 None。可以帶 "if_changed"："stop"／"keep"
-                       （msctl.Phone.switch：手機上的存檔在上次存回後有變動時停下來／沿用；沒帶＝照舊備份後覆蓋）。
-                       停下來時遊戲、存檔、帳號記錄都不動，on_fail 之後這台停止；沿用後失敗也不刪帳號記錄，下次照樣會停。
-                       失敗／停止、關遊戲之後會記下離開時的存檔雜湊（mark_left，不管有沒有帶），帳號記錄刪了也看得出有沒有人動過
+                       （msctl.Phone.switch：手機上的存檔在上次存回後有變動時停下來／沿用；沒帶＝stop）。
+                       停下來時存檔、帳號記錄都不動（例外帶 untouched），release、on_fail 之後這台停止，不換下一個帳號；
+                       原因由這裡寫日誌、記到結束註記（end_line），on_fail 不要把帳號記成失敗。沿用後失敗也不刪帳號記錄，下次照樣會停。
+                       失敗／停止、關遊戲之後會記下離開時的存檔雜湊（mark_left），帳號記錄刪了也看得出有沒有人動過
     release(rec, ok)   這個帳號處理完（成功或失敗）時歸還認領
     play(dev, rec)     跑這個帳號；失敗就丟例外，回傳值交給 on_ok
     on_ok(rec, result) 已存回之後：記帳本、寫日誌。回傳 False＝整台到此為止（不同步、不歸還）
     on_fail(rec, exc)  已關遊戲、沒存回之後：記帳本、寫日誌。回傳
                        "count"（算一次失敗）／"reset"（不算，例如打輸）／"fatal"（這台停止）
     連續 3 次 "count" 就 stop_all()。收到停止（Stopped 或訊息是「已停止」）不呼叫 on_fail。
+    打完卻存不回（saveback 丟例外）：進度還在手機上，帳號記錄留著、不記離開紀錄，on_fail 之後這台停止，下次換帳號會被擋下來；
+    這一輪另一台也不會再領到它（NO_RECLAIM）。
+    skip_stale         這個帳號在另一台打過、新存檔還沒同步過來：輪流換很多帳號的腳本給 True＝跳過它換下一個（不歸還認領、不呼叫 release／on_fail、
+                       不算進 once／limit，最後一行寫跳過幾個）；指定帳號的不要給，會照「停下來」處理
+    存回之後同步出錯：記「待同步」，照常往下；on_ok 丟例外：歸還認領、同步，再往外丟。
     unclaim(rec)       認領到的帳號正被別的腳本用（帳號鎖）：還回去、不算處理過。預設 release(rec, False)
     keep()             給了就不急著關遊戲（四台連線）：同一個帳號的遊戲還開著就直接沿用（rec["resumed"]=True）；
                        打完時 keep() 回 True 就開著存回＋同步（msctl.Phone.save_live，不穩定就照舊關遊戲存回），
@@ -253,19 +356,22 @@ def run_small_accounts(dev, *, claim: Callable[[], Optional[Dict[str, Any]]],
         path = rec["path"]
         try:
             run_one_account(dev, rec, phone, just_saved, release=release, play=play, on_ok=on_ok, on_fail=on_fail,
-                            log=log, stopped=stopped, sync=sync, expected=expected, boot_wait_s=boot_wait_s, keep=keep)
+                            log=log, stopped=stopped, sync=sync, expected=expected, boot_wait_s=boot_wait_s, keep=keep, skip_stale=skip_stale)
         except _Done as d:
             verdict = d.verdict
         finally:
             dl.unlock_account(path)       # 存回＋同步完（或失敗、關遊戲）才放帳號鎖
         if verdict == "stopped":
             return
+        if verdict == "skip":
+            n -= 1
+            continue
         if verdict == "ok":
             just_saved, fails = True, 0
             if once:
                 return
             continue
-        if verdict == "end":
+        if verdict == "end" or rec.get("untouched"):     # untouched：沒開打，不算連續失敗，只停這一台
             return
         just_saved = False
         fails = fails + 1 if verdict in ("count", "fatal") else 0
@@ -291,14 +397,19 @@ def busy_text(busy: List[Dict[str, Any]]) -> str:
 
 def claim_free(claim: Callable[[], Optional[Dict[str, Any]]], unclaim: Callable[[Dict[str, Any]], None],
                dl: Any, task: str, dev_name: str) -> Tuple[Optional[Dict[str, Any]], List[Tuple[Dict[str, Any], Dict[str, Any]]]]:
-    """認領下一個「沒有被別的腳本用」的帳號並拿帳號鎖。回傳（帳號或 None、被別人用而跳過的 [(帳號, 誰在用)]）。"""
+    """認領下一個「沒有被別的腳本用」的帳號並拿帳號鎖。回傳（帳號或 None、被別人用而跳過的 [(帳號, 誰在用)]）。
+    這一輪不可以再領的（NO_RECLAIM）留著不還，claim 才會給下一個。"""
+    seen = set()
     skipped: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
     rec = None
     try:
         while True:
             r = claim()
-            if not r:
+            if not r or r["path"] in seen:       # 留著不還還一直給同一個：沒有別的了
                 break
+            if r["path"] in NO_RECLAIM:
+                seen.add(r["path"])
+                continue
             if dl.lock_account(r["path"], task, dev_name):
                 rec = r
                 break
@@ -325,11 +436,17 @@ def _backup_unsure(dev, path: str, phone: Any, log: Callable[[str], None]) -> No
         log(f"[{dev.name}] 備份未確認的存檔失敗：{e}")
 
 
-def _sync_safe(dev, path: str, phone: Any, sync: Callable[..., None], log: Callable[[str], None]) -> None:
+def sync_safe(dev, path: str, phone: Any, sync: Callable[..., None], log: Callable[[str], None]) -> None:
+    """已經存回之後的同步：出錯不影響這台，但一定要記「待同步」，不然另一台會拿舊存檔來打。"""
     try:
         sync(phone, path, log_fn=lambda m: log(f"[{dev.name}] {m}"))
     except Exception as e:
         log(f"[{dev.name}] 已存回，但同步出錯：{e}")
+        try:
+            phone.mark_pending(path)
+        except Exception as e2:
+            log(f"[{dev.name}] ！！待同步也沒記到，另一台先不要用 {path}：{e2}")
+            note_end(dev.name, f"{path} 已存回，但沒同步、待同步也沒記到，另一台先不要用")
 
 
 def _checkpoint(dev, rec: Dict[str, Any], phone: Any, proc: str, sync: Callable[..., None], log: Callable[[str], None]) -> None:
@@ -369,7 +486,7 @@ def _save_and_keep(dev, path: str, phone: Any, proc: str, keep: Callable[[], boo
         log(f"[{dev.name}] 不確定遊戲裡還是不是 {path}：不存回、不同步（{e}）")
         return "unsure", False
     if saved:
-        _sync_safe(dev, path, phone, sync, log)
+        sync_safe(dev, path, phone, sync, log)
     else:
         log(f"[{dev.name}] 遊戲一直在寫存檔，這次沒有存回：{path}")
         _backup_unsure(dev, path, phone, log)
@@ -377,24 +494,18 @@ def _save_and_keep(dev, path: str, phone: Any, proc: str, keep: Callable[[], boo
 
 
 def run_one_account(dev, rec, phone, just_saved, *, release, play, on_ok, on_fail, log, stopped, sync, expected,
-                    boot_wait_s, keep=None) -> None:
-    """處理一個帳號；結果用 _Done(verdict) 丟回：ok／stopped／end（on_ok 要這台停）／count／reset／fatal。"""
+                    boot_wait_s, keep=None, skip_stale=False) -> None:
+    """處理一個帳號；結果用 _Done(verdict) 丟回：ok／stopped／skip（這台的是舊存檔）／end（on_ok 要這台停）／count／reset／fatal。"""
     path = rec["path"]
     log(f"[{dev.name}] ===== 帳號 {path} =====")
     proc = ""
-    if keep and phone.stale_here(path):
-        # 這台的是舊存檔：換進去之後只要存回一次，就會把另一台的新進度蓋掉。遊戲、記錄都不碰
-        release(rec, False)
-        log(f"[{dev.name}] {path} 在另一台打過，新存檔還沒同步過來：這台先不用這個帳號（把兩台都接上再開始）")
-        raise _Done("fatal")
     if True:
         try:
             rec["resumed"] = resumed = bool(keep) and phone.resume(path)
             if resumed:
                 log(f"[{dev.name}] 遊戲還開著、就是這個帳號：直接沿用，不重開")
             else:
-                kw = {"if_changed": rec["if_changed"]} if rec.get("if_changed") else {}
-                rec["phone_save_kept"] = phone.switch(path, save_current=not just_saved, **kw) is True
+                rec["phone_save_kept"] = phone.switch(path, save_current=not just_saved, if_changed=rec.get("if_changed") or "stop") is True
                 rec["switched"] = True
             orb_ledger.begin(dev, path)
             time.sleep(min(1.0, boot_wait_s) if resumed else boot_wait_s)
@@ -412,8 +523,13 @@ def run_one_account(dev, rec, phone, just_saved, *, release, play, on_ok, on_fai
             if stopped():
                 raise Stopped()
         except Exception as e:
+            if skip_stale and getattr(e, "stale", False):
+                note_skip(dev.name, path, e, log)
+                raise _Done("skip")
             if getattr(e, "untouched", False):
-                # 手機上的存檔不能覆蓋（msctl.PhoneSaveChanged）：不關遊戲、不刪帳號記錄（刪了下次就會當成不明帳號覆蓋掉）
+                # 手機上的存檔不能覆蓋（msctl.PhoneSaveChanged）：不關遊戲、不刪帳號記錄（刪了就認不出手機上是誰）
+                rec["untouched"] = True
+                note_untouched(dev.name, e, log)
                 release(rec, False)
                 on_fail(rec, e)
                 raise _Done("fatal")
@@ -428,7 +544,7 @@ def run_one_account(dev, rec, phone, just_saved, *, release, play, on_ok, on_fai
             if how == "close":
                 phone.kill_game()
             if rec.get("ckpt") and not saved:
-                _sync_safe(dev, path, phone, sync, log)    # 前面幾場存回過、還沒同步（複製的是帳號資料夾，不是遊戲裡的檔）
+                sync_safe(dev, path, phone, sync, log)    # 前面幾場存回過、還沒同步（複製的是帳號資料夾，不是遊戲裡的檔）
             if how == "kept":
                 release(rec, False)
                 log(f"[{dev.name}] {'收到停止' if is_stop else '停在選單上'}：{path} {'已存回，' if saved else ''}遊戲留著不關，下次直接沿用")
@@ -443,13 +559,9 @@ def run_one_account(dev, rec, phone, just_saved, *, release, play, on_ok, on_fai
                 raise _Done("stopped" if is_stop else on_fail(rec, e))
             if keep and proc and not saved:
                 _backup_unsure(dev, path, phone, log)      # 這一輪打完的場次可能還沒存回，換帳號前先留一份
-            if rec.get("switched") and not rec.get("phone_save_kept") and hasattr(phone, "mark_left"):
-                # 帳號記錄等一下就刪掉：先記下離開時的存檔，下次單人活動才分得出是腳本留下的、還是使用者手動改過隊伍（2026-12-14）。
-                # 不分腳本都記：不然訓練冒險打輸後再跑單人活動，會被當成有人動過而停下來
-                try:
-                    phone.mark_left(path)
-                except Exception as e2:
-                    log(f"[{dev.name}] 離開時的存檔沒記下來（下次跑單人活動可能會多停一次）：{e2}")
+            if (rec.get("switched") or rec.get("resumed")) and not rec.get("phone_save_kept"):
+                # 帳號記錄等一下就刪掉：先記下離開時的存檔，換下一個帳號才分得出是腳本留下的、還是使用者手動改過隊伍（2026-12-14）
+                mark_left(dev.name, phone, path, log)
             if os.path.exists(phone.state) and not rec.get("phone_save_kept"):    # 沿用的存檔還沒存回：記錄留著，下次才擋得住覆蓋
                 os.remove(phone.state)
             release(rec, False)
@@ -471,14 +583,26 @@ def run_one_account(dev, rec, phone, just_saved, *, release, play, on_ok, on_fai
                     except Exception as e2:
                         log(f"[{dev.name}] 收尾：{e2}")
                 if rec.get("ckpt"):
-                    _sync_safe(dev, path, phone, sync, log)
+                    sync_safe(dev, path, phone, sync, log)
                 release(rec, False)
                 raise _Done(on_fail(rec, RuntimeError(f"打完了，但存回前{e}")))
         if not live:
-            phone.saveback(path)
-        if on_ok(rec, result) is False:
+            try:
+                phone.saveback(path)
+            except Exception as e:
+                err = save_failed(dev.name, phone, path, e, log)      # 帳號記錄留著、不記離開紀錄
+                release(rec, False)
+                on_fail(rec, err)
+                raise _Done("fatal")
+        try:
+            go_on = on_ok(rec, result)
+        except Exception:
+            sync_safe(dev, path, phone, sync, log)     # 已經存回了：另一台還是要拿到新的
+            release(rec, True)
+            raise
+        if go_on is False:
             raise _Done("end")
-        sync(phone, path, log_fn=lambda m: log(f"[{dev.name}] {m}"))
+        sync_safe(dev, path, phone, sync, log)
         if live and _try_open(dev, lambda a: phone.keep_open(a, proc), path, keep, log):
             log(f"[{dev.name}] 已存回，遊戲留著不關，下次直接沿用")
         release(rec, True)

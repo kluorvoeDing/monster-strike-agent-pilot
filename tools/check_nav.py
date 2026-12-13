@@ -59,7 +59,7 @@ LEGACY_TESTS = _legacy_dir_tests() | _LEGACY_TESTS_FALLBACK
 
 # LPT：最慢的先送出（2026-12-06 實測順序），其餘照名稱。
 SLOW_FIRST = ["test_battle_rules.py", "test_coop_nav.py", "test_bond_nav.py", "test_battle_flow.py",
-              "test_route.py"]
+              "test_phone_save_guard_all.py", "test_route.py"]
 # 會互踩、必須同組依序跑的測試（每組一個 list，組內照列的順序跑；有共同成員的組會合併）。
 # 依據：2026-12-06 用 audit hook 追蹤 31 支測試對 tools/fixtures/ 的寫入／列目錄／glob。
 #   寫入者只有 bond_devices.zoom_items（bond_devices.py:99）：在來源圖旁邊寫 <png>_zoom.png、辨識完再刪。
@@ -122,7 +122,7 @@ ROUTE_CORE = {"route_planner.py", "terrain.py", "ball_tracker.py", "battle_eyes.
 
 # 模組（相對專案根）→ 直接 import 它的測試（AST 掃描，2026-12-06）。--fast 用。
 TEST_MAP = {
-    'account_runner.py': ['test_account_runner.py', 'test_devlock.py', 'test_keep_open.py', 'test_phone_save_guard.py'],
+    'account_runner.py': ['test_account_runner.py', 'test_devlock.py', 'test_keep_open.py', 'test_phone_save_guard.py', 'test_phone_save_guard_all.py'],
     'ball_tracker.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_route.py'],
     'battle_eyes.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_bond_nav.py', 'test_event_nav.py',
                        'test_route.py'],
@@ -139,20 +139,20 @@ TEST_MAP = {
     'event_screens.py': ['test_battle_rules.py', 'test_bond_nav.py', 'test_coop_nav.py', 'test_event_nav.py',
                          'test_library_unified_nav.py', 'test_route.py'],
     'farm_373.py': ['test_373_nav.py', 'test_bond_nav.py', 'test_fujin_nav.py', 'test_library_nav.py',
-                    'test_reizetsu_nav.py', 'test_training_nav.py', 'test_zen_nav.py'],
-    'farm_bond.py': ['test_battle_flow.py', 'test_bond_nav.py', 'test_ss_all.py'],
-    'farm_coop.py': ['test_gauge.py', 'test_battle_flow.py', 'test_coop_nav.py', 'test_coop_think.py', 'test_event_nav.py', 'test_route.py', 'test_ss_all.py', 'test_hud_integration.py', 'test_dw_budget.py'],
-    'farm_event.py': ['test_gauge.py', 'test_coop_nav.py', 'test_event_nav.py', 'test_phone_save_guard.py'],
-    'farm_fujin.py': ['test_fujin_nav.py'],
-    'farm_library.py': ['test_console_server.py', 'test_library_nav.py'],
-    'farm_reizetsu.py': ['test_reizetsu_helper_nav.py', 'test_reizetsu_nav.py'],
+                    'test_reizetsu_nav.py', 'test_training_nav.py', 'test_zen_nav.py', 'test_phone_save_guard_all.py'],
+    'farm_bond.py': ['test_battle_flow.py', 'test_bond_nav.py', 'test_ss_all.py', 'test_phone_save_guard_all.py'],
+    'farm_coop.py': ['test_gauge.py', 'test_battle_flow.py', 'test_coop_nav.py', 'test_coop_think.py', 'test_event_nav.py', 'test_route.py', 'test_ss_all.py', 'test_hud_integration.py', 'test_dw_budget.py', 'test_phone_save_guard_all.py'],
+    'farm_event.py': ['test_gauge.py', 'test_coop_nav.py', 'test_event_nav.py', 'test_phone_save_guard.py', 'test_phone_save_guard_all.py'],
+    'farm_fujin.py': ['test_fujin_nav.py', 'test_phone_save_guard_all.py'],
+    'farm_library.py': ['test_console_server.py', 'test_library_nav.py', 'test_phone_save_guard_all.py'],
+    'farm_reizetsu.py': ['test_reizetsu_helper_nav.py', 'test_reizetsu_nav.py', 'test_phone_save_guard_all.py'],
     'farm_training.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_bond_nav.py', 'test_event_nav.py',
-                         'test_training_nav.py', 'test_ss_all.py'],
-    'farm_zen.py': ['test_zen_nav.py'],
-    'friend_links.py': ['test_friend_links_nav.py'],
+                         'test_training_nav.py', 'test_ss_all.py', 'test_phone_save_guard_all.py'],
+    'farm_zen.py': ['test_zen_nav.py', 'test_phone_save_guard_all.py'],
+    'friend_links.py': ['test_friend_links_nav.py', 'test_phone_save_guard_all.py'],
     'gacha_icon.py': ['test_gacha_signin_nav.py', 'test_rewards_nav.py'],
-    'gacha_signin.py': ['test_gacha_signin_nav.py', 'test_rewards_nav.py'],
-    'hero_check.py': ['test_hero_check_nav.py'],
+    'gacha_signin.py': ['test_gacha_signin_nav.py', 'test_rewards_nav.py', 'test_phone_save_guard_all.py'],
+    'hero_check.py': ['test_hero_check_nav.py', 'test_phone_save_guard_all.py'],
     'library_screens.py': ['test_library_unified_nav.py'],
     'ms/battle/loop.py': ['test_gauge.py', 'test_battle_flow.py', 'test_battle_rules.py', 'test_bond_nav.py', 'test_coop_nav.py',
                           'test_event_nav.py', 'test_route.py', 'test_training_nav.py', 'test_trap_collect.py',
@@ -170,7 +170,7 @@ TEST_MAP = {
     'ms_pilot/core/vision.py': ['test_reizetsu_helper_nav.py'],
     'ms_pilot/modes/fast_farm.py': [],
     'orb_ledger.py': ['test_orbs_nav.py'],
-    'rename_accounts.py': ['test_rename_nav.py'],
+    'rename_accounts.py': ['test_rename_nav.py', 'test_phone_save_guard_all.py'],
     'reward_screens.py': ['test_rewards_nav.py'],           # 根目錄 shim（實體在 legacy/）
     'legacy/reward_screens.py': ['test_rewards_nav.py'],    # 2026-12-07 封存後的實體檔（舊名 shim 保留）
     'route_planner.py': ['test_battle_rules.py', 'test_route.py'],
@@ -241,7 +241,9 @@ TEST_MAP = {
     'ms/core/devices.py': ['test_gauge.py', 'test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_bond_nav.py', 'test_coop_nav.py', 'test_devlock.py', 'test_ios_home_nav.py', 'test_library_unified_nav.py', 'test_route.py', 'test_team_snap_nav.py', 'test_training_nav.py', 'test_device_y.py', 'test_boss_hp.py',
                           'test_friend_trial.py', 'test_ally_elim.py', 'test_hud_integration.py'],
     'ms/core/orbs.py': ['test_orbs_nav.py'],
-    'ms/core/runner.py': ['test_account_runner.py', 'test_devlock.py', 'test_keep_open.py', 'test_phone_save_guard.py'],
+    'ms/core/cli.py': ['test_phone_save_guard_all.py', 'test_phone_save_guard.py'],      # 參數防呆（每支會動手機的腳本共用）
+    'tools/no_phone.py': ['test_phone_save_guard_all.py', 'test_phone_save_guard.py'],
+    'ms/core/runner.py': ['test_account_runner.py', 'test_devlock.py', 'test_keep_open.py', 'test_phone_save_guard.py', 'test_phone_save_guard_all.py'],
     'ms/core/team_snap.py': ['test_team_snap_nav.py'],
     'ms/screens/common.py': ['test_battle_view.py', 'test_bond_nav.py', 'test_coop_nav.py', 'test_ios_home_nav.py', 'test_rewards_nav.py',
                              'test_bond_pw_slide.py', 'test_coop_think.py'],

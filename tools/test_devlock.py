@@ -84,7 +84,7 @@ class Phone:
     state = os.path.join(TMP, "state.txt")
     log: list = []
 
-    def switch(self, path, save_current=True):
+    def switch(self, path, save_current=True, if_changed=None):
         self.log.append(("switch", path, L.account_owner(path), L._path("acc", path) in L.held_by_me()))
 
     def kill_game(self):

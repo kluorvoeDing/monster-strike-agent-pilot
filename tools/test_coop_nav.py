@@ -5,18 +5,18 @@
 2026-11-30 演練與 4 場實測錄的活動關真實畫面在 tools/fixtures/coop/（羅亞）。
 標「重建」的是把真實畫面上的關卡字換掉：魔王（巴迪岡迪）連線的房間畫面還沒錄，怪物彈珠日提醒還沒有截圖。
 """
+import os
+import tempfile
+for _k in ("MS_LOCK_DIR", "MS_SHOTS_DIR"):       # 直接執行也不寫進正式的鎖和出手紀錄；要在 import 專案模組之前
+    os.environ.setdefault(_k, tempfile.mkdtemp(prefix="ms_test_"))
 import copy
 import json
-import os
 import sys
-import tempfile
 import threading
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-import tempfile as _tf  # noqa: E402
-os.environ.setdefault("MS_SHOTS_DIR", _tf.mkdtemp(prefix="ms_shots_"))   # 不寫進真正的 shots.jsonl／runs.jsonl
 FX = os.path.join(ROOT, "tools", "fixtures")
 import bond_devices as D  # noqa: E402
 import bond_screens as S  # noqa: E402
@@ -1075,14 +1075,23 @@ r = paused_run(False)
 check("沒暫停、等超過 15 分鐘：停", "還沒開打" in r, r)
 
 # 小帳：打完、被停止都把遊戲留著；戰鬥中被停、自己出錯才關遊戲
-CALLS = []
+CALLS, LEFT = [], []            # LEFT＝記過離開紀錄的帳號
 PH = {"resume": False, "live": True, "keep": True}
 
 
 class Phone:
     state = os.path.join(_TMP, "state")
 
-    def switch(self, p, save_current=True): CALLS.append("switch")
+    def switch(self, p, save_current=True, if_changed=None):
+        assert if_changed == "stop", if_changed          # 連線一律「手機上有變動就停」
+        if PH.get("stale"):                              # 和 msctl.switch 一樣：另一台的新存檔還沒同步過來，什麼都不動
+            e = RuntimeError("另一台打過")
+            e.untouched = e.stale = True
+            e.short = f"{p} 在另一台打過、新存檔還沒同步過來"
+            raise e
+        CALLS.append("switch")
+
+    def mark_left(self, p): LEFT.append(p)
     def kill_game(self): CALLS.append("kill")
     def saveback(self, p): CALLS.append("save")
 
@@ -1129,6 +1138,7 @@ sd = types.SimpleNamespace(name="iphone8", m=Phone(), can_switch=True)
 def small(res, screens=("home",), battle=False, role="join"):
     """screens：這一輪依序看到的畫面（最後一張就是停下來時的畫面）。"""
     CALLS.clear()
+    LEFT.clear()
     P.HALT.clear()
     P.DONE.clear()
 
@@ -1143,6 +1153,9 @@ def small(res, screens=("home",), battle=False, role="join"):
         return res
     P.play_all = fake
     P.run_worker(sd, P.small_worker, 2, "帳號", role, ["roa", "roa"], opts)
+    want = ["帳號"] if "kill" in CALLS else []
+    if LEFT != want:                 # 關遊戲離開一定要記離開紀錄（沿用的也是）；遊戲留著、存回過就不記
+        check(f"離開紀錄（{CALLS}）", False, LEFT)
     return list(CALLS), P.HALT.is_set()
 
 
@@ -1155,6 +1168,8 @@ r = small(2)
 check("同一個帳號的遊戲還開著：直接沿用，不換檔不關遊戲，開場不再點", r == (["resume", "live", "sync", "keep", "unlock"], False) and GOT["resumed"] is True, r)
 r = small(STOPPED(), ())
 check("沿用後還沒看畫面就被停止：遊戲還是留著", r[0] == ["resume", "live", "sync", "keep", "unlock"], r)
+r = small(P.F.RoundFailed("打輸了", kind="lost"))
+check("沿用後打輸：關遊戲、記離開紀錄（換下一個帳號才不會誤停）", (r[0], LEFT) == (["resume", "kill", "unlock"], ["帳號"]), (r, LEFT))
 PH["resume"] = False
 r = small(STOPPED(), ())
 check("剛換帳號、還沒看畫面就被停止：關遊戲", r[0] == ["switch", "kill", "unlock"], r)
@@ -1189,6 +1204,8 @@ check("怪物箱滿但這一場還沒確定打完：關遊戲、不存回", r[0]
 PH["stale"] = True
 r = small(2)
 check("另一台的新存檔還沒同步過來：完全不碰手機，通知別台不開打", r == (["unlock"], True), r)
+check("　最後一行寫得出原因", "手機上的存檔沒有覆蓋、沒有開打：帳號 在另一台打過" in P.R.end_line("活動冒險結束"), P.R.END_NOTES)
+P.R.END_NOTES.clear()
 PH["stale"] = False
 _play_round, GOT["n"] = P.play_round, 0
 P.play_round = lambda dev, acc, key: "done"
