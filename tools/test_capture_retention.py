@@ -12,6 +12,7 @@
   python3 tools/test_capture_retention.py
 """
 import atexit
+import json
 import os
 import shutil
 import sys
@@ -381,7 +382,7 @@ check("壞 PNG 本身留著、沒有 JPG", os.path.exists(bad) and not os.path.e
 logtxt = open(os.path.join(r, CR.LOG_NAME), encoding="utf-8").read()
 check("壞 PNG 記進日誌", "1209-000000_unknown.png" in logtxt and "錯誤 1" in logtxt, logtxt)
 res = CR.sweep(r, cap_mb=cap_mb * 0.5, recent_hours=6, protected=set(), now=NOW)
-check("下一輪壞 PNG 還在（比例 100%）也不會讓上限失效：照刪 JPG", res["convert_failed"] == 1 and not res["delete_held"]
+check("下一輪壞 PNG 已記成轉不了：不再試、不暫停、照刪 JPG", res["known_failed"] == 1 and res["convert_failed"] == 0 and not res["delete_held"]
       and res["deleted"] > 0 and os.path.exists(bad), res)
 # 失敗 4 張（未達 5 張）：不暫停，JPG 照刪、失敗的 PNG 留著
 r = fake_root()
@@ -391,13 +392,13 @@ with patch.object(CR, "_encode_jpg", side_effect=OSError("壞了")):
     res = CR.sweep(r, cap_mb=0.001, recent_hours=6, protected=set(), now=NOW)
 check("失敗 4 張（<5）：不暫停、JPG 照刪、失敗的 PNG 留著", not res["delete_held"] and res["deleted"] == 3
       and all(os.path.exists(p) for p in ps) and not any(os.path.exists(p) for p in js), res)
-# PIL 不見（全部失敗、≥5 張）：這輪一張都不刪
+# 這輪新試的 6 張全部失敗（≥5 張且 >兩成）：這輪一張都不刪
 r = fake_root()
 js = [old_jpg(r, "ipad", f"1209-2{i:02d}000_unknown", 400 - i) for i in range(3)]
 ps = [png(r, "ipad", f"1209-02{i:02d}00_unknown", 300 - i) for i in range(6)]
 with patch.object(CR, "_encode_jpg", side_effect=ImportError("No module named PIL")):
     res = CR.sweep(r, cap_mb=0.001, recent_hours=6, protected=set(), now=NOW)
-check("PIL 不見（6 張全失敗）：這輪一張都不刪", res["delete_held"] and res["deleted"] == 0
+check("新試的 6 張全失敗：這輪一張都不刪", res["delete_held"] and res["deleted"] == 0
       and all(os.path.exists(p) for p in ps + js), res)
 
 # ---------------------------------------------------------------- 14. 轉檔中原圖被改 → 放棄、PNG 留著、沒有 JPG／暫存檔
@@ -437,6 +438,85 @@ res = CR.sweep(r, cap_mb=0.001, recent_hours=6, protected=set(), now=NOW)
 check("超過上限：只刪一次、沒有刪不到的錯誤", res["deleted"] == 1 and not res["errors"] and CR.scan(r)[0] == 0, res)
 rep_ = CR.dry_run(r, cap_mb=100, recent_hours=6, protected=set(), now=NOW)
 check("dry-run 也不重複計（空目錄）", rep_["convert"] == 0 and rep_["total_mb"] == 0)
+
+# ---------------------------------------------------------------- 16. 永久壞檔不會卡住上限、不會吃掉轉檔名額；PIL 整個壞了不轉不刪
+def zero_png(root, dev, stem, age_h):
+    p = os.path.join(root, dev, stem + ".png")
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    open(p, "wb").close()
+    os.utime(p, (NOW - age_h * H, NOW - age_h * H))
+    return p
+
+
+r = fake_root()
+big = [old_jpg(r, "iphone8", f"1208-0{i}0000_unknown", 600 - i) for i in range(4)]
+pad = os.path.join(r, "iphone8", "1208-090000_unknown.jpg")          # 把舊 JPG 撐到約 4 MB
+with open(pad, "wb") as f:
+    f.write(os.urandom(4 * 1024 * 1024))
+os.utime(pad, (NOW - 590 * H, NOW - 590 * H))
+bads = [zero_png(r, "iphone8", f"1207-0{i}0000_unknown", 900 - i) for i in range(6)]
+rounds = [CR.sweep(r, cap_mb=1, recent_hours=6, protected=set(), now=NOW + k) for k in range(3)]
+check("6 張壞檔：第 1 輪新試全失敗 → 這輪暫停", rounds[0]["delete_held"] and rounds[0]["deleted"] == 0, rounds[0])
+check("6 張壞檔：第 2 輪起已知失敗不算 → 上限生效", not rounds[1]["delete_held"] and rounds[1]["known_failed"] == 6
+      and rounds[1]["deleted"] > 0 and not rounds[1]["over_cap"], rounds[1])
+check("6 張壞檔：第 3 輪也不暫停、不再試", not rounds[2]["delete_held"] and rounds[2]["convert_failed"] == 0, rounds[2])
+check("壞檔本身都留著、記在 .retention_failed.json",
+      all(os.path.exists(p) for p in bads) and len(json.load(open(os.path.join(r, CR.FAILED_NAME)))) == 6)
+check("記錄檔不在 bond/<裝置>/ 那一層（不會被當截圖）", not os.path.exists(os.path.join(r, "iphone8", CR.FAILED_NAME)))
+
+# 150 張壞檔＋每輪 5 張新到期的好 PNG（背景名額 150）：好的照轉、backlog 不會一直長
+r = fake_root()
+for i in range(150):
+    zero_png(r, "iphone7", f"1201-{i:06d}_unknown", 1000 - i * 0.01)
+backlogs, conv = [], []
+for k in range(4):
+    goods = [png(r, "iphone7", f"121{k}-0{j}0000_unknown", 100 - k - j * 0.1) for j in range(5)]
+    res = CR.sweep(r, cap_mb=100, recent_hours=6, protected=set(), now=NOW + k, max_convert=CR.MAX_CONVERT_BG)
+    backlogs.append(res["backlog"])
+    conv.append(all(os.path.exists(p[:-4] + ".jpg") for p in goods))
+check("150 張壞檔：第 1 輪名額被壞檔吃掉，之後每輪新的好 PNG 都轉到", conv[1:] == [True, True, True], (conv, backlogs))
+check("150 張壞檔：backlog 不會一直長（第 2 輪起 0）", backlogs[1:] == [0, 0, 0], backlogs)
+
+# 已知失敗的檔變了（大小或 mtime）→ 馬上重試；記下來超過一天 → 再試一次（排在新檔後面）
+r = fake_root()
+zb = zero_png(r, "ipad", "1209-000000_unknown", 300)
+CR.sweep(r, cap_mb=100, recent_hours=6, protected=set(), now=NOW)
+res = CR.sweep(r, cap_mb=100, recent_hours=6, protected=set(), now=NOW + 60)
+check("已知失敗：不再試", res["known_failed"] == 1 and not res["errors"], res)
+res = CR.sweep(r, cap_mb=100, recent_hours=6, protected=set(), now=NOW + CR.FAIL_RETRY_S + 60)
+check("超過一天：再試一次", res["known_failed"] == 0 and len(res["errors"]) == 1, res)
+Image.new("RGB", (30, 30)).save(zb)                                   # 有人把它修好了（大小、mtime 都變）
+os.utime(zb, (NOW - 300 * H, NOW - 300 * H))
+res = CR.sweep(r, cap_mb=100, recent_hours=6, protected=set(), now=NOW + CR.FAIL_RETRY_S + 120)
+check("檔案變了：馬上重試、轉好、紀錄清掉", res["converted"] == 1 and not os.path.exists(os.path.join(r, CR.FAILED_NAME)), res)
+r = fake_root()
+zg = zero_png(r, "ipad", "1209-000000_unknown", 300)
+CR.sweep(r, cap_mb=100, recent_hours=6, protected=set(), now=NOW)
+os.remove(zg)                                                          # 有人手動處理掉了
+CR.sweep(r, cap_mb=100, recent_hours=6, protected=set(), now=NOW + 60)
+check("檔案不在了：紀錄跟著拿掉", not os.path.exists(os.path.join(r, CR.FAILED_NAME)))
+r = fake_root()
+order = []
+zero_png(r, "ipad", "1201-000000_unknown", 900)
+CR.sweep(r, cap_mb=100, recent_hours=6, protected=set(), now=NOW)
+g1 = png(r, "ipad", "1209-010000_unknown", 100)
+with patch.object(CR, "convert_one", side_effect=lambda c: order.append(c["stem"]) or 10):
+    CR.sweep(r, cap_mb=100, recent_hours=6, protected=set(), now=NOW + CR.FAIL_RETRY_S + 60, max_convert=1)
+check("到期重試排在新檔後面（名額 1 給新檔）", order == ["1209-010000_unknown"], order)
+
+# PIL 整個壞了（開頭試壓失敗）：一張都不試、不把好檔記成失敗、這輪不刪
+r = fake_root()
+okp = [png(r, "main16pm", f"1209-0{i}0000_unknown", 300 - i) for i in range(2)]
+oj = old_jpg(r, "main16pm", "1208-000000_unknown", 500)
+with patch.object(CR, "_probe_pil", lambda: "ImportError('No module named PIL')"), \
+        patch.object(CR, "convert_one", side_effect=AssertionError("不該試")):
+    res = CR.sweep(r, cap_mb=0.001, recent_hours=6, protected=set(), now=NOW)
+check("PIL 壞了：不試、這輪不刪", res["delete_held"] and res["deleted"] == 0 and res["converted"] == 0
+      and all(os.path.exists(p) for p in okp + [oj]) and "PIL" in res["errors"][0], res)
+check("PIL 壞了：好檔沒被記成失敗", not os.path.exists(os.path.join(r, CR.FAILED_NAME)))
+res = CR.sweep(r, cap_mb=0.001, recent_hours=6, protected=set(), now=NOW)
+check("PIL 好了：下一輪照轉照刪", res["converted"] == 2 and res["deleted"] == 3, res)
+check("真的 PIL 試壓會過", CR._probe_pil() is None)
 
 print(f"\n{'全部通過' if not FAILS else '失敗：' + '、'.join(FAILS)}")
 sys.exit(1 if FAILS else 0)

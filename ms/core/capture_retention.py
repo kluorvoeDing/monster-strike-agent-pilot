@@ -7,7 +7,8 @@
      bond 原圖（HUD 裁切的檔名是原圖像素的 sha，轉 JPG 後重跑 hud_dataset scan 會換名、對不上已花錢的 Gemini 標註）。
   3. 其餘較舊的 PNG 先轉 JPG q85（同名換副檔名、保留 mtime，內容保留；實測約剩 12%）。
   4. 全部轉完後整個 bond 目錄還超過上限，才從最舊的 JPG 刪，刪到上限以下（轉不了的 PNG 留著、記錯，不刪）；
-     轉檔還沒轉完、或這輪轉檔失敗 ≥5 張且超過兩成（PIL 壞了之類）的那一輪不刪。
+     轉檔還沒轉完、開頭試壓一張小圖就失敗（PIL 壞了）、或這輪新試的檔失敗 ≥5 張且超過兩成的那一輪不刪。
+     轉失敗的檔記在 .retention_failed.json（路徑＋大小＋mtime）：之後不佔每輪名額、不算比例、不刪，一天後再試一次。
   保護清單讀不到（HUD 清單不在／空的／有寫到一半的行、資料夾讀不到）就整輪不做，指揮艙「清理暫存」也拒絕執行。
 不碰：now.png、fast.png、gauge.png、*_zoom.png、<裝置>/gauge/（ms/battle/gauge.py 自己留最新 200 張）、其他檔名。
 
@@ -63,7 +64,9 @@ SCAN_SKIP_DIRS = {".debug_captures", "ml_work", "recordings", "assets", "__pycac
 # 一定要讀得到、而且要讀出 bond 引用的清單（不在、空的、有截斷的 JSON 行 → 丟例外，整輪不做）
 REQUIRED_REF_FILES = (os.path.join("ml_work", "hud", "manifest.jsonl"),)
 MAX_ERR_RATIO = 0.2         # 這輪轉檔失敗 ≥ MIN_ERR_HOLD 張而且超過兩成（例如 PIL 不見）就這輪不刪
-MIN_ERR_HOLD = 5            # 只剩一兩張壞檔時比例會是 100%，不能因此讓上限永久失效
+MIN_ERR_HOLD = 5            # 只算「這輪新試」的檔：只剩一兩張壞檔時比例會是 100%，不能因此讓上限永久失效
+FAILED_NAME = ".retention_failed.json"   # 轉失敗過的檔（相對路徑 → 大小、mtime_ns、時間、錯誤）：不佔名額、不算比例、不刪
+FAIL_RETRY_S = 24 * 3600    # 記下來的失敗檔一天後再試一次（排在新檔後面）；檔案大小或 mtime 變了馬上重試
 
 log = logging.getLogger("ms.capture_retention")
 
@@ -152,7 +155,7 @@ def scan(root: str) -> Tuple[int, List[Dict[str, Any]]]:
             m = NAME_RE.match(f) if depth == 1 else None
             if m:
                 cands.append({"path": p, "dev": os.path.basename(dp), "stem": m.group(1), "ext": m.group(2),
-                              "size": st.st_size, "mtime": st.st_mtime})
+                              "size": st.st_size, "mtime": st.st_mtime, "mtime_ns": st.st_mtime_ns})
     return total, cands
 
 
@@ -222,6 +225,53 @@ def convert_one(c: Dict[str, Any]) -> int:
             os.remove(tmp)
     os.remove(src)
     return len(data)
+
+
+def _probe_pil() -> Optional[str]:
+    """開頭先在記憶體裡壓一張 8x8 JPG：PIL 整個壞了（不見、編碼器壞）回錯誤字串；好的回 None。"""
+    try:
+        from PIL import Image
+        buf = io.BytesIO()
+        Image.new("RGB", (8, 8), (10, 20, 30)).save(buf, "JPEG", quality=JPEG_Q)
+        with Image.open(io.BytesIO(buf.getvalue())) as chk:
+            chk.verify()
+        return None
+    except Exception as e:  # noqa: BLE001
+        return repr(e)
+
+
+def _load_failed(root: str) -> Dict[str, Dict[str, Any]]:
+    """之前轉失敗過的檔。讀不到／壞掉當成空的（頂多多重試一次）。"""
+    try:
+        with open(os.path.join(root, FAILED_NAME), encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_failed(root: str, d: Dict[str, Dict[str, Any]]) -> None:
+    p = os.path.join(root, FAILED_NAME)
+    if not d:
+        if os.path.exists(p):
+            os.remove(p)
+        return
+    with open(p + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False, indent=0)
+    os.replace(p + ".tmp", p)
+
+
+def split_known_failed(convert: List[Dict[str, Any]], failed: Dict[str, Dict[str, Any]], root: str,
+                       now: float) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """(新檔, 到期重試, 已知失敗)。已知失敗＝記錄裡同一路徑、同大小、同 mtime_ns，而且記下來不到 FAIL_RETRY_S。"""
+    fresh, retry, known = [], [], []
+    for c in convert:
+        e = failed.get(os.path.relpath(c["path"], root))
+        if e and e.get("size") == c["size"] and e.get("mtime_ns") == c["mtime_ns"]:
+            (known if now - float(e.get("t", 0)) < FAIL_RETRY_S else retry).append(c)
+        else:
+            fresh.append(c)
+    return fresh, retry, known
 
 
 def _clean_tmp(root: str) -> int:
@@ -308,24 +358,41 @@ def sweep(root: str = DEFAULT_ROOT, *, cap_mb: float = DEFAULT_CAP_MB, recent_ho
         res["total_before"] = total
         cl = classify(cands, now, recent_hours * 3600, protected)
         dup = {(c["dev"], c["stem"]): c["size"] for c in cl["dup_jpg"]}
-        todo = cl["convert"] if max_convert is None else cl["convert"][:max(0, max_convert)]
+        failed = _load_failed(root)
+        fresh, retry, known = split_known_failed(cl["convert"], failed, root, now)
+        queue = fresh + retry                # 已知轉不了的不佔名額、不算失敗比例、不刪（記在 FAILED_NAME，等人處理）
+        res["known_failed"] = len(known)
+        probe_err = _probe_pil() if queue else None
+        if probe_err:                        # PIL 整個壞了：一張都不試（也不把好檔記成失敗）、這輪不刪
+            todo: List[Dict[str, Any]] = []
+            res["errors"].append(f"PIL 試壓失敗，這輪不轉不刪：{probe_err}")
+        else:
+            todo = queue if max_convert is None else queue[:max(0, max_convert)]
         done: List[Dict[str, Any]] = []      # 轉好的 JPG（轉失敗的 PNG 不拿來刪：留著、記錯，等人看）
         for c in todo:
+            rel = os.path.relpath(c["path"], root)
             try:
                 new = convert_one(c)
                 res["converted"] += 1
                 res["convert_saved"] += c["size"] - new
                 total -= c["size"] - new + dup.get((c["dev"], c["stem"]), 0)     # 上次留下的同名 JPG 被蓋掉
                 done.append(dict(c, ext="jpg", size=new, path=os.path.join(os.path.dirname(c["path"]), c["stem"] + ".jpg")))
+                failed.pop(rel, None)
             except Exception as e:  # noqa: BLE001
                 res["errors"].append(f"轉檔 {c['path']}: {e!r}")
+                failed[rel] = {"size": c["size"], "mtime_ns": c["mtime_ns"], "t": now, "err": repr(e)[:200]}
             if yield_s:
                 time.sleep(yield_s)
-        res["backlog"] = len(cl["convert"]) - len(todo)
-        res["convert_failed"] = len(todo) - res["converted"]
+        still = {os.path.relpath(c["path"], root) for c in cl["convert"]}
+        try:                                 # 檔案不在了（被刪、轉好了）的紀錄拿掉
+            _save_failed(root, {k: v for k, v in failed.items() if k in still})
+        except Exception as e:  # noqa: BLE001
+            res["errors"].append(f"寫 {FAILED_NAME}: {e!r}")
+        res["backlog"] = len(queue) - len(todo)
+        res["convert_failed"] = len(todo) - res["converted"]          # 只算這輪新試的
         res["error_ratio"] = res["convert_failed"] / len(todo) if todo else 0.0
-        res["delete_held"] = res["convert_failed"] >= MIN_ERR_HOLD and res["error_ratio"] > MAX_ERR_RATIO
-        # 先轉後刪：還有沒輪到的舊 PNG、或這輪轉檔失敗太多（PIL 壞了之類）就這輪不刪
+        res["delete_held"] = bool(probe_err) or (res["convert_failed"] >= MIN_ERR_HOLD and res["error_ratio"] > MAX_ERR_RATIO)
+        # 先轉後刪：還有沒輪到的舊 PNG、PIL 試壓失敗、或這輪新試的檔大量失敗就這輪不刪
         if total > cap and res["backlog"] == 0 and not res["delete_held"]:
             for c in plan_deletes(total, cap, cl["old_jpg"] + done):
                 try:
@@ -350,6 +417,8 @@ def dry_run(root: str = DEFAULT_ROOT, *, cap_mb: float = DEFAULT_CAP_MB, recent_
     cap = int(cap_mb * 1024 * 1024)
     total, cands = scan(root)
     cl = classify(cands, now, recent_hours * 3600, protected)
+    fresh, retry, known = split_known_failed(cl["convert"], _load_failed(root), root, now)
+    cl["convert"] = fresh + retry            # 已知轉不了的不會轉也不會刪
     ratio = EST_RATIO
     if sample and cl["convert"]:
         step = max(1, len(cl["convert"]) // sample)
@@ -371,7 +440,7 @@ def dry_run(root: str = DEFAULT_ROOT, *, cap_mb: float = DEFAULT_CAP_MB, recent_
             "protected": len(cl["protected"]), "protected_mb": mb(sum(c["size"] for c in cl["protected"])),
             "protected_keys": len(protected),
             "convert": len(cl["convert"]), "convert_mb": mb(conv_bytes), "convert_est_jpg_mb": mb(sum(c["size"] for c in est)),
-            "old_jpg": len(cl["old_jpg"]), "after_convert_mb": mb(after_conv),
+            "old_jpg": len(cl["old_jpg"]), "after_convert_mb": mb(after_conv), "known_failed": len(known),
             "delete": len(dels), "delete_mb": mb(sum(c["size"] for c in dels)), "after_mb": mb(after),
             "saved_mb": mb(total - after), "over_cap_after": after > cap,
             "oldest_convert": time.strftime("%Y-%m-%d %H:%M", time.localtime(cl["convert"][0]["mtime"])) if cl["convert"] else "",
@@ -415,12 +484,13 @@ def _background(root: str) -> None:
         res = sweep(root, cap_mb=_cap_mb(), max_convert=MAX_CONVERT_BG, yield_s=BG_YIELD_S)
         if res.get("skipped"):
             return
-        if res["converted"] or res["deleted"] or res["errors"] or res["over_cap"] or res["tmp_cleaned"]:
+        if res["converted"] or res["deleted"] or res["errors"] or res["over_cap"] or res["tmp_cleaned"] or res["known_failed"]:
             _write_log(root, f"轉 JPG {res['converted']} 張（省 {res['convert_saved'] // 1048576} MB）、刪 {res['deleted']} 張"
                              f"（{res['deleted_bytes'] // 1048576} MB）、還沒轉 {res['backlog']} 張、"
                              f"目錄 {res['total_before'] // 1048576}→{res['total_after'] // 1048576} MB"
                              + ("、仍超過上限（最近／受保護的就超過）" if res["over_cap"] else "")
-                             + ("、轉檔失敗太多這輪不刪" if res["delete_held"] else "")
+                             + ("、轉檔失敗太多／PIL 壞了這輪不刪" if res["delete_held"] else "")
+                             + (f"、轉不了待人處理 {res['known_failed']} 張（見 {FAILED_NAME}）" if res["known_failed"] else "")
                              + (f"、錯誤 {len(res['errors'])}：{res['errors'][:3]}" if res["errors"] else ""))
     except Exception as e:  # noqa: BLE001
         _write_log(root, f"清理失敗（這輪不做）：{e!r}")
@@ -479,7 +549,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"  受保護（不動；repo 點名 {r['protected_keys']} 個）：{r['protected']} 張 {r['protected_mb']} MB")
         print(f"  要轉 JPG：{r['convert']} 張 {r['convert_mb']} MB → 估 {r['convert_est_jpg_mb']} MB（比例 {r['ratio']}；"
               f"{r['oldest_convert']} ～ {r['newest_convert']}）")
-        print(f"  已是 JPG 的舊檔：{r['old_jpg']} 張；轉完估 {r['after_convert_mb']} MB")
+        print(f"  已是 JPG 的舊檔：{r['old_jpg']} 張；轉完估 {r['after_convert_mb']} MB；之前轉失敗、先不動：{r['known_failed']} 張")
         print(f"  要刪：{r['delete']} 張 {r['delete_mb']} MB；最後估 {r['after_mb']} MB，省 {r['saved_mb']} MB"
               + ("（仍超過上限）" if r["over_cap_after"] else ""))
         return 0
@@ -490,7 +560,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     msg = (f"轉 JPG {res['converted']} 張（省 {res['convert_saved'] / 1048576:.1f} MB）、刪 {res['deleted']} 張"
            f"（{res['deleted_bytes'] / 1048576:.1f} MB）、還沒轉 {res['backlog']} 張、"
            f"目錄 {res['total_before'] / 1048576:.1f} → {res['total_after'] / 1048576:.1f} MB"
-           + ("；轉檔失敗太多，這輪沒刪" if res["delete_held"] else ""))
+           + ("；轉檔失敗太多／PIL 壞了，這輪沒刪" if res["delete_held"] else "")
+           + (f"；轉不了待人處理 {res['known_failed']} 張（見 {FAILED_NAME}）" if res["known_failed"] else ""))
     print(msg)
     for e in res["errors"][:20]:
         print("  錯誤", e)

@@ -14,6 +14,13 @@ from unittest.mock import patch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+# 2026-12-15：這支測試的 mkdtemp 全放在同一個暫存資料夾底下，結束（含失敗、例外、被終止）一定整個刪掉（比照 test_ss_all）
+import atexit, signal  # noqa: E401,E402
+_TMP = tempfile.mkdtemp(prefix="ms_console_server_")
+tempfile.tempdir = _TMP
+atexit.register(shutil.rmtree, _TMP, True)
+for _sig in (signal.SIGTERM, signal.SIGHUP):
+    signal.signal(_sig, lambda n, f: sys.exit(128 + n))
 import web_console as W  # noqa: E402
 from PIL import Image  # noqa: E402
 
