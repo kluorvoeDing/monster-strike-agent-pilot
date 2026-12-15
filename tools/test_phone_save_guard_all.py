@@ -755,6 +755,8 @@ check("　少了 stat 那一欄：看不出是不是殭屍，當成還在", [ps(
 # ---------- 沿用開著的遊戲（連線），之後打輸：換別的帳號不會誤停 ----------
 reset()
 p, q = phone(A), [{"path": A}]
+# 這裡的假程序（game_proc＝"1 x"、ps 沒有 lstart）不會讓 kept 記到 pid＋啟動時間（舊格式）：換帳號時不會「先存回再換」。
+# 「同一個程序、同一個帳號先存回再換」的行為在 tools/test_kept_saveback.py 測。
 check("（前提）遊戲留著、可以沿用", p.keep_open(A, p.game_proc()), True)
 
 
