@@ -939,18 +939,31 @@ def _msctl_stops():
     class NoRun:
         def __getattr__(self, n): raise AssertionError(f"測試不可以開外部程式（subprocess.{n}）")
 
+    import devlock as DL
+
     @contextlib.contextmanager
-    def iso():
+    def iso():                 # 帳號鎖也換成假的：先存回留著的遊戲時會拿鎖，不可以寫進正式的 locks
         with tempfile.TemporaryDirectory() as d, patch.object(M, "SYNC_PENDING", os.path.join(d, "sync_pending.json")), \
-                patch.object(M, "subprocess", NoRun()), patch.object(M, "log", lambda *a: None):
+                patch.object(M, "subprocess", NoRun()), patch.object(M, "log", lambda *a: None), \
+                patch.object(DL, "_path", lambda kind, key: f"/nonexistent/{kind}_{key}.lock"), patch.object(DL, "held_by_me", lambda: []), \
+                patch.object(DL, "lock_account", lambda *a, **k: True), patch.object(DL, "unlock_account", lambda *a: None):
             yield
 
     class P(M.Phone):
         def __init__(self, host="iphone8", **k):
             super().__init__(host)
-            self.k = dict(cur="", left={}, owner=None, old=set(), every=set(), synced=False, stale=False, both=False, err=None, late=None, werr=None, relerr=None, stuck=False)
+            self.k = dict(cur="", left={}, owner=None, old=set(), every=set(), synced=False, stale=False, both=False, err=None, late=None, werr=None, relerr=None, stuck=False,
+                          kept="", saveerr=None)          # kept＝遊戲留著不關、同程序同帳號（先存回再換）；saveerr＝那次存回失敗
             self.k.update(k)
             self.n = 0
+            self.kept_file = "/nonexistent/kept_iphone8.json"
+
+        def _kept_account(self): return self.k["kept"]
+        def _kept_saveback_why(self, t): return (self.k["kept"], "") if self.k["kept"] else ("", self.NO_KEPT)
+
+        def saveback(self, acc):
+            if self.k["saveerr"]:
+                raise RuntimeError(self.k["saveerr"])
 
         def has_data10(self):
             self.n += 1
@@ -1002,7 +1015,10 @@ def _msctl_stops():
         ("遊戲關不掉", dict(owner=A01, stuck=True), A28, "stop", "unchecked", A28),
         ("查不出（斷線）", dict(err=ssh), A28, "stop", "unchecked", A28), ("沿用：查不出", dict(err=ssh), A28, "keep", "unchecked", A28),
         ("關遊戲後查不出", dict(late=ssh, owner=A01), A28, "stop", "unchecked", A28),
-        ("沿用：標記寫不進去", dict(cur=A28, werr=ssh), A28, "keep", "unchecked", A28), ("沿用：備份或重開失敗", dict(cur=A28, relerr=ssh), A28, "keep", "unchecked", A28)]
+        ("沿用：標記寫不進去", dict(cur=A28, werr=ssh), A28, "keep", "unchecked", A28), ("沿用：備份或重開失敗", dict(cur=A28, relerr=ssh), A28, "keep", "unchecked", A28),
+        ("遊戲沒關過，先存回時失敗", dict(cur=A01, kept=A01, saveerr=ssh), A28, "stop", "unchecked", A01),
+        ("遊戲沒關過，先存回時失敗（短錯誤）", dict(cur=A01, kept=A01, saveerr="disk full"), A28, "stop", "unchecked", A01),
+        ("遊戲沒關過，先存回之後查不出", dict(cur=A01, kept=A01, late=ssh), A28, "stop", "unchecked", A28)]
     out = []
 
     def again(k, a, m):

@@ -1383,7 +1383,8 @@ STOP_KINDS = [(re.compile(p), k) for p, k in (
     (r"^(?:這個帳號)?在另一台打過[、，]新存檔還沒同步過來", "stale"),
     (r"^(?:關遊戲後)?查不出(?:手機上的)?存檔有沒有變動", "unchecked"),
     (r"^沿用前的標記寫不進去", "unchecked"),
-    (r"^要沿用手機上的存檔，但備份或重開遊戲失敗", "unchecked"))]
+    (r"^要沿用手機上的存檔，但備份或重開遊戲失敗", "unchecked"),
+    (r"^遊戲沒關過，先存回時失敗", "unchecked"))]     # msctl 先存回留著的遊戲時斷線之類：手機上的存檔沒動，檢查連線再開始（下次會再判斷一次）
 
 
 def end_notes(line: str) -> List[Tuple[str, str]]:
