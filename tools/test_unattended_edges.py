@@ -15,8 +15,13 @@ import tempfile
 import time
 import types
 
+import atexit, shutil, signal  # noqa: E401  2026-12-15：結束（含失敗、例外、被終止）一定刪自己建的暫存
+for _sig in (signal.SIGTERM, signal.SIGHUP):
+    signal.signal(_sig, lambda n, f: sys.exit(128 + n))
 for _k in ("MS_LOCK_DIR", "MS_SHOTS_DIR"):       # 直接執行也不寫進正式的鎖和出手紀錄；要在 import 專案模組之前
-    os.environ.setdefault(_k, tempfile.mkdtemp(prefix="ms_edges_"))
+    if _k not in os.environ:
+        os.environ[_k] = tempfile.mkdtemp(prefix="ms_edges_")
+        atexit.register(shutil.rmtree, os.environ[_k], True)
 os.environ.pop("MS_DECLINE_RESUME", None)
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [ROOT, os.path.join(ROOT, "tools")]
@@ -36,6 +41,7 @@ from ms.screens import training as T  # noqa: E402
 import farm_event as FE  # noqa: E402
 
 TMP = tempfile.mkdtemp(prefix="ms_edges_")
+atexit.register(shutil.rmtree, TMP, True)
 for k, n in (("LEDGER", "ledger.json"), ("STATUS", "status.json"), ("STOPFILE", "x.stop"), ("PAUSEFILE", "x.pause"), ("BOARD_DIR", "boards"), ("LOG", "event.log")):
     setattr(FE, k, os.path.join(TMP, n))         # 不碰正式的帳本、狀態檔、停止檔、日誌
 LOGS = []
@@ -43,6 +49,7 @@ FE.log = LOGS.append
 import farm_coop as P  # noqa: E402
 P.log = LOGS.append
 shot_log.DIR = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, shot_log.DIR, True)
 BL.EYES_DIR = os.path.join(TMP, "eyes")
 
 FX = os.path.join(ROOT, "tools", "fixtures")
