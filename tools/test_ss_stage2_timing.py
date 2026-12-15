@@ -493,6 +493,24 @@ if HAS_CONFIRM:
             ("N2：前一顆的回合 ok1 → 看不出輪到誰 → 這顆 ok2", [(hf(OK1, active=2), 4), (UNSURE, 5), (OK2, 6), (OK2, 6)], True, 2)):
         got, n_ = seq_confirm(frames)
         check(f"confirm 往回看 ok1：{what} → {got}、多拍 {n_} 張", got is want and n_ == n_want, (got, n_, SSM._cf.get("iphone8")))
+    # 2026-12-15 補審：多拍那張被拒（不是戰鬥畫面）→ 紀錄裡改成 turn_id=None；下一張自然截圖 1 秒後（同一回合 ok2）不可拿它配對
+    for rej, ok_screen in (("不是戰鬥畫面", False), ("（對照：是戰鬥、確認了）", True)):
+        SSM.reset()
+        s = Stub([(hf(OK2), IMG)] * 2)
+        s.adv, s.taps = 1.0, []
+        s.tap = lambda x, y, why, _s=s: _s.taps.append(why)
+        first(s, OK2, t=NOW[0] - 1.0, tid=21, rnd=8)
+        got = SSM.confirm(s, 1, "stage2", lambda q, _o=ok_screen: _o)
+        g_tid = [e[2] for e in SSM._hist["iphone8"]][-1]
+        first(s, OK2, t=NOW[0], tid=21, rnd=8)                   # 多拍那張之後 1.0 秒的自然截圖（auto 走一般 _stage2）
+        nat = SSM._stage2("iphone8", len(SSM._hist["iphone8"]) - 1, 1)[0]
+        hit = SSM.auto(s, [{"text": "BOSS", "x": 0.5, "y": 0.06}], {"kind": "route"}, 1, "stage2")
+        if not ok_screen:
+            check("多拍那張被拒（不是戰鬥）：confirm False、那張的 turn_id 改成 None、1 秒後的自然截圖不拿它配對（wait、auto 不點）",
+                  got is False and s.n == 1 and g_tid is None and nat == "wait" and hit is False and not s.taps, (got, s.n, g_tid, nat, hit, s.taps))
+        else:
+            check("　對照：多拍那張確認了 → turn_id 保留（21）；之後的自然截圖可以和它配對",
+                  got is True and g_tid == 21 and nat == "fire", (got, g_tid, nat))
     # 同一輪只做一次
     SSM.reset()
     s = Stub([(hf(OK1), IMG)] * 4)

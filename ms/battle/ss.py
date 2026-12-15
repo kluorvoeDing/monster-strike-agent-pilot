@@ -540,6 +540,13 @@ def confirm(dev: Any, slot: Optional[int], enabled: Any, screen_ok: Any = None, 
             break
     with _hlock:
         cf[2], cf[3] = ok, res
+        if not ok:
+            # 確認不了：這次多拍記進紀錄的那幾張改成 turn_id=None（不刪：閃光的 ok1→ok2 偵測、長閃屏延長還要看前後張），
+            # 之後的自然截圖拿它當「上一張」時就是「不是同一回合」，不會在 auto 一般的 _stage2 被配成兩張 ok2
+            h = _hist.get(name) or []
+            for k, e in enumerate(h):
+                if e[1] in pngs:
+                    h[k] = (e[0], e[1], None, e[3], e[4])
     if log:
         log(f"[{name}] SS：第 {slot} 顆等 2 段，{'確認了' if ok else '確認不了，這一發不放 SS'}（{res}）")
     return ok
