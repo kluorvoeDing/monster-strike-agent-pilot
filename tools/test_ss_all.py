@@ -22,6 +22,16 @@ import textwrap
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [ROOT, os.path.join(ROOT, "tools")]
 _TMP = tempfile.mkdtemp(prefix="ms_ss_all_")
+import atexit, glob, shutil, signal, time as _time  # noqa: E401,E402  2026-12-15：結束（含失敗、例外、被終止）一定刪暫存（每跑一次約 11 MB）
+atexit.register(shutil.rmtree, _TMP, True)
+for _sig in (signal.SIGTERM, signal.SIGHUP):
+    signal.signal(_sig, lambda n, f: sys.exit(128 + n))
+for _old in glob.glob(os.path.join(os.path.dirname(_TMP), "ms_ss_all_*")):     # 被 SIGKILL 留下的：超過 2 小時才清（並行的不碰）
+    try:
+        if _old != _TMP and _time.time() - os.path.getmtime(_old) > 7200:
+            shutil.rmtree(_old, ignore_errors=True)
+    except OSError:
+        pass
 os.environ.setdefault("MS_SHOTS_DIR", os.path.join(_TMP, "shots"))      # 不寫進真正的 shots.jsonl／runs.jsonl
 os.environ["MS_CONSOLE_DATA"] = os.path.join(_TMP, "console")            # farm_bond／web_console 的資料夾指到暫存
 os.makedirs(os.environ["MS_CONSOLE_DATA"], exist_ok=True)
@@ -884,8 +894,13 @@ r, d, lg, h = s2([(10.0, ["ok1", "ok1", "none", "none"], 1, 1), (10.4, ["ok2", "
 check("stage2 閃光：同一張第 1、2 格一起 ok1→ok2（全畫面黃色閃光）→ 1 秒內的 ok2 都不算：不放、hold，日誌寫閃光",
       r is False and h is True and not d.ev and any("閃光" in x for x in LOGS[n0:]), LOGS[n0:])
 r, d, lg, h = s2([(10.0, ["ok1", "ok1", "none", "none"], 1, 1), (10.4, ["ok2", "ok2", "none", "none"], 1, 1),
+                  (16.5, ["ok2", "ok2", "none", "none"], 1, 1), (16.9, ["ok2", "ok2", "none", "none"], 1, 1)])
+check(f"stage2 閃光過了 FLASH_CHAIN_S（{SSM.FLASH_CHAIN_S:.0f} 秒）、之後連續兩張 ok2 → 放", r is True and len(d.taps()) == 1, (d.ev, lg))
+# 2026-12-15 改：閃光那幾格之後每一張都還是 ok2（中間沒有間斷）→ 不算確認的期間一路延長到最多 FLASH_CHAIN_S（長閃屏）。
+# 以前這組（10.4 閃光、11.5／11.9 連續 ok2）會放；現在 11.5、11.9 都接著閃光那一張、還是 ok2 → 當成閃光還沒結束，不放
+r, d, lg, h = s2([(10.0, ["ok1", "ok1", "none", "none"], 1, 1), (10.4, ["ok2", "ok2", "none", "none"], 1, 1),
                   (11.5, ["ok2", "ok2", "none", "none"], 1, 1), (11.9, ["ok2", "ok2", "none", "none"], 1, 1)])
-check("stage2 閃光過了 1 秒、之後連續兩張 ok2 → 放", r is True and len(d.taps()) == 1, (d.ev, lg))
+check("stage2 閃光後 1.1、1.5 秒連續兩張 ok2（閃光的格一直 ok2，可能是長閃屏）→ 不放、hold", r is False and h is True and not d.ev, (d.ev, lg))
 r, d, lg, h = s2([(10.0, ["ok1", "none", "none", "none"], 1, 1), (10.4, ["ok2", "ok1", "none", "none"], 1, 1),
                   (10.8, ["ok2", "ok1", "none", "none"], 1, 1)])
 check("stage2：只有自己這一格 ok1→ok2（別格沒跟著變，不是閃光）、之後連續兩張 ok2 → 放", r is True and len(d.taps()) == 1, (d.ev, lg))

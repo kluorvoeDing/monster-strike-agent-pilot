@@ -469,6 +469,13 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
                     dev.keep("no_turn")
                     raise RoundFailed(f"第 {slot} 顆出手後累計 {NO_TURN_S:.0f} 秒都確定不了球停了沒，不亂射，停下來")
                 continue
+            # SS 等 2 段（關卡 ss＝"stage2"）：這一張這一格 ok2、還沒連續兩張確認 → 算路線之前馬上多拍確認（ss.confirm；每格每輪一次、
+            # 最多 ss.CONFIRM_MAX 張、只在越獄機；這一張沒看到自己的球就先不拍）。確認了 ss.auto 才放；確認不了照常出手、不放 SS（之後 hold 也不再擋）
+            if not semi_fn and not again and slot in balls:
+                try:
+                    SSM.confirm(dev, slot, mem_acc.get("ss"), lambda p: screens.classify(dev.to_game(D.vision_ocr(p))) == "battle", log_)
+                except Exception as e:           # 出錯當成確認不了：這一發照常拉、不放 SS（auto 只認 confirm 寫好的結果）
+                    log_(f"[{dev.name}] SS：第 {slot} 顆等 2 段的多拍出錯（{type(e).__name__}: {e}），這一發不放 SS")
             # 消除法的位置也再放大辨識一次：讀到 1st～4th 就蓋過它（add_text 只收比它新的，消除法記在這張 − 1 ms）
             if (slot not in balls or elim_used(balls[slot][3])) and now - zoom_t > ZOOM_S and dev.last_png:
                 zoom_t = now
