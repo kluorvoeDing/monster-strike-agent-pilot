@@ -237,8 +237,9 @@ def bond_frames(since: str, until: str, devs: Sequence[str], stages: Sequence[st
     out = []
     for dev in devs:
         ws = [(v["start"]["t"], v.get("end", {"t": v["start"]["t"] + 900})["t"], v["start"]["stage"]) for (d, _), v in runs.items() if d == dev and "start" in v]
-        for p in sorted(glob.glob(os.path.join(PROJECT, ".debug_captures", "bond", dev, "*.png"))):
-            m = re.match(r"(\d{4})-(\d{6})_(.+)\.png$", os.path.basename(p))
+        bdir = os.path.join(PROJECT, ".debug_captures", "bond", dev)          # 舊圖會轉成同名 .jpg（ms/core/capture_retention）；兩種都在取 png
+        for p in sorted(q for q in glob.glob(os.path.join(bdir, "*.png")) + glob.glob(os.path.join(bdir, "*.jpg")) if not (q.endswith(".jpg") and os.path.exists(q[:-4] + ".png"))):
+            m = re.match(r"(\d{4})-(\d{6})_(.+)\.(?:png|jpg)$", os.path.basename(p))
             if not m or not since <= since[:4] + m.group(1) <= until or not BOND_TAGS.match(m.group(3)):
                 continue
             t = os.path.getmtime(p)

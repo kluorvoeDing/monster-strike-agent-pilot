@@ -1541,8 +1541,12 @@ def run_summary(path: str, running: bool, recheck: Optional[Callable[[], bool]] 
             "stop_code": code, "stops": stops, "notes": notes, "skipped": skipped, "skipped_both": both, "task": _run_task(seg[0], seg[-1])}
 
 
+# 失敗截圖檔名：.debug_captures/bond/<裝置>/MMDD-HHMMSS_<標籤>.png；超過幾小時的會被 ms/core/capture_retention 轉成同名 .jpg
+CAPTURE_NAME_RE = re.compile(r"(\d{4})-(\d{6})_(\w+)\.(png|jpg)")
+
+
 def _capture_near(dev: str, when: str) -> Optional[str]:
-    """失敗那一刻存的截圖（.debug_captures/bond/<裝置>/MMDD-HHMMSS_<標籤>.png），前後 20 秒內最近的一張。"""
+    """失敗那一刻存的截圖（.debug_captures/bond/<裝置>/MMDD-HHMMSS_<標籤>.png 或轉好的 .jpg），前後 20 秒內最近的一張。"""
     import datetime as _dt
     d = os.path.join(BOND_SHOT_DIR, dev)
     try:
@@ -1552,7 +1556,7 @@ def _capture_near(dev: str, when: str) -> Optional[str]:
         return None
     best = None
     for n in names:
-        m = re.match(r"(\d{4})-(\d{6})_(\w+)\.png$", n)
+        m = CAPTURE_NAME_RE.fullmatch(n)
         if not m or m.group(3) not in FAIL_TAGS:
             continue
         try:
@@ -1560,8 +1564,8 @@ def _capture_near(dev: str, when: str) -> Optional[str]:
         except ValueError:
             continue
         gap = abs((ft - t).total_seconds())
-        if gap <= 20 and (best is None or gap < best[0]):
-            best = (gap, n)
+        if gap <= 20 and (best is None or (gap, m.group(4) != "png") < best[0]):   # 同一秒兩種都在（轉檔中）先拿 png
+            best = ((gap, m.group(4) != "png"), n)
     return best[1] if best else None
 
 
@@ -1889,6 +1893,40 @@ def _captures_size() -> Tuple[int, int]:
     return file_count, total_bytes
 
 
+PURGE_KEEP = {"latest_board.png", "current_team_check.png", "deploy_373.png"}
+# 指揮艙「清理暫存」整個不碰的子資料夾：avatars＝隊伍頭像；shots＝出手截圖＋shots.jsonl／runs.jsonl
+# （board_v4 重訓與離線重播唯一的來源，2026-12-15 起圖片也不刪）
+PURGE_SKIP_DIRS = ("avatars", "shots")
+
+
+def purge_captures() -> int:
+    """清 .debug_captures 底下的圖片和影片（子資料夾 bond/、fight/、event/… 也清）；留目前畫面三張，
+    PURGE_SKIP_DIRS 整個子樹不碰，.json／.jsonl 這類紀錄都不刪，bond/<裝置>/now.png（各裝置目前畫面）和 capture_retention 的受保護檔
+    （HUD 標註來源、測試／fixture 出處）也不刪。回刪了幾個檔。
+    受保護清單讀不到就丟例外、一個都不刪（呼叫端回錯誤）。"""
+    from ms.core import capture_retention as CR
+    n = 0
+    if not os.path.isdir(CAPTURES_DIR):
+        return n
+    protected = CR.protected_keys(BASE_DIR)          # 讀不到 → 例外，下面一個都還沒刪
+    bond = os.path.abspath(os.path.join(CAPTURES_DIR, "bond"))
+    skip = {os.path.abspath(os.path.join(CAPTURES_DIR, d)) for d in PURGE_SKIP_DIRS}
+    for root, dirs, files in os.walk(CAPTURES_DIR):
+        dirs[:] = [d for d in dirs if os.path.abspath(os.path.join(root, d)) not in skip]
+        in_bond_dev = os.path.dirname(os.path.abspath(root)) == bond
+        for fname in files:
+            if (root == CAPTURES_DIR and fname in PURGE_KEEP) or not fname.endswith((".png", ".jpg", ".tmp", ".mp4", ".mov")):
+                continue  # 只刪圖片和影片；紀錄檔要留
+            if in_bond_dev and (fname == "now.png" or CR.is_protected(os.path.basename(root), fname, protected)):
+                continue  # 各裝置目前畫面 now.png、受保護的 bond 截圖（和 capture_retention 同一份清單）
+            try:
+                os.remove(os.path.join(root, fname))
+                n += 1
+            except OSError:
+                pass
+    return n
+
+
 def get_storage_stats(fresh: bool = False) -> Dict[str, Any]:
     if fresh:
         _storage_cache["t"] = 0.0
@@ -2060,10 +2098,10 @@ class ConsoleHandler(BaseHTTPRequestHandler):
     def _json(self, obj: Any) -> None:
         self._send(200, json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
 
-    def _file(self, path: Optional[str]) -> None:
+    def _file(self, path: Optional[str], ctype: str = "image/png") -> None:
         if path and os.path.isfile(path):
             with open(path, "rb") as f:
-                self._send(200, f.read(), "image/png")
+                self._send(200, f.read(), ctype)
         else:
             self._send(404, b"", "text/plain")
 
@@ -2193,8 +2231,9 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         elif p == "/api/capture.png":
             q = parse_qs(u.query)
             dev, fn = (q.get("dev") or [""])[0], os.path.basename((q.get("f") or [""])[0])
-            if dev in BOND_DEVICE_UDIDS and re.fullmatch(r"\d{4}-\d{6}_\w+\.png", fn):
-                self._file(os.path.join(BOND_SHOT_DIR, dev, fn))
+            m = CAPTURE_NAME_RE.fullmatch(fn)
+            if dev in BOND_DEVICE_UDIDS and m:
+                self._file(os.path.join(BOND_SHOT_DIR, dev, fn), "image/jpeg" if m.group(4) == "jpg" else "image/png")
             else:
                 self._send(404, b"", "text/plain")
         elif p == "/api/physics":
@@ -2321,21 +2360,12 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 msg = str(e)
             self._json({"ok": ok, "msg": msg, "avatars_v": avatars_version()})
         elif p == "/api/purge_captures":
-            # 子資料夾（shots/、fight/…）也要清；只留目前畫面和隊伍頭像。
-            keep = {"latest_board.png", "current_team_check.png", "deploy_373.png"}
-            if os.path.isdir(CAPTURES_DIR):
-                for root, dirs, files in os.walk(CAPTURES_DIR):
-                    if os.path.abspath(root) == os.path.abspath(AVATARS_DIR):
-                        dirs[:] = []
-                        continue
-                    for fname in files:
-                        if (root == CAPTURES_DIR and fname in keep) or not fname.endswith((".png", ".jpg", ".tmp", ".mp4", ".mov")):
-                            continue  # 只刪圖片和影片；shots.jsonl 這類紀錄要留
-                        try:
-                            os.remove(os.path.join(root, fname))
-                        except OSError:
-                            pass
-            self._json(get_storage_stats(fresh=True))
+            try:
+                n = purge_captures()
+            except Exception as e:  # noqa: BLE001  受保護清單讀不到：整個清理拒絕執行
+                self._json({"ok": False, "msg": f"讀不到受保護截圖清單，這次不清理：{e}"})
+                return
+            self._json(dict(get_storage_stats(fresh=True), ok=True, deleted=n))
         elif p == "/api/start_farm":
             runs = max(1, min(99, int(json.loads(raw).get("runs", 3))))
             if farm_running():

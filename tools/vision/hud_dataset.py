@@ -330,6 +330,8 @@ def list_files() -> List[Tuple[str, str]]:
         for dp, dn, fn in os.walk(base):
             dn[:] = sorted(d for d in dn if not d.startswith("."))
             for f in sorted(fn):
+                if kind == "bond" and f.lower().endswith(".jpg") and f[:-4] + ".png" in fn:
+                    continue        # 舊圖轉 JPG（ms/core/capture_retention）途中同名兩種都在：只收 png
                 if f.lower().endswith(EXTS) and "_zoom" not in f:
                     out.append((kind, os.path.join(dp, f)))
     return out
@@ -837,13 +839,16 @@ def cmd_label() -> None:
     split = assign_split(groups, forced)
     for x in rows:
         x["split"] = split[x["split_group"]]
-    with open(MANIFEST, "w", encoding="utf-8") as f:
+    # 先寫暫存檔再換上（原子）：ms/core/capture_retention 隨時會讀 manifest 當保護清單，不能讓它讀到寫一半的檔
+    with open(MANIFEST + ".tmp", "w", encoding="utf-8") as f:
         for x in rows:
             f.write(json.dumps(x, ensure_ascii=False) + "\n")
-    with open(SPLIT, "w", encoding="utf-8") as f:
+    os.replace(MANIFEST + ".tmp", MANIFEST)
+    with open(SPLIT + ".tmp", "w", encoding="utf-8") as f:
         json.dump({"ratio": SPLIT_RATIO, "forced_test": sorted(forced), "test_window": TEST_WINDOW,
                    "groups": {g: {"split": split[g], **dict(groups[g]["cnt"])} for g in sorted(groups)},
                    "ss_taps": taps}, f, ensure_ascii=False, indent=1)
+    os.replace(SPLIT + ".tmp", SPLIT)
     report(rows)
 
 

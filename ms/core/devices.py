@@ -267,6 +267,11 @@ class Device:
         dst = os.path.join(SHOT_DIR, self.name, f"{time.strftime('%m%d-%H%M%S')}_{tag}.png")
         if self.last_png and os.path.exists(self.last_png):
             subprocess.run(["cp", self.last_png, dst])
+        try:        # 舊圖轉 JPG／超過上限刪最舊：節流 10 分鐘、背景執行緒、錯誤不外拋（capture_retention.py）
+            from ms.core import capture_retention
+            capture_retention.kick(SHOT_DIR)
+        except Exception:  # noqa: BLE001
+            pass
         return dst
 
     def tap(self, gx: float, gy: float, why: str) -> None:

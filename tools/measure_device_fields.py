@@ -79,7 +79,11 @@ def frames(dev, src):
     """(時間, 檔名)，照時間排。"""
     d, how = src
     out = []
-    for p in sorted(glob.glob(os.path.join(d.format(dev=dev), "*.png"))):
+    files = glob.glob(os.path.join(d.format(dev=dev), "*.png"))
+    if how == "name":   # bond 超過幾小時的會被轉成同名 .jpg（ms/core/capture_retention）；同名兩種都在只取 png
+        pngs = {p[:-4] for p in files}
+        files += [p for p in glob.glob(os.path.join(d.format(dev=dev), "*.jpg")) if p[:-4] not in pngs]
+    for p in sorted(files):
         t = stamp(p, how)
         if t is not None:
             out.append((t, p))

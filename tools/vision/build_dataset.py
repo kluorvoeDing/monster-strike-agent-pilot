@@ -455,6 +455,11 @@ def _ts_from_name(name: str) -> Optional[datetime.datetime]:
         return None
 
 
+def _bond_jpg_dup(p: str) -> bool:
+    """bond 舊圖會被 ms/core/capture_retention 轉成同名 .jpg（內容同一張）；轉檔中或中斷時 png、jpg 同時在，只收 png。"""
+    return p.lower().endswith(".jpg") and os.path.exists(p[:-4] + ".png")
+
+
 def _bond_tag(fn: str) -> str:
     m = re.match(r"\d{4}-\d{6}_(.+)\.[A-Za-z]+$", fn)
     return re.sub(r"\[\d+\]", "", m.group(1)) if m else ""
@@ -479,7 +484,7 @@ def v2_candidates(v1_src: set) -> Tuple[List[Dict[str, Any]], Counter, Dict[str,
         stratum = dev if dev in ("main16pm", "ipad") else "supp"
         for p in sorted(glob.glob(os.path.join(BOND, dev, "*"))):
             fn = os.path.basename(p)
-            if not fn.lower().endswith(EXTS):
+            if not fn.lower().endswith(EXTS) or _bond_jpg_dup(p):
                 continue
             tag, ts = _bond_tag(fn), _ts_from_name(fn)
             if tag == "lobby4p" and ts:
@@ -1085,7 +1090,7 @@ def v3_candidates(ev_runs: Dict[Tuple[str, str], Dict[str, Any]], ev_rooms: Dict
             for p in sorted(glob.glob(os.path.join(BOND, dev, "1210-*"))):
                 fn = os.path.basename(p)
                 ts = _ts_from_name(fn)
-                if not ts or not fn.lower().endswith(EXTS) or not BOND_V3_TAGS.match(_bond_tag(fn)):
+                if not ts or not fn.lower().endswith(EXTS) or _bond_jpg_dup(p) or not BOND_V3_TAGS.match(_bond_tag(fn)):
                     continue
                 if lo <= ts.timestamp() < hi:
                     out.append({"path": p, "src": os.path.relpath(p, HERE), "source": "bond_" + dev, "stratum": dev, "dev": dev,

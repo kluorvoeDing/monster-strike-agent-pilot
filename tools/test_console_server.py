@@ -212,9 +212,9 @@ def test_attention_repeat_failures():
 
 
 def test_capture_name_is_restricted():
-    import re as _re
-    ok = lambda f: bool(_re.fullmatch(r"\d{4}-\d{6}_\w+\.png", os.path.basename(f)))
-    assert ok("1122-002038_stop.png") and not ok("../../etc/passwd") and not ok("now.png")
+    ok = lambda f: bool(W.CAPTURE_NAME_RE.fullmatch(os.path.basename(f)))      # /api/capture.png 用的同一條
+    assert ok("1122-002038_stop.png") and ok("1122-002038_stop.jpg") and not ok("../../etc/passwd") and not ok("now.png")
+    assert not ok("1122-002038_stop.gif") and not ok("1122-002038_stop.jpg.tmp")
 
 
 # ---------- 統計（2026-11-29）：散布圖縱軸「近 7 天增加」 ----------

@@ -1304,7 +1304,7 @@
     <svg class="i"><use href="#i-up"/></svg><b>日誌</b><small class="logsrc" id="logSrcTag"></small><span class="lastlog" id="lastLog">—</span><small id="logAge"></small>
   </button>
   <span class="dbg" id="capWrap" hidden title="把每回合的決策畫面存成檔給指揮艙看；不影響腳本辨識">存決策畫面<label class="switch"><input type="checkbox" id="capSw"><i></i></label></span>
-  <span class="dbg"><span id="fStore">—</span><button class="btn sm" onclick="purge()">清理暫存</button></span>
+  <span class="dbg"><span id="fStore">—</span><button class="btn sm" id="purgeBtn" onclick="purge()" title="刪 .debug_captures 裡的截圖和影片（刷羈絆 bond、fight、event 等）；不刪出手截圖 shots/（含 shots.jsonl、runs.jsonl，重訓與離線重播用）、bond 裡受保護的截圖（HUD 標註來源、測試出處）、隊伍頭像、目前畫面（含各裝置 now.png），也不刪 .json／.jsonl 紀錄">清理暫存</button></span>
   </div>
   <div class="logpanel" id="logPanel">
     <span class="seg" id="logSeg" title="自動＝活動／連線在跑看活動、羈絆在跑看羈絆，都沒跑看最近寫過的那個">
@@ -1362,11 +1362,11 @@ const caps = () => (curMeta && curMeta.caps) || {keys: []};
 const has = k => caps().keys.includes(k);
 const avatar = s => `url(/api/avatar/${s}?v=${tel.avatars_v || 0})`;
 
-function toast(msg) {
+function toast(msg, ms = 1700) {
   const t = $('toast'), dialog = $('createStageDialog');
   (dialog.open ? dialog : document.body).appendChild(t);   // 原生 dialog 在頂層，提示要放進去才看得到
   t.textContent = msg; t.classList.add('show');
-  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), 1700);
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), ms);
 }
 async function post(path, body) {
   return (await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body || {})})).json();
@@ -2187,8 +2187,17 @@ function renderLibrary() {
   $('libCheck').checked = cfg.library_check_traps !== false;
   $('libCheck').onchange = e => patch({library_check_traps: e.target.checked});
 }
-async function purge() {
+const PURGE_HINT = '會刪：.debug_captures 裡的截圖和影片（刷羈絆 bond、fight、event 等）。不刪：出手截圖 shots/（含 shots.jsonl、runs.jsonl，重訓與重播用）、bond 裡受保護的截圖（HUD 標註來源、測試出處）、隊伍頭像、目前畫面（含各裝置 now.png）、.json／.jsonl 紀錄。4 秒內再按一次才清';
+async function purge() {   // App 不支援 confirm()：4 秒內按兩下；第一下先說明會刪什麼、不刪什麼
+  const b = $('purgeBtn');
+  if (Date.now() - (window.purgeArmed || 0) > 4000) {
+    window.purgeArmed = Date.now(); b.textContent = '再按一次清理'; toast(PURGE_HINT, 4000);
+    setTimeout(() => { if (Date.now() - (window.purgeArmed || 0) >= 4000) b.textContent = '清理暫存'; }, 4100);
+    return;
+  }
+  window.purgeArmed = 0; b.textContent = '清理暫存';
   const d = await post('/api/purge_captures');
+  if (d.ok === false) { toast(d.msg || '清理失敗', 4000); return; }   // 受保護清單讀不到：後端一個都沒刪
   toast(`剩 ${d.file_count} 個檔案，${d.total_mb} MB`); poll();
 }
 
