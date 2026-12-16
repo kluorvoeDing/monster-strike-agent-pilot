@@ -23,7 +23,7 @@ Item = Dict[str, Any]
 Action = Dict[str, Any]
 
 DRAW_COST = 40
-TAB_Y = 0.95                       # 底部分頁：點標籤上方的圖示
+TAB_Y = 0.95                       # 底部分頁：點標籤上方的圖示（iPhone 7／8 的值；每台的值看 S.tab_bar，mem["dev"]）
 TAB_X = {"主選單": 0.09, "轉蛋": 0.58}
 # 禮物圖示：主選單右側第三顆（漢堡、鈴鐺下面），用圖片比對找（gacha_icon.find_gift_icon）。
 # B22／B23／B11／B39 在 (0.90,0.39)，11/07 的 A 帳號在 (0.92,0.39)，不能寫死
@@ -38,9 +38,10 @@ def txt_of(items: List[Item]) -> str:
     return "".join(S.norm(i["text"]) for i in items)
 
 
-def tab(items: List[Item], name: str) -> Action:
-    it = S.find(items, name, y0=0.95)
-    return S.tap((it["x"] if it else TAB_X[name], TAB_Y), f"底部分頁：{name}")
+def tab(items: List[Item], name: str, dev: Optional[str] = None) -> Action:
+    tap_y, y0 = S.tab_bar(dev)        # dev 沒給＝iPhone 7／8（0.95, 0.95）
+    it = S.find(items, name, y0=y0)
+    return S.tap((it["x"] if it else TAB_X[name], tap_y), f"底部分頁：{name}")
 
 
 def has_orb_words(items: List[Item]) -> bool:
@@ -190,7 +191,7 @@ def draw_step(sc: str, items: List[Item], mem: Dict[str, Any], allow: bool) -> O
         # 開蛋動畫、轉蛋結果（有些結果畫面讀不到「轉蛋結果」、只剩頂部列和底部分頁）：點下方空白處往下走
         if sc == "loading":
             return S.wait("轉蛋：連線中")
-        if S.find(items, "主選單", y0=0.95) and "轉蛋結果" not in txt_of(items) and not ds:
+        if S.find(items, "主選單", y0=S.tab_bar(mem.get("dev"))[1]) and "轉蛋結果" not in txt_of(items) and not ds:
             # 下方有分頁列、卻沒有「轉蛋結果」：已經離開轉蛋畫面、回到選單頁了（2026-11-29 A10：最後一抽後
             # 回到主選單，點空白處點到冒險清單、開出「解放條件」彈窗，連點 60 次）。不能再點空白處。
             b = S.ok_button(items)
@@ -292,7 +293,7 @@ def rewards_step(items: List[Item], mem: Dict[str, Any], gift_icon: Optional[tup
     if phase == "done":
         if sc == "home":
             return {"kind": "done", "why": "領獎做完，回到主選單"}
-        return tab(items, "主選單")
+        return tab(items, "主選單", mem.get("dev"))
 
     # --- 1. 人氣投票轉蛋：只看第一欄 ---
     if phase == "vote":
@@ -302,7 +303,7 @@ def rewards_step(items: List[Item], mem: Dict[str, Any], gift_icon: Optional[tup
             if st or mem["vote_looks"] >= 5:
                 mem["vote"] = st or "unknown"
                 mem["phase"] = "gift"
-                return tab(items, "主選單")
+                return tab(items, "主選單", mem.get("dev"))
             return S.wait("轉蛋分頁：等第一欄載入")
         if sc == "home":
             mem["vote_taps"] = mem.get("vote_taps", 0) + 1
@@ -310,7 +311,7 @@ def rewards_step(items: List[Item], mem: Dict[str, Any], gift_icon: Optional[tup
                 mem["vote"] = "unknown"
                 mem["phase"] = "gift"
                 return S.wait("點了 3 次轉蛋分頁都沒進去，跳過人氣投票檢查")
-            return tab(items, "轉蛋")
+            return tab(items, "轉蛋", mem.get("dev"))
         return _stray(sc, items, mem)
 
     # --- 2. 禮物箱 ---
@@ -342,7 +343,7 @@ def rewards_step(items: List[Item], mem: Dict[str, Any], gift_icon: Optional[tup
                 if mem["gift_no_claim"] >= 3:
                     mem["gift_skipped"] = True
                     mem["phase"] = after_gift()
-                    return tab(items, "主選單")
+                    return tab(items, "主選單", mem.get("dev"))
                 return S.wait("禮物內容：沒有「領取」鈕，先等")
             if mem.get("gift_wait", 0) > 0:
                 mem["gift_wait"] -= 1
@@ -352,7 +353,7 @@ def rewards_step(items: List[Item], mem: Dict[str, Any], gift_icon: Optional[tup
             if mem["gifts"] > 15:
                 mem["gift_more"] = True          # 還有沒領完的（清單沒往下捲）：記下來，換任務
                 mem["phase"] = after_gift()
-                return tab(items, "主選單")
+                return tab(items, "主選單", mem.get("dev"))
             return S.tap(b, f"禮物：領取（第 {mem['gifts']} 個）")
         if sc == "gift_list":
             mem["gift_entered"] = True
@@ -361,7 +362,7 @@ def rewards_step(items: List[Item], mem: Dict[str, Any], gift_icon: Optional[tup
                 mem["gift_empty_looks"] = mem.get("gift_empty_looks", 0) + 1
                 if mem["gift_empty_looks"] >= 2:
                     mem["phase"] = after_gift()
-                    return tab(items, "主選單")
+                    return tab(items, "主選單", mem.get("dev"))
                 return S.wait("禮物箱：看有沒有 New")
             mem["gift_empty_looks"] = 0
             return S.tap(rows[0], "禮物箱：點開有 New 的禮物")
@@ -388,7 +389,7 @@ def rewards_step(items: List[Item], mem: Dict[str, Any], gift_icon: Optional[tup
             i = mem.setdefault("mtab", 0)
             if i >= len(MISSION_TABS):
                 mem["phase"] = "done"
-                return tab(items, "主選單")
+                return tab(items, "主選單", mem.get("dev"))
             name = MISSION_TABS[i]
             st = mem.setdefault("mstate", "tab")
             if st == "tab":
@@ -440,4 +441,4 @@ def _stray(sc: str, items: List[Item], mem: Dict[str, Any]) -> Action:
     b = S.ok_button(items)
     if b and sc in ("popup", "info_popup"):
         return S.tap(b, "說明彈窗：OK")
-    return tab(items, "主選單")
+    return tab(items, "主選單", mem.get("dev"))

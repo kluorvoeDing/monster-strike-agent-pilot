@@ -117,7 +117,8 @@ PROFILES = {
     # iPhone XS（2026-12-16 取代 iPhone 7 的位置）：越獄、SSH＋msctl；遊戲滿版（沒有黑邊），截圖 1125x2436，縮成寬 750 高 1624，
     # 和 main16pm（約 1630）同一族、不是 iPhone 7／8（1334）。aspect 是螢幕實際比例 375／812 點（不是量的也不是猜的）；
     # 要放在 main16pm 之後：view.y_shift／detector.device_of 用圖高認裝置，取最接近的一台。
-    # 其他欄位都還沒用 XS 截圖量過，先照同一族的 main16pm（點擊會照這些位置點，量好前每個用到的地方都要靠畫面文字核對）。
+    # 戰鬥欄位（portrait_y、name_y、deck_y、ss、settle）還沒用 XS 截圖量過，先照同一族的 main16pm（點擊會照這些位置點，量好前每個用到的地方都要靠畫面文字核對）；
+    # library 是 2026-12-16 XS 實機量的（見下面）。
     "iphonexs": dict(rect=(0.0, 0.0, 1.0, 1.0), aspect=375 / 812,
                      portrait_y=(0.729, 0.821), name_y=(0.795, 0.825),   # 沿用 main16pm（和 16PM 只差 4 u ≈ 0.0025，2026-12-16 配準），還沒在 XS 實點過
                      deck_y=(0.725, 0.7265, 0.728),                     # 沿用 main16pm（和 16PM 只差 4 u ≈ 0.0025，2026-12-16 配準），還沒在 XS 實點過
@@ -126,16 +127,20 @@ PROFILES = {
                      # 上緣 1127／1131、下緣 1396／1401，turn 圓牌最佳 y 1216／1220（四張都 ≥0.90）；主選單配準也是 XS 高 3～4 u。
                      # 所以 XS ＝ main16pm 往上 4 u：上下牆 313.1～1087.3 u（H＝1624）。左右牆同 main16pm。牆的位置是推算，沒有球貼牆驗證
                      field=(0.04667, 0.95333, 0.19280, 0.66952),
-                     ss=dict(ok_y=(0.735, 0.757), tap_y=0.747, x=(0.065, 0.250, 0.440, 0.630), x_tol=0.035),  # 沿用 main16pm（和 16PM 只差 4 u ≈ 0.0025，2026-12-16 配準），還沒在 XS 實點過
-                     # 沿用 main16pm（XS 主選單／戰鬥畫面和 16PM 只差 4 u ≈ 0.0025，2026-12-16 配準），還沒在 XS 實點過。和 main16pm 一樣沒有 team_swipe：隊伍頁名稱不符就停，不換隊
-                     library=dict(grid_x=(0.15, 0.33, 0.51, 0.69, 0.86), first_dy=0.065, row_dy=0.082,
+                     ss=dict(ok_y=(0.735, 0.757), tap_y=0.747, x=(0.065, 0.250, 0.440, 0.630), x_tol=0.035),  # 沿用 main16pm（和 16PM 只差 4 u ≈ 0.0025，2026-12-16 配準），12/16 實點四格都有效（x 0.065/0.250/0.440/0.630, tap_y 0.747；tools/fixtures/xs_1216/ss_slot*_before／after）
+                     # 追憶書庫（2026-12-16 A03 XS 實機量，tools/fixtures/xs_1216/lib_*、team_*）：篩選按鈕／欄位／決定是 lib_filter_panel 的 OCR 字心，
+                     # 列表格位與 first_dy／row_dy 看 lib_list 圖示中心，名稱／詳情看 lib_banner，back 實點過會關橫幅（lib_banner_closed；
+                     # 主手機的 0.22 在 XS 點了沒反應，lib_banner_back_0p22_noop）。team_swipe：team_3 →（x 0.62→0.18、「合計HP」下 0.094）→
+                     # team_4_after_swipe，實滑過。書庫／活動換隊在 XS 還沒整場跑過，所以 library.DEVICES、farm_event.TEAM_SWIPE_DEVICES 先不放 XS
+                     library=dict(grid_x=(0.131, 0.312, 0.494, 0.676, 0.856), first_dy=0.068, row_dy=0.082,
                                   name_y=(0.335, 0.375), detail_dy=0.011, filter_icon=(0.73, 0.202),
-                                  traps={"重力護罩": (0.181, 0.427), "傷害壁": (0.495, 0.427), "傳送": (0.811, 0.427),
-                                         "地雷": (0.181, 0.469), "板塊": (0.495, 0.469), "魔法陣": (0.811, 0.469),
-                                         "風扇": (0.181, 0.514), "減速壁": (0.495, 0.513), "移轉壁": (0.811, 0.513)},
-                                  no_trap=(0.181, 0.570), rarity=(0.15, 0.635), luck=(0.148, 0.696),
-                                  diff_dd=(0.50, 0.635), reward_dd=(0.79, 0.635), decide=(0.743, 0.764),
-                                  back=(0.08, 0.22))),
+                                  traps={"重力護罩": (0.181, 0.426), "傷害壁": (0.497, 0.426), "傳送": (0.813, 0.426),
+                                         "地雷": (0.181, 0.469), "板塊": (0.497, 0.469), "魔法陣": (0.813, 0.469),
+                                         "風扇": (0.181, 0.513), "減速壁": (0.497, 0.513), "移轉壁": (0.811, 0.513)},
+                                  no_trap=(0.181, 0.569), rarity=(0.149, 0.635), luck=(0.149, 0.696),
+                                  diff_dd=(0.50, 0.635), reward_dd=(0.79, 0.635), decide=(0.744, 0.764),
+                                  back=(0.080, 0.185),
+                                  team_swipe=dict(x1=0.62, x2=0.18, dy=0.094, ms=350))),
 }
 GAME_RECTS = {k: v["rect"] for k, v in PROFILES.items()}
 
@@ -159,12 +164,18 @@ GAUGE = {"iphone8": dict(ms=GAUGE_MS, wait=0.1, win=(0.07, 0.6), auto=False, clo
          "main16pm": dict(ms=GAUGE_MS, wait=0.0, win=(0.1, 0.4), auto=False),
          "ipad": dict(ms=GAUGE_MS, wait=0.0, win=(0.1, 0.4), auto=False),
          # XS 是越獄機（驗證圖走 ~/bin/grab、帶手機上的拍攝時間；拉弓走 touch swipe），wait／win 的意義和 iPhone 7／8 一樣，
-         # 所以照 iPhone 8 的值，不照 main16pm（main16pm 的 win 是「截圖指令整段」）。closed_loop 關：XS 上還沒有 ~/bin/gshot
-         "iphonexs": dict(ms=GAUGE_MS, wait=0.1, win=(0.07, 0.6), auto=False)}   # TODO(XS): 複製自 iphone8（去掉 closed_loop），需用 XS 實機截圖重量
+         # 所以照 iPhone 8 的值，不照 main16pm（main16pm 的 win 是「截圖指令整段」）；12/16 實測驗證圖在指令回來後 0.10～0.46 s，落在 win 內。
+         # closed_loop 關：XS 上還沒有 ~/bin/gshot。
+         # step_extra_ms（2026-12-16 A03 活動「咒眼 超究極•兵」三場，tools/fixtures/xs_1216/gauge_*）：iPhone 8 的傳 480 在 XS 0/16 滿格——
+         # 60fps 錄影看實際按壓≈傳的 ms＋60～80 ms，放手時已經過了滿格（gauge_film_480ms_full_t0442 → _reset_t0570）；傳 400／416／432
+         # 共 19/19 滿格。所以每步誤差用 2.65（26 步 ≈ 多 69 ms）：目標 460／485／510 → 傳 400／416／432（25／26／27 步），
+         # 2.546～2.775 之間都是這個對應（tools/test_gauge.py）。ms 照 485：target_ms 會夾在 GAUGE_LIMITS 內，寫 416 會被夾成 460
+         "iphonexs": dict(ms=GAUGE_MS, wait=0.1, win=(0.07, 0.6), auto=False, step_extra_ms=2.65)}
 for _k, _g in GAUGE.items():
     PROFILES[_k]["gauge"] = _g
 # 越獄機 ~/bin/touch swipe（msctl/src/touch.c）：按下 → steps＝ms/16 步、每步 msleep(ms/steps)（整數除法）→ 放開，沒有終點停留。
-# 實際睡眠＝16×floor(ms/16)；每步另有約 0.1～0.7 ms 的送出／睡眠誤差（440 → 432＋27 步 ≈ 實測 0.435～0.45 s），取中間 0.35
+# 實際睡眠＝16×floor(ms/16)；每步另有約 0.1～0.7 ms 的送出／睡眠誤差（440 → 432＋27 步 ≈ 實測 0.435～0.45 s），取中間 0.35。
+# 這是 iPhone 7／8 的值；每台不同時寫在 GAUGE[台]["step_extra_ms"]（XS 2.65）
 JB_STEP_MS = 16
 JB_STEP_EXTRA_MS = 0.35
 
@@ -515,9 +526,12 @@ class JailbreakDevice(Device):
         return True
 
     def gauge_pull(self, target_ms: int) -> Tuple[int, int]:
-        """touch swipe 只能做到 16 ms 一格（見 JB_STEP_MS）：選最接近目標的步數，傳 16×步數（485 → 30 步、傳 480、實際約 490）。"""
-        k = max(1, round(target_ms / (JB_STEP_MS + JB_STEP_EXTRA_MS)))
-        return JB_STEP_MS * k, round(k * (JB_STEP_MS + JB_STEP_EXTRA_MS))
+        """touch swipe 只能做到 16 ms 一格（見 JB_STEP_MS）：選最接近目標的步數，傳 16×步數。每步另外多的 ms 每台不同
+        （GAUGE[台]["step_extra_ms"]，沒寫就是 JB_STEP_EXTRA_MS）：iPhone 7／8 485 → 30 步、傳 480、實際約 490；
+        XS 485 → 26 步、傳 416、實際約 485。"""
+        e = GAUGE.get(self.name, {}).get("step_extra_ms", JB_STEP_EXTRA_MS)
+        k = max(1, round(target_ms / (JB_STEP_MS + e)))
+        return JB_STEP_MS * k, round(k * (JB_STEP_MS + e))
 
     def gauge_snap(self, png: str) -> Dict[str, Any]:
         """手機上的 ~/bin/grab 只拍一張（0.01 秒、每秒 60 張＝剛好 1 張；只讀畫面），帶手機上的拍攝時間。

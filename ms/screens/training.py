@@ -131,7 +131,7 @@ def list_step(items: List[Item], mem: Dict[str, Any]) -> Action:
         for k in ("scroll_up", "area_taps", "list_key"):
             mem.pop(k, None)
         mem["tried"].clear()
-        return tap(find(items, "主選單", y0=0.90) or (0.09, 0.97), "訓練冒險：沒看到 NEW，回主選單重新進一次確認")
+        return tap(S.home_tab(items, mem, (0.09, 0.97)), "訓練冒險：沒看到 NEW，回主選單重新進一次確認")
     return {"kind": "no_new", "why": "訓練冒險清單找不到 NEW 關卡（看了兩次，可能都打完了）"}
 
 
@@ -162,8 +162,30 @@ def _pick_helper(items: List[Item], mem: Dict[str, Any], first: Item, why: str) 
     return tap((0.45, min(first["y"] + 0.035, 0.90)), why + (f"，{'貫通' if k == 'pierce' else '反射'}" if k else ""))
 
 
+# 選擇幫手頁「大家的過關怪物」在第一屏下面、要先往下捲的裝置（2026-12-16 XS 活動「咒眼」：上面多了「小幫手角色」「自動編組隊伍」，
+# 標題被推到畫面外；tools/fixtures/xs_1216/event_helper → 手動捲過的 event_helper_scrolled）。其他裝置照舊：等 3 張後停
+HELPER_FOLD_DEVICES = ("iphonexs",)
+HELPER_FOLD_MAX = 2         # 最多捲幾次
+HELPER_TOP_MARKS = ("好友幫手角色", "現在的好友幫手角色", "小幫手角色")   # 第一屏上面那幾區（看得到才算還在頁首、往下捲有東西可看）
+
+
+def _helper_fold_scroll(items: List[Item], mem: Dict[str, Any]) -> Optional[Action]:
+    """三區標題都沒看到、本來要停的時候：量過的裝置、確定是選擇幫手頁（標題列「選擇幫手」＋頁首的好友幫手區）才往下捲，最多 2 次。"""
+    if (S.mem_dev(mem) or "") not in HELPER_FOLD_DEVICES:
+        return None
+    n = mem.get("helper_fold", 0)
+    if n >= HELPER_FOLD_MAX or not find(items, "選擇幫手", y1=0.25) or not any(find(items, w) for w in HELPER_TOP_MARKS):
+        return None
+    mem["helper_fold"] = n + 1
+    mem["helper_nohead"] = 0          # 捲完重新等標題出現
+    mem["helper_fold_settle"] = True  # 捲完的下一張先等（清單可能還在滑，不點）
+    return swipe(0.5, 0.80, 0.5, 0.50, f"選擇幫手：「大家的過關怪物」在畫面下面看不到，往下捲（第 {n + 1}／{HELPER_FOLD_MAX} 次）")
+
+
 def helper_step(items: List[Item], mem: Dict[str, Any]) -> Action:
     """依序從「大家的過關怪物」「對應關卡怪物」「其他」挑第一位別人的幫手；絕不選使用者自己掛的。"""
+    if mem.pop("helper_fold_settle", None):
+        return wait("選擇幫手：剛往下捲，等畫面停穩")
     head = find(items, "大家的過關怪物")
     label = "大家的過關怪物"
     scrolled = mem.get("helper_scrolls", 0)
@@ -189,7 +211,7 @@ def helper_step(items: List[Item], mem: Dict[str, Any]) -> Action:
             head = next((i for i in items if norm(i["text"]) == "其他" and 0.3 < i["x"] < 0.7 and 0.45 < i["y"] < 0.90), None)
             label = "其他"
         if not head:
-            return stop("選擇幫手：找不到「大家的過關怪物」「對應關卡怪物」「其他」，不亂選")
+            return _helper_fold_scroll(items, mem) or stop("選擇幫手：找不到「大家的過關怪物」「對應關卡怪物」「其他」，不亂選")
     rank = [i for i in items if re.match(r"^階級[:：]?\s*\d", norm(i["text"])) and i["y"] > head["y"] + 0.03]
     if label == "其他":
         # 「其他」區第一位可能是自己掛的幫手（顯示自己的暱稱、沒有階級）；別人的才有「階級：N」。
@@ -377,7 +399,7 @@ def step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Action:
         if n < 8:
             return wait("其他選單頁：先等（可能是過場）")
         mem["menu_other_n"] = 0
-        return tap(find(items, "主選單", y0=0.90) or (0.09, 0.97), "其他選單頁停太久：回主選單")
+        return tap(S.home_tab(items, mem, (0.09, 0.97)), "其他選單頁停太久：回主選單")
     if screen == "app_error":
         # 「很抱歉。目前程式發生錯誤。請稍後再試。〔重試〕」（2026-11-08 iPhone 8 A02 登入時）
         n = mem["app_error_n"] = mem.get("app_error_n", 0) + 1

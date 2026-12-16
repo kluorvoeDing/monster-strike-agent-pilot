@@ -7,7 +7,7 @@ iPad 橫放時遊戲只佔中間一條，由 bond_devices 先換算好再丟進�
 """
 import re
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from ms.core.safety import is_continue_or_purchase
 
@@ -37,6 +37,36 @@ def find(items: List[Item], word: str, exact: bool = True, y0: float = 0.0, y1: 
 
 def has(items: List[Item], word: str, **kw: Any) -> bool:
     return find(items, word, **kw) is not None
+
+
+# 底部分頁（主選單／怪物／商店／轉蛋／好友／彈珠好手）：(要點的 y, 找標籤字的 y 下限)。標籤字點了沒反應，要點上方圖示。
+# 沒列的裝置照舊 (0.95, 0.95)（iPhone 7／8：標籤 y≈0.987，AGENTS 第 5 節）。
+# iPhone XS 2026-12-16 實機：標籤字 y 0.943（主選單 0.0849、怪物 0.2531、商店 0.4182、轉蛋 0.5818、好友 0.7484、彈珠好手 0.9151，
+# tools/fixtures/xs_1216/home_tabs），圖示中心 0.909 實點過會換頁；0.95 點在字上沒反應（home_after_tab095）
+TAB_BAR = {"iphonexs": (0.909, 0.93)}
+
+
+def tab_bar(dev: Optional[str]) -> Tuple[float, float]:
+    """這台的底部分頁 (點擊 y, 標籤搜尋 y0)；dev 不知道（None）就是 iPhone 7／8 的值。"""
+    return TAB_BAR.get(dev or "", (0.95, 0.95))
+
+
+def mem_dev(mem: Dict[str, Any]) -> Optional[str]:
+    """這一場的裝置名：mem["dev"]（loop／farm_coop／farm_bond／各每日腳本放的），或書庫的 mem["acc"]["dev"]。"""
+    return mem.get("dev") or (mem.get("acc") or {}).get("dev")
+
+
+def home_tab(items: List[Item], mem: Dict[str, Any], fallback: Optional[Tuple[float, float]] = None) -> Any:
+    """回主選單要點哪裡（給 tap()）。TAB_BAR 沒列的裝置完全照舊：底部「主選單」標籤字本身（find y0=0.90），
+    沒讀到就是 fallback（可能是 None）。TAB_BAR 有的裝置（XS）：標籤字點了沒反應（xs_1216/home_after_tab095），
+    改點圖示＝(標籤 x，沒讀到用 fallback 的 x, 這台的 tab_bar y)；標籤和 fallback 都沒有回 None。"""
+    hm = find(items, "主選單", y0=0.90)
+    dev = mem_dev(mem)
+    if (dev or "") not in TAB_BAR:
+        return hm or fallback
+    if not hm and not fallback:
+        return None
+    return (hm["x"] if hm else fallback[0], tab_bar(dev)[0])
 
 
 def shortcut_button(items: List[Item]) -> Optional[Item]:
@@ -399,7 +429,7 @@ def stamina_step(items: List[Item], mem: Dict[str, Any]) -> Action:
 def common_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Optional[Action]:
     """所有角色都一樣的畫面。回傳 None 表示交給角色自己處理。"""
     if mem.get("gacha_return") and screen not in ("home", "gacha_promo"):
-        tab = find(items, "主選單", y0=0.90)
+        tab = home_tab(items, mem)
         if tab:   # 在轉蛋頁：只點底部分頁回主選單，其他一律不點
             return tap(tab, "轉蛋頁：只點底部「主選單」返回")
         return wait("轉蛋頁：等底部分頁出現")
@@ -410,7 +440,7 @@ def common_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Optional
     if screen == "defeat":
         return defeat_step(items, mem)
     if screen == "retry_offer":
-        tab = find(items, "主選單", y0=0.90)
+        tab = home_tab(items, mem)
         return tap(tab, "再挑戰畫面：只點底部「主選單」（不點再挑戰、不點 OK）") if tab else \
             stop("再挑戰畫面：沒有底部「主選單」可以離開，不點、停止")
     if screen == "box_full":
@@ -803,7 +833,7 @@ def menu_other_step(items: List[Item], mem: Dict[str, Any]) -> Action:
     if mem["menu_other_n"] < 10:
         return wait("其他選單頁：先等（可能是過場）")
     mem["menu_other_n"] = 0
-    return tap(find(items, "主選單", y0=0.90) or (0.09, 0.99), "其他選單頁停太久：回主選單")
+    return tap(home_tab(items, mem, (0.09, 0.99)), "其他選單頁停太久：回主選單")
 
 
 # ---------- 房主：沒有 SHORT CUT 時自己從「冒險」找時之間 壹（2026-11-21 使用者在 iPad 示範，fixtures/bond/host_nav） ----------
@@ -916,8 +946,8 @@ def host_step(screen: str, items: List[Item], mem: Dict[str, Any], expected_join
             HOST_NAV["shortcut_bad"] = True
             mem["no_shortcut_n"] = 0
             hm = find(items, "主選單", y0=0.90)
-            # 底部分頁要點標籤上方的圖示（標籤字點了沒反應，AGENTS 第 5 節）
-            return tap((hm["x"] if hm else 0.09, 0.95), f"選擇隊伍：關卡不是時之間 壹（{quest_title(items)}），回主選單改走冒險")
+            # 底部分頁要點標籤上方的圖示（標籤字點了沒反應，AGENTS 第 5 節）；y 每台不同（tab_bar：iPhone 7／8 0.95、XS 0.909）
+            return tap((hm["x"] if hm else 0.09, tab_bar(mem_dev(mem))[0]), f"選擇隊伍：關卡不是時之間 壹（{quest_title(items)}），回主選單改走冒險")
         if has(items, "時之間", exact=False) and not quest_is_target(items):
             mem["no_one_n"] = mem.get("no_one_n", 0) + 1
             if mem["no_one_n"] < 5:
@@ -1051,9 +1081,19 @@ def deduce_slots(names: Dict[int, str], role_names: Dict[str, str], players: int
     return {r: v for r, v in out.items() if v}
 
 
-def header_name(items: List[Item]) -> Optional[str]:
-    """選單頁左上角的玩家暱稱（募集名單等頁面的頂部列，y≈0.09）。"""
+# 暱稱的後備帶（只給列在這裡的裝置）：iPhone XS 的暱稱比較低（2026-12-16 tools/fixtures/xs_1216 都是 y 0.1105；「體力」0.134）。
+# 其他裝置不能用：iPhone 8 的體力倒數「1:09」在 y 0.113、主手機稱號下面的「K.L」在 0.1117，暱稱沒讀到時會被當成暱稱（2026-12-16 審查）
+HEADER_FALLBACK = {"iphonexs": (0.11, 0.115)}
+
+
+def header_name(items: List[Item], dev: Optional[str] = None) -> Optional[str]:
+    """選單頁左上角的玩家暱稱（募集名單等頁面的頂部列，y≈0.09）。
+    dev 是 HEADER_FALLBACK 的裝置時，原本的 0.07～0.11 一個字都沒有才看後備帶（0.11 < y ≤ 0.115）；
+    dev 沒給或是其他裝置＝舊行為（只看 0.07～0.11）。"""
     c = [i for i in items if 0.07 <= i["y"] <= 0.11 and i["x"] < 0.35]
+    fb = HEADER_FALLBACK.get(dev or "")
+    if not c and fb:
+        c = [i for i in items if fb[0] < i["y"] <= fb[1] and i["x"] < 0.35]
     return norm(c[0]["text"]) if c else None
 
 

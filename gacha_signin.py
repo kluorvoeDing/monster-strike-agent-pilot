@@ -42,8 +42,9 @@ STOPFILE = os.path.join(DATA, "gacha_signin.stop")
 ACCOUNTS_JSON = os.path.join(MSCTL_DIR, "accounts.json")
 TW = datetime.timezone(datetime.timedelta(hours=8))
 SMALLS = ("iphone8", "iphonexs")      # 2026-12-16 iPhone XS 取代 iPhone 7
-# iPhone XS（375×812）還沒在這支腳本實測、位置沒量（底部分頁 TAB_Y＝0.95，XS 的分頁標籤在 y≈0.943（tools/fixtures/xs_1216/main_menu）找不到就退回 TAB_X 點錯）：
-# 開始前就把 XS 拿掉、不 ssh、不點；其他手機照常。TODO(XS): 用 XS 實機截圖量過再拿掉
+# iPhone XS（375×812）還沒在這支腳本實測：底部分頁已量（S.tab_bar：XS 點 y 0.909、標籤搜尋 y0 0.93，tools/test_xs_layout_nav.py），
+# 但市場圖示比對（gacha_icon.BAND）、禮物箱與任務頁、抽轉蛋都還沒在 XS 看過。
+# 開始前就把 XS 拿掉、不 ssh、不點；其他手機照常。TODO(XS): 整場實跑過再拿掉
 NOT_MEASURED = {"iphonexs": "XS 座標尚未量測：任選徽章簽到只在 iPhone 7／8（375×667）實測過，不能在 iPhone XS 上跑"}
 DEFAULT_GROUPS = ("1 羈絆主力", "2 羈絆養成")
 ROUND_TIMEOUT_S = 180       # 只領徽章
@@ -131,7 +132,7 @@ def claim(groups: List[str], tried: Dict[str, int]) -> Optional[Dict[str, Any]]:
 
 # ---------- 畫面判斷（純函式，tools/test_gacha_signin.py 用示範截圖測） ----------
 IOS_HOME_LABELS = {"時鐘", "工具程式", "檔案", "Sileo", "尋找", "設定", "相機", "照片", "怪物彈珠"}
-TAB_Y = 0.95     # 底部分頁：文字標籤點了沒反應，要點上方圖示（標籤 y≈0.987 − 0.036，AGENTS 第 5 節）
+TAB_Y = 0.95     # 底部分頁：文字標籤點了沒反應，要點上方圖示（標籤 y≈0.987 − 0.036，AGENTS 第 5 節）；iPhone 7／8 的值，每台的值看 S.tab_bar
 TAB_X = {"主選單": 0.09, "轉蛋": 0.58}   # 示範截圖裡的標籤位置
 
 
@@ -152,10 +153,11 @@ def screen_of(items: List[S.Item]) -> str:
     return base
 
 
-def tab(items: List[S.Item], name: str) -> S.Action:
-    it = S.find(items, name, y0=0.95)
+def tab(items: List[S.Item], name: str, dev: Optional[str] = None) -> S.Action:
+    tap_y, y0 = S.tab_bar(dev)        # dev 沒給＝iPhone 7／8（0.95, 0.95）
+    it = S.find(items, name, y0=y0)
     x = it["x"] if it else TAB_X[name]
-    return S.tap((x, TAB_Y), f"底部分頁：{name}")
+    return S.tap((x, tap_y), f"底部分頁：{name}")
 
 
 def signin_step(items: List[S.Item], mem: Dict[str, Any], icon: Optional[tuple] = None) -> S.Action:
@@ -174,7 +176,7 @@ def signin_step(items: List[S.Item], mem: Dict[str, Any], icon: Optional[tuple] 
         mem["promo_back"] = mem.get("promo_back", 0) + 1
         if mem["promo_back"] > 4:
             return S.stop("轉蛋推廣：點了 4 次主選單還回不去")
-        return tab(items, "主選單")
+        return tab(items, "主選單", mem.get("dev"))
     if sc == "home":
         mem.pop("gacha_return", None)
     if sc == "badge_got":
@@ -207,7 +209,7 @@ def signin_step(items: List[S.Item], mem: Dict[str, Any], icon: Optional[tuple] 
             a = RW.draw_step(sc, items, mem, True)     # 徽章 40 個以上：抽保證★6限定（每次 40 個）
             if a:
                 return a
-        return tab(items, "主選單")
+        return tab(items, "主選單", mem.get("dev"))
     if sc == "home" and mem.get("drawing"):
         # 抽完沒回市場、直接回到主選單（2026-11-29 最後一抽 10 個徽章後就是這樣）：確認框已核對過
         # 「任選徽章 N 張、沒有寶珠」，這一抽記為已抽，但徽章數沒辦法再核對
@@ -223,7 +225,7 @@ def signin_step(items: List[S.Item], mem: Dict[str, Any], icon: Optional[tuple] 
         return S.wait(f"抽完 {cost} 個徽章的轉蛋直接回到主選單：記為已抽（徽章數沒核對）")
     if sc == "home":
         mem["seen_home"] = True
-        mem["home_name"] = S.header_name(items) or mem.get("home_name")
+        mem["home_name"] = S.header_name(items, mem.get("dev")) or mem.get("home_name")
         if mem.get("result"):
             return {"kind": "done", "why": f"回到主選單（{mem['result']}）"}
         if mem.get("icon_taps") and mem.get("home_looks", 0) < 3:
@@ -257,7 +259,7 @@ def signin_step(items: List[S.Item], mem: Dict[str, Any], icon: Optional[tuple] 
             if mem["other_looks"] >= 5:
                 if not mem.get("in_market") and not mem.get("result"):
                     mem["result"] = "no_market"
-                return tab(items, "主選單")
+                return tab(items, "主選單", mem.get("dev"))
             return S.wait("選單過場")
         # 還沒點市場圖示就停在別的選單頁（2026-11-07 15:28 帳號 33：登入後自動開「彈珠好手紀錄」，
         # 上面蓋著「確認目前的紀錄吧〔OK〕」）：等幾張還在，就先按說明的 OK，再點底部「主選單」回去
@@ -272,7 +274,7 @@ def signin_step(items: List[S.Item], mem: Dict[str, Any], icon: Optional[tuple] 
             if mem["stray_back"] > 4:
                 return S.stop("一直停在其他選單頁，回不到主選單")
             mem["stray_looks"] = 0
-            return tab(items, "主選單")
+            return tab(items, "主選單", mem.get("dev"))
         return S.wait("選單過場")
     if sc == "ios_home":
         # 遊戲還沒開起來：不能點中央（會點到別的 App）
@@ -292,7 +294,7 @@ def signin_step(items: List[S.Item], mem: Dict[str, Any], icon: Optional[tuple] 
 
 # ---------- 執行 ----------
 def run_account(dev, rec: Dict[str, Any]) -> str:
-    mem: Dict[str, Any] = {"tiers": draw_tiers()}
+    mem: Dict[str, Any] = {"tiers": draw_tiers(), "dev": dev.name}   # dev：底部分頁位置每台不同（S.tab_bar）
     t0 = time.time()
     unknown = 0
     last_tap, same_tap, last_txt = None, 0, None
@@ -362,7 +364,7 @@ def run_account(dev, rec: Dict[str, Any]) -> str:
 
 def run_rewards(dev, rec: Dict[str, Any]) -> None:
     """簽到回到主選單之後：人氣投票檢查 → 禮物箱 → 任務，最後回主選單（reward_screens）。"""
-    mem: Dict[str, Any] = {}
+    mem: Dict[str, Any] = {"dev": dev.name}     # 底部分頁位置每台不同（reward_screens.tab → S.tab_bar）
     t0 = time.time()
     last_tap, same_tap, last_txt, unknown = None, 0, None, 0
     seen_pages: set = set()
@@ -392,7 +394,7 @@ def run_rewards(dev, rec: Dict[str, Any]) -> None:
                 STOP.set()
             raise RuntimeError(act["why"])
         if k == "done":
-            shown = S.header_name(items)
+            shown = S.header_name(items, dev.name)
             if not (shown and S.name_matches(shown, rec.get("name") or "")):
                 raise RuntimeError(f"領獎完主選單的暱稱（{shown}）不是 {rec.get('name')}，不存回")
             vote_mark(rec, mem.get("vote", "unknown"))

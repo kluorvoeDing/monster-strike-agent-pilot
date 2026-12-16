@@ -165,7 +165,7 @@ def leave_menu(items: List[Item], mem: Dict[str, Any], what: str) -> Action:
     n = mem["menu_n"] = mem.get("menu_n", 0) + 1
     if n % 10:
         return wait("過場中，先等")
-    return tap(find(items, "主選單", y0=0.90) or (0.09, 0.97), f"{what}：停太久，回主選單")
+    return tap(S.home_tab(items, mem, (0.09, 0.97)), f"{what}：停太久，回主選單")
 
 
 def clear_stuck(screen: str, mem: Dict[str, Any]) -> Action:

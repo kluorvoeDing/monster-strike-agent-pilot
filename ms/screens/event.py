@@ -150,6 +150,17 @@ def fix(t: str) -> str:
     return norm(t).translate(_FIX)
 
 
+# 難度名中間的點（2026-12-16 XS「咒眼」：清單「超究極•兵」、幫手頁「超究極 •兵」、隊伍頁「超究極．兵」，同一個難度三種寫法）。
+# 只用在難度比對（difficulty_rows、is_target_page；畫面字和關卡設定兩邊都過一次），不放進 fix()：
+# fix() 也拿來比 list_kw／title_kw，關卡名像「風神與雷神 · 超究極」不能被改掉
+_DIFF_DOTS = re.compile(r"[.．•・·‧･∙⋅](?=.)")   # 只拿掉後面還有字的點：OCR 截斷的「超究極•」不能變成「超究極」
+
+
+def diff_key(t: str) -> str:
+    """難度比對用：fix() 再拿掉中間的點（空白 norm 已經拿掉）。沒有點的難度（究極、超究極、極…）結果和 fix() 一樣。"""
+    return _DIFF_DOTS.sub("", fix(t))
+
+
 def swipe(x1: float, y1: float, x2: float, y2: float, why: str, ms: int = 500) -> Action:
     return {"kind": "swipe", "from": (x1, y1), "to": (x2, y2), "ms": ms, "why": why}
 
@@ -308,13 +319,13 @@ def difficulty_rows(items: List[Item], tgt: Dict[str, Any]) -> List[Item]:
     """展開後的難度列：左邊是難度名，正下方有「消耗」。
     iPad 解析度會把難度名的左邊框讀成字（「介究極」「爪究極」）：沒有完全相同的列時，前面多 1 個字也算，
     但「超／激／轟／爆究極」是別的難度。"""
-    diff = tgt["difficulty"]
+    diff = diff_key(tgt["difficulty"])
     cand = [i for i in items if i["x"] < 0.35 and LIST_Y0 <= i["y"] <= LIST_Y1
             and any("消耗" in norm(c["text"]) and 0.015 <= c["y"] - i["y"] <= 0.05 and c["x"] < 0.35 for c in items)]
-    exact = [i for i in cand if fix(i["text"]) == diff]
+    exact = [i for i in cand if diff_key(i["text"]) == diff]
     if exact or len(diff) < 2:
         return exact
-    return [i for i in cand if len(fix(i["text"])) == len(diff) + 1 and fix(i["text"]).endswith(diff) and fix(i["text"])[0] not in "超激轟爆"]
+    return [i for i in cand if len(diff_key(i["text"])) == len(diff) + 1 and diff_key(i["text"]).endswith(diff) and diff_key(i["text"])[0] not in "超激轟爆"]
 
 
 def open_row(items: List[Item], mem: Dict[str, Any], tgt: Dict[str, Any]) -> Optional[Item]:
@@ -401,7 +412,7 @@ def is_target_page(items: List[Item], tgt: Dict[str, Any]) -> bool:
         return False
     # 難度在標題正下方一行（實測差 0.023～0.032）。前面的屬性圖示會被讀成一個字（2026-11-30 iPad「c 究極」）：
     # 只去掉開頭最多 2 個非中文字，「超究極」「激究極」仍然不算「究極」
-    return any(re.sub(r"^[^\u4e00-\u9fff]{1,2}", "", fix(i["text"])) == tgt["difficulty"] and 0.012 <= i["y"] - t["y"] <= 0.045
+    return any(re.sub(r"^[^\u4e00-\u9fff]{1,2}", "", diff_key(i["text"])) == diff_key(tgt["difficulty"]) and 0.012 <= i["y"] - t["y"] <= 0.045
                and abs(i["x"] - t["x"]) < 0.15 for i in items)
 
 
@@ -473,8 +484,11 @@ def item_afford(items: List[Item], mem: Dict[str, Any], key: str, price: str, so
 # ＝上面量過的那種排法，對不上就不動 HP−10%（只會少點，不會點錯）。寶箱在兩種排法都是第一格 3000。
 ITEM_LAYOUT_SMALL = {"prices": {"chest": "3000", "hp10": "6000"}, "x": {"chest": (0.12, 0.19), "hp10": (0.41, 0.48)}, "max_taps": 1,
                      "sig": {"hp10": ((0.55, 0.63), "2000")}}
+# iPhone XS（2026-12-16 實機 tools/fixtures/xs_1216/event_team_items）：價格字 y 0.7035、x 0.154／0.299／0.445（和 iPhone 7／8 同一組 x），
+# 「持有數：」y 0.6127（17196）、「出擊」y 0.7551（持有數在出擊上方 0.142，落在 WALLET_DY 內），所以直接用 ITEM_LAYOUT_SMALL。
+# 橘框取色（item_selected）只在這張「沒選」的圖驗過讀到關，「已選上」的 XS 畫面還沒有
 ITEM_LAYOUT = {"iphone8": ITEM_LAYOUT_SMALL, "iphone7": ITEM_LAYOUT_SMALL,
-               "iphonexs": ITEM_LAYOUT_SMALL}   # TODO(XS): 複製自 iphone8（main16pm 沒有項目；只用價格字＋x 範圍），需用 XS 實機截圖重量
+               "iphonexs": ITEM_LAYOUT_SMALL}
 
 
 def items_step_layout(items: List[Item], mem: Dict[str, Any], tgt: Dict[str, Any], sortie_y: float,
@@ -799,7 +813,7 @@ def step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Action:
     if screen == "event_list":
         return list_step(items, mem, tgt)
     if screen == "train_list":
-        return tap(find(items, "主選單", y0=0.90) or (0.09, 0.97), "跑到訓練冒險清單：回主選單")
+        return tap(S.home_tab(items, mem, (0.09, 0.97)), "跑到訓練冒險清單：回主選單")
     if screen in ("helper", "team"):
         if T.bonus_subtitle(items):
             return stop(f"進到的關卡像是獎勵關卡（{T.bonus_subtitle(items)['text']}），不打，停止", fatal=True)
@@ -832,6 +846,6 @@ def step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Action:
         ok = ok_button([i for i in items if 0.35 <= i["y"] <= 0.90])
         if ok:
             return tap(ok, "過關後的選單頁彈窗：OK")
-        return tap(find(items, "主選單", y0=0.90) or (0.09, 0.97), "過關後停在其他選單頁：回主選單")
+        return tap(S.home_tab(items, mem, (0.09, 0.97)), "過關後停在其他選單頁：回主選單")
     # 主選單、選擇遊玩類型、戰鬥、結算、各種彈窗：和訓練冒險相同
     return T.step(screen, items, mem)

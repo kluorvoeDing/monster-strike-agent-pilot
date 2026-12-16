@@ -222,7 +222,8 @@ def play_stage(dev: Device, mem_acc: Dict[str, Any], my_name: str, *, screens: A
                                   "account": mem_acc.get("key") or "",        # 帳號：球型跟著帳號的隊伍走（compare_film 用）
                                   "team": str(target.get("team") or "").strip()})   # 關卡指定的隊伍（隊伍頁核對過才會出擊）
     mem: Dict[str, Any] = {"tried": mem_acc.setdefault("tried", []), "acc": mem_acc,
-                           "resume_risk": mem_acc.get("resume_risk", False)}
+                           "resume_risk": mem_acc.get("resume_risk", False),
+                           "dev": dev.name}      # 底部分頁回主選單的點擊位置每台不同（S.home_tab／tab_bar）
     try:
         return _play_stage(dev, mem_acc, mem, rec, my_name, screens, timeout_s, stopped_fn, log_, paused_fn, on_shot, semi_fn)
     finally:
@@ -290,7 +291,7 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
             eyes.away()            # 位置和輪次重新看，不能沿用離開前的
             battle_prev = 0.0
         if screen == "home" and my_name and not mem_acc.get("name_ok"):
-            shown = S.header_name(items)
+            shown = S.header_name(items, dev.name)
             if shown and same_name(shown, my_name):
                 mem_acc["name_ok"] = True
             elif shown:

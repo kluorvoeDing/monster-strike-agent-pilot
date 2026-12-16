@@ -134,9 +134,13 @@ for what, extra in (("跳出「合成嗎？是／否」", [T("要合成嗎？", 
 for what, it in (("「關閉」不在搜尋欄那一排", [dict(i, y=0.6) if i is close_ else i for i in bl[1]["items"]]), ("「關閉」在左邊", [dict(i, x=0.3) if i is close_ else i for i in bl[1]["items"]]),
                  *((f"少了「{t}」", [i for i in bl[1]["items"] if i["text"] != t]) for t in ("怪物箱", "用怪物名稱搜尋", "3432/3450"))):
     check(f"怪物箱清單{what}：照確認框處理", FC.is_ask(M, {"items": it}) and bool(B(it, *CARD, "-")))
-check("其他真實畫面都不會套用（只有怪物箱清單）", [os.path.basename(p) for p in sorted(glob.glob(os.path.join(FX, "**", "*.vision.json"), recursive=True))
-      if isinstance(load(os.path.relpath(p, FX)), list) and FC.search_close(FC.small_items(M if "main16pm" in p else "ipad", load(os.path.relpath(p, FX))))]
-      in (["main16pm_box_list.vision.json", "main16pm_box_list2.vision.json"], ["iphone7_box_list.vision.json", "main16pm_box_list.vision.json", "main16pm_box_list2.vision.json"]))
+# xs_1216/box_list、box_list_scrolled 是 iPhone XS 真實怪物箱清單（搜尋列開著，12/16 截圖），本來就該套用；
+# 同資料夾的篩選框、進化確認、詳細頁、強化、守護獸都不能套用（由這個全掃描擋）
+_list = ["box/iphone7_box_list.vision.json", "fixed_care/main16pm_box_list.vision.json", "fixed_care/main16pm_box_list2.vision.json",
+         "xs_1216/box_list.vision.json", "xs_1216/box_list_scrolled.vision.json"]
+_hit = [os.path.relpath(p, FX) for p in sorted(glob.glob(os.path.join(FX, "**", "*.vision.json"), recursive=True))
+        if isinstance(load(os.path.relpath(p, FX)), list) and FC.search_close(FC.small_items(M if "main16pm" in p else "ipad", load(os.path.relpath(p, FX))))]
+check("其他真實畫面都不會套用（只有怪物箱清單）", _hit in (_list[1:], _list), _hit)
 
 # ---------- 按鈕字、確認框 ----------
 fuse = head + [T("要將這些怪物合成嗎？", 0.5, 0.40), T("取消", 0.3, 0.60), T("OK", 0.7, 0.60)]

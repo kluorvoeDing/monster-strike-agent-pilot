@@ -75,6 +75,38 @@ for name in ("iphone8", "iphone7"):
     check(f"{name}：±16 一步 → 469 傳 464、501 傳 496", jb.gauge_pull(469)[0] == 464 and jb.gauge_pull(501)[0] == 496,
           (jb.gauge_pull(469), jb.gauge_pull(501)))
     check(f"{name}：gauge.pull 用裝置設定（不管關卡 shot_ms 440）", GA.pull(jb, 440)[0::2] == (480, 485), GA.pull(jb, 440))
+def old_pull(t):
+    """2026-12-16 以前的 JailbreakDevice.gauge_pull（每台都用 JB_STEP_EXTRA_MS），拿來證明 iPhone 7／8 完全沒變。"""
+    k = max(1, round(t / (D.JB_STEP_MS + D.JB_STEP_EXTRA_MS)))
+    return D.JB_STEP_MS * k, round(k * (D.JB_STEP_MS + D.JB_STEP_EXTRA_MS))
+
+
+for name in ("iphone8", "iphone7"):
+    jb = bare(D.JailbreakDevice, name)
+    diff = [t for t in range(1, 2001) if jb.gauge_pull(t) != old_pull(t)]
+    check(f"{name}：沒有 step_extra_ms，1～2000 ms（含 GAUGE_LIMITS 全段）傳的 ms 和估計都和舊算法一模一樣",
+          "step_extra_ms" not in D.GAUGE[name] and not diff, diff[:5])
+xs = bare(D.JailbreakDevice, "iphonexs")
+check("XS：step_extra_ms＝2.65、ms 照 485", D.GAUGE["iphonexs"].get("step_extra_ms") == 2.65 and D.GAUGE["iphonexs"]["ms"] == 485,
+      D.GAUGE["iphonexs"])
+check("XS：目標 460／485／510 → 傳 400／416／432（2026-12-16 實測 19/19 滿格的三個值）",
+      [xs.gauge_pull(t)[0] for t in (460, 485, 510)] == [400, 416, 432], [xs.gauge_pull(t) for t in (460, 485, 510)])
+check("XS：485 估計實際約 485（26 步 × 18.65）", xs.gauge_pull(485)[1] == 485, xs.gauge_pull(485))
+_xs_sent = {xs.gauge_pull(t)[0] for t in range(D.GAUGE_LIMITS[0], D.GAUGE_LIMITS[1] + 1)}
+check(f"XS：上下限 {D.GAUGE_LIMITS} 內每一個目標都只會傳 400／416／432（自動校正怎麼動都不會傳到實測失敗的 480）",
+      _xs_sent == {400, 416, 432}, sorted(_xs_sent))
+check("XS：gauge.pull 用裝置設定（不管關卡 shot_ms 440）→ 傳 416、目標 485", GA.pull(xs, 440) == (416, 485, 485), GA.pull(xs, 440))
+
+
+def map_ok(e):
+    """每步誤差 e 時，460／485／510 是不是照樣對到 25／26／27 步。"""
+    return [max(1, round(t / (D.JB_STEP_MS + e))) for t in (460, 485, 510)] == [25, 26, 27]
+
+
+check("XS：每步誤差 2.546～2.775 都是同一個對應（邊界 510÷27.5−16≈2.5455、460÷24.5−16≈2.7755），2.545／2.776 就不是（2.65 在中間）",
+      map_ok(2.546) and map_ok(2.65) and map_ok(2.775) and not map_ok(2.545) and not map_ok(2.776))
+check("XS：自動校正一步 19，從 485 出發只走得到 466／485／504（各傳 400／416／432）",
+      GA.STEP_MS["iphonexs"] == 19 and [xs.gauge_pull(t)[0] for t in (485 - 19, 485, 485 + 19)] == [400, 416, 432])
 for name in ("main16pm", "ipad"):
     iu = bare(D.IphoneUseDevice, name, drag_hold_ms=30)
     check(f"{name}：按住 30＋拉 455＝485", iu.gauge_pull(485) == (455, 485) and GA.pull(iu, 440) == (455, 485, 485), iu.gauge_pull(485))

@@ -855,7 +855,7 @@ check("xmas_beast：清單頂端看不到（真實）-> 往下捲", a["kind"] ==
 # 關卡檔指定隊伍4（國王）／隊伍5（女王）、畫面是隊伍3：iPhone 8（XS 還沒量）照書庫那套橫向滑（不是出擊）；換到後連續兩張都對才出擊；其他裝置停
 from bond_devices import PROFILES as _PF  # noqa: E402
 _sw = _PF["iphone8"]["library"]["team_swipe"]
-# 2026-12-16 iPhone XS 取代 iPhone 7：XS 的 team_swipe 還沒量，不列進 TEAM_SWIPE_DEVICES（XS＋A28 的反向案例在下面）
+# 2026-12-16 iPhone XS 取代 iPhone 7：XS 的 team_swipe 已量（devices.py，tools/test_xs_layout_nav.py），等整場實跑後才列進 TEAM_SWIPE_DEVICES（XS＋A28 的反向案例在下面）
 check("farm_event：只有 iPhone 8＋A28 會把 team_swipe 交給活動隊伍頁，名單裡每台都有量過的 team_swipe", FE.TEAM_SWIPE_DEVICES == ("iphone8",)
       and FE.TEAM_SWIPE_ACCOUNTS == ("1 羈絆主力/A28 (010160767)",)
       and all(_PF[d]["library"].get("team_swipe") for d in FE.TEAM_SWIPE_DEVICES))

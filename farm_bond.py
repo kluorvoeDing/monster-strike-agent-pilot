@@ -343,7 +343,7 @@ def note_main_joined(mem: Dict[str, Any], screen: str) -> None:
 NAME_BAD_LIMIT = 4
 
 
-def check_name(mem: Dict[str, Any], screen: str, items: List[Dict[str, Any]], my_name: str) -> Optional[str]:
+def check_name(mem: Dict[str, Any], screen: str, items: List[Dict[str, Any]], my_name: str, dev: Optional[str] = None) -> Optional[str]:
     """存回前一定要確定遊戲裡登入的就是認領的帳號（不然存回會把別人的存檔蓋進這個帳號）。
     回傳畫面上的暱稱＝確定不是這個帳號，要停。
     2026-12-03 07:14 B06 在募集名單核對過，07:16 遊戲在手機上被 MSSwitch 換成別的帳號（寶珠 176、階級 73，
@@ -356,7 +356,7 @@ def check_name(mem: Dict[str, Any], screen: str, items: List[Dict[str, Any]], my
         return None
     if screen != "room_list":
         return None
-    shown = S.header_name(items)
+    shown = S.header_name(items, dev)
     if not shown:
         return None
     if len(S.norm(shown)) < min(len(S.norm(my_name)), 4):
@@ -525,7 +525,8 @@ def new_eyes(dev_name: str) -> Any:
 
 def play_round(dev: Device, role: str, slots: List[int], expected_joiners: int = 0, my_name: str = "") -> Dict[str, Any]:
     """從目前畫面一路走到「打完回主選單」。回傳這一場的摘要。失敗丟 RoundFailed。"""
-    mem: Dict[str, Any] = {"eyes": new_eyes(dev.name), "rec": shot_log.Recorder(dev, "bond", 4, log, images=False)}
+    mem: Dict[str, Any] = {"eyes": new_eyes(dev.name), "rec": shot_log.Recorder(dev, "bond", 4, log, images=False),
+                           "dev": dev.name}      # 底部分頁回主選單的點擊位置每台不同（S.home_tab／tab_bar）
     try:
         return _play_round(dev, role, slots, expected_joiners, my_name, mem)
     finally:
@@ -554,7 +555,7 @@ def _play_round(dev: Device, role: str, slots: List[int], expected_joiners: int,
         if screen == "info_popup":
             items = popup_ok_zoom(dev, items)
         if role == "small" and my_name:
-            bad = check_name(mem, screen, items, my_name)
+            bad = check_name(mem, screen, items, my_name, dev.name)
             if bad:
                 dev.keep("wrong_account")
                 raise RoundFailed(f"登入的帳號不是 {my_name}（畫面是 {bad}）")

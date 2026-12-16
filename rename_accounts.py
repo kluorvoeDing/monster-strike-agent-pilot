@@ -75,7 +75,8 @@ def load_plan() -> List[Dict[str, str]]:
 
 
 # ---------- 鍵盤（iPhone 7／8 的 375×667，2026-11-07 截圖量的位置，螢幕比例） ----------
-# iPhone XS（375×812）的鍵盤位置不同、還沒量：main() 一開始就拒絕 iphonexs（不猜座標）。TODO(XS): 用 XS 實機截圖量鍵盤位置
+# iPhone XS（375×812）的位置 2026-12-16 已實機量好（LAYOUT["iphonexs"]，tools/fixtures/xs_1216/rename_*，tools/test_xs_rename.py），
+# 但還沒整場實跑過：main() 仍拒絕 iphonexs，實跑一次確認後才從 NOT_MEASURED 拿掉
 NOT_MEASURED = {"iphonexs": "XS 座標尚未量測：改暱稱的鍵盤位置只量過 iPhone 7／8（375×667），不能在 iPhone XS 上跑"}
 KEY_ROWS = {0.721: "qwertyuiop", 0.801: "asdfghjkl", 0.881: "zxcvbnm"}
 KEY_X = {0.721: [0.048, 0.148, 0.252, 0.351, 0.450, 0.548, 0.649, 0.748, 0.850, 0.949],
@@ -90,24 +91,70 @@ MODE_KEY = (0.063, 0.963)            # 「123」或「ABC」
 DONE_KEY = (0.877, 0.963)            # 「done／完成」：收起鍵盤（鍵盤開著時按 OK 只會收鍵盤，2026-11-07 17:45 實測）
 PENCIL_CARD_ROW = (0.921, 0.585)     # 彈珠好手頁：名字列右上的鉛筆
 PENCIL_NAME_GAP = 0.04               # 變更情報頁：鉛筆在名字文字左緣再往左 0.04（示範：文字左緣 0.32 → 鉛筆 0.28）
-TAB_Y = 0.95                         # 底部分頁：點圖示（標籤 y − 0.036）
+TAB_Y = 0.95                         # 底部分頁：點圖示（標籤 y − 0.036）；iPhone 7／8 的值，每台的值看 S.tab_bar（mem["dev"]）
+
+# 每台的位置（螢幕比例）。iphone8＝上面的常數原封不動；沒列的裝置（iphone7、None）也用 iphone8（同 S.tab_bar 的慣例）。
+_L8: Dict[str, Any] = {
+    "key_rows": KEY_ROWS, "key_x": KEY_X, "digit_x": DIGIT_X, "digit_y": 0.721,
+    "shift": SHIFT, "backspace_en": BACKSPACE_EN, "backspace_zy": BACKSPACE_ZY,
+    "globe": GLOBE, "mode_key": MODE_KEY, "done_key": DONE_KEY,
+    "kb_bottom_y": 0.94,                 # keyboard_kind：只看這條線以下的字（space／done／ABC／空格／完成）
+    "field_band": (0.465, 0.515),        # field_text：輸入框的字
+    "field_tap": (0.45, 0.489),          # 點輸入框
+    "ok_band": (0.52, 0.59),             # 找「OK」
+    "pencil_card_row": PENCIL_CARD_ROW,
+    "name_band": (0.29, 0.35),           # 變更情報頁：名字文字的 y 範圍
+    "pencil_fallback": (0.28, 0.319),    # 名字沒讀到時的鉛筆
+    "player_tab_fallback": (0.168, 0.262),
+    "shift_first": False,                # iPhone 7／8 空框會自動大寫：不先按 Shift
+}
+# iPhone XS 2026-12-16 實機量（英文鍵盤沒有預測列；tools/fixtures/xs_1216/rename_*、scratchpad taps.log）：
+# 變更暱稱框：輸入框中心 (0.45, 0.434)、y 0.415～0.453；OK 中心 (0.498, 0.487)、y 0.468～0.505
+# ——iPhone 8 的「點輸入框」(0.45, 0.489) 在 XS 上正好是 OK，field_text 的 0.465～0.515 在 XS 也會讀到「OK.」。
+# 鍵盤底列（123／space／done）y 0.877～0.883；注音的刪除鍵比英文低。空框不會自動大寫：大寫要先按 Shift。
+_LXS: Dict[str, Any] = {
+    "key_rows": {0.677: "qwertyuiop", 0.744: "asdfghjkl", 0.810: "zxcvbnm"},
+    "key_x": {0.677: [0.049, 0.150, 0.250, 0.350, 0.450, 0.550, 0.650, 0.750, 0.850, 0.950],
+              0.744: [0.099, 0.199, 0.299, 0.399, 0.500, 0.600, 0.700, 0.800, 0.900],
+              0.810: [0.199, 0.299, 0.399, 0.500, 0.600, 0.700, 0.800]},
+    "digit_x": [0.049, 0.150, 0.250, 0.350, 0.450, 0.550, 0.650, 0.750, 0.850, 0.950], "digit_y": 0.677,
+    "shift": (0.064, 0.810), "backspace_en": (0.934, 0.810), "backspace_zy": (0.954, 0.828),
+    "globe": (0.110, 0.951), "mode_key": (0.124, 0.877), "done_key": (0.875, 0.877),
+    "kb_bottom_y": 0.86,
+    "field_band": (0.41, 0.46),
+    "field_tap": (0.45, 0.434),
+    "ok_band": (0.47, 0.51),
+    "pencil_card_row": (0.921, 0.511),
+    "name_band": (0.275, 0.32),          # 名字 y 0.295；上面 0.262 是稱號的鉛筆、下面 0.346 是「變更稱號」，都不能選
+    "pencil_fallback": (0.281, 0.293),
+    "player_tab_fallback": (0.168, 0.248),   # XS 彈珠好手卡上「彈珠好手」分頁標籤 y 0.248（rename_player_card）；只在 OCR 沒讀到時用
+    "shift_first": True,
+}
+LAYOUT: Dict[str, Dict[str, Any]] = {"iphone8": _L8, "iphonexs": _LXS}
 
 
-def key_pos(ch: str) -> Optional[tuple]:
+def layout(dev: Optional[str] = None) -> Dict[str, Any]:
+    """這台的改暱稱位置；dev 沒給或沒列＝iPhone 7／8。"""
+    return LAYOUT.get(dev or "", _L8)
+
+
+def key_pos(ch: str, dev: Optional[str] = None) -> Optional[tuple]:
+    L = layout(dev)
     c = ch.lower()
-    for y, row in KEY_ROWS.items():
+    for y, row in L["key_rows"].items():
         if c in row:
-            return KEY_X[y][row.index(c)], y
+            return L["key_x"][y][row.index(c)], y
     return None
 
 
-def digit_pos(ch: str) -> tuple:
-    return DIGIT_X[(int(ch) - 1) % 10], 0.721
+def digit_pos(ch: str, dev: Optional[str] = None) -> tuple:
+    L = layout(dev)
+    return L["digit_x"][(int(ch) - 1) % 10], L["digit_y"]
 
 
-def keyboard_kind(items: List[S.Item]) -> Optional[str]:
+def keyboard_kind(items: List[S.Item], dev: Optional[str] = None) -> Optional[str]:
     """zy＝注音、letters＝英文字母頁、digits＝數字頁、None＝沒有鍵盤。"""
-    bottom = [S.norm(i["text"]) for i in items if i["y"] > 0.94]
+    bottom = [S.norm(i["text"]) for i in items if i["y"] > layout(dev)["kb_bottom_y"]]
     if "空格" in bottom or "完成" in bottom:
         return "zy"
     if "space" in [b.lower() for b in bottom] or "done" in [b.lower() for b in bottom]:
@@ -130,9 +177,10 @@ def same_name(shown: str, want: str) -> bool:
     return True
 
 
-def field_text(items: List[S.Item]) -> str:
-    """「變更暱稱」輸入框裡目前的字（框在 y≈0.489）。"""
-    c = [i for i in items if 0.465 <= i["y"] <= 0.515 and i["x"] < 0.8]
+def field_text(items: List[S.Item], dev: Optional[str] = None) -> str:
+    """「變更暱稱」輸入框裡目前的字（iPhone 7／8 框在 y≈0.489，XS 在 0.434）。"""
+    y0, y1 = layout(dev)["field_band"]
+    c = [i for i in items if y0 <= i["y"] <= y1 and i["x"] < 0.8]
     return S.norm(c[0]["text"]) if c else ""
 
 
@@ -153,15 +201,16 @@ def screen_of(items: List[S.Item]) -> str:
     return base
 
 
-def tab(items: List[S.Item], name: str, x_default: float) -> S.Action:
-    it = S.find(items, name, y0=0.95)
-    return S.tap((it["x"] if it else x_default, TAB_Y), f"底部分頁：{name}")
+def tab(items: List[S.Item], name: str, x_default: float, dev: Optional[str] = None) -> S.Action:
+    tap_y, y0 = S.tab_bar(dev)        # dev 沒給＝iPhone 7／8（0.95, 0.95）
+    it = S.find(items, name, y0=y0)
+    return S.tap((it["x"] if it else x_default, tap_y), f"底部分頁：{name}")
 
 
 def rename_step(items: List[S.Item], mem: Dict[str, Any], new: str) -> S.Action:
     sc = screen_of(items)
     mem["screen"] = sc
-    header = S.header_name(items)
+    header = S.header_name(items, mem.get("dev"))
     if header:
         mem["header"] = header
     renamed = bool(header and same_name(header, new))
@@ -181,26 +230,28 @@ def rename_step(items: List[S.Item], mem: Dict[str, Any], new: str) -> S.Action:
         mem["player_taps"] = mem.get("player_taps", 0) + 1
         if mem["player_taps"] > 4:
             return S.stop("點了 4 次「彈珠好手」都沒進去")
-        return tab(items, "彈珠好手", 0.915)
+        return tab(items, "彈珠好手", 0.915, mem.get("dev"))
 
     if sc in ("player_card", "player_other", "player_edit", "name_dialog"):
         mem["seen_home"] = True
         if mem.get("renamed"):
-            return tab(items, "主選單", 0.087)          # 改好了：變更暱稱框不會自己關，直接點底部「主選單」回去（示範也是這樣）
+            return tab(items, "主選單", 0.087, mem.get("dev"))          # 改好了：變更暱稱框不會自己關，直接點底部「主選單」回去（示範也是這樣）
+    L = layout(mem.get("dev"))
     if sc == "player_other":
         b = S.find(items, "彈珠好手", y0=0.24, y1=0.29)
-        return S.tap(b or (0.168, 0.262), "彈珠好手頁：切到「彈珠好手」分頁")
+        return S.tap(b or L["player_tab_fallback"], "彈珠好手頁：切到「彈珠好手」分頁")
     if sc == "player_card":
         mem["pencil1"] = mem.get("pencil1", 0) + 1
         if mem["pencil1"] > 4:
             return S.stop("名字列的鉛筆點了 4 次都沒進到變更情報")
-        return S.tap(PENCIL_CARD_ROW, "彈珠好手卡：名字列右上的鉛筆")
+        return S.tap(L["pencil_card_row"], "彈珠好手卡：名字列右上的鉛筆")
     if sc == "player_edit":
         mem["pencil2"] = mem.get("pencil2", 0) + 1
         if mem["pencil2"] > 4:
             return S.stop("名字旁的鉛筆點了 4 次都沒打開變更暱稱")
-        row = next((i for i in items if 0.29 <= i["y"] <= 0.35 and 0.3 <= i["x"] <= 0.75), None)
-        x, y = (row["x"] - row.get("w", 0.2) / 2 - PENCIL_NAME_GAP, row["y"]) if row else (0.28, 0.319)
+        ny0, ny1 = L["name_band"]
+        row = next((i for i in items if ny0 <= i["y"] <= ny1 and 0.3 <= i["x"] <= 0.75), None)
+        x, y = (row["x"] - row.get("w", 0.2) / 2 - PENCIL_NAME_GAP, row["y"]) if row else L["pencil_fallback"]
         return S.tap((max(0.25, min(x, 0.31)), y), "變更情報：名字旁的鉛筆")
     if sc == "name_dialog":
         return type_step(items, mem, new)
@@ -211,7 +262,7 @@ def rename_step(items: List[S.Item], mem: Dict[str, Any], new: str) -> S.Action:
         return S.stop("遊戲一直沒有開起來") if mem["ios_looks"] >= 20 else S.wait("遊戲還沒開起來")
     if mem.get("gacha_return") and sc not in ("gacha_promo",):
         mem["promo_back"] = mem.get("promo_back", 0) + 1
-        return S.stop("轉蛋推廣：回不到主選單") if mem["promo_back"] > 4 else tab(items, "主選單", 0.087)
+        return S.stop("轉蛋推廣：回不到主選單") if mem["promo_back"] > 4 else tab(items, "主選單", 0.087, mem.get("dev"))
     if sc == "title":
         return S.tap((0.5, 0.55), "標題畫面：點一下開始")
     if sc in ("blank", "unknown") and not mem.get("seen_home"):
@@ -226,7 +277,7 @@ def rename_step(items: List[S.Item], mem: Dict[str, Any], new: str) -> S.Action:
                 mem["stray_ok"] = mem.get("stray_ok", 0) + 1
                 return S.tap(b, "其他選單頁的說明：OK")
             mem["stray_back"] = mem.get("stray_back", 0) + 1
-            return S.stop("一直停在其他選單頁") if mem["stray_back"] > 4 else tab(items, "主選單", 0.087)
+            return S.stop("一直停在其他選單頁") if mem["stray_back"] > 4 else tab(items, "主選單", 0.087, mem.get("dev"))
         return S.wait("選單過場")
     a = S.common_step(sc, items, mem)
     return a or S.wait(f"等畫面（{sc}）")
@@ -234,12 +285,15 @@ def rename_step(items: List[S.Item], mem: Dict[str, Any], new: str) -> S.Action:
 
 def type_step(items: List[S.Item], mem: Dict[str, Any], new: str) -> S.Action:
     """「變更暱稱」框：輸入框 → 英文鍵盤 → 清空 → 逐字打 → 核對 → OK。每一步都看畫面再決定。"""
-    kb = keyboard_kind(items)
-    text = field_text(items)
+    dev = mem.get("dev")
+    L = layout(dev)
+    kb = keyboard_kind(items, dev)
+    text = field_text(items, dev)
     mem["type_n"] = mem.get("type_n", 0) + 1
     if mem["type_n"] > 60:
         return S.stop("打字超過 60 步還沒打好")
-    ok = S.find(items, "OK", y0=0.52, y1=0.59) or next((i for i in items if S.norm(i["text"]).upper().startswith("OK") and 0.52 < i["y"] < 0.59), None)
+    oy0, oy1 = L["ok_band"]
+    ok = S.find(items, "OK", y0=oy0, y1=oy1) or next((i for i in items if S.norm(i["text"]).upper().startswith("OK") and oy0 < i["y"] < oy1), None)
     if mem.get("ok_tapped"):
         mem["after_ok"] = mem.get("after_ok", 0) + 1
         if mem["after_ok"] == 6 and ok and same_name(text, new) and mem.get("ok_taps", 0) < 2:
@@ -253,7 +307,7 @@ def type_step(items: List[S.Item], mem: Dict[str, Any], new: str) -> S.Action:
             mem["done_taps"] = mem.get("done_taps", 0) + 1
             if mem["done_taps"] > 3:
                 return S.stop("鍵盤收不起來")
-            return S.tap(DONE_KEY, "名字打好了，先收起鍵盤")
+            return S.tap(L["done_key"], "名字打好了，先收起鍵盤")
         if not ok:
             return S.wait("名字打好了，找 OK")
         mem["ok_tapped"] = True
@@ -263,14 +317,16 @@ def type_step(items: List[S.Item], mem: Dict[str, Any], new: str) -> S.Action:
         mem["field_taps"] = mem.get("field_taps", 0) + 1
         if mem["field_taps"] > 4:
             return S.stop("點輸入框 4 次都沒出現鍵盤")
-        return S.tap((0.45, 0.489), "變更暱稱：點輸入框")
+        return S.tap(L["field_tap"], "變更暱稱：點輸入框")
     if kb == "zy":
         if text:
-            return {"kind": "hold", "x": BACKSPACE_ZY[0], "y": BACKSPACE_ZY[1], "ms": 2500, "why": "注音鍵盤：按住刪除鍵清掉舊名字"}
+            mem.pop("shift_at", None)
+            bz = L["backspace_zy"]
+            return {"kind": "hold", "x": bz[0], "y": bz[1], "ms": 2500, "why": "注音鍵盤：按住刪除鍵清掉舊名字"}
         mem["globe"] = mem.get("globe", 0) + 1
         if mem["globe"] > 4:
             return S.stop("切了 4 次輸入法都不是英文鍵盤")
-        return S.tap(GLOBE, "切換輸入法（要英文鍵盤）")
+        return S.tap(L["globe"], "切換輸入法（要英文鍵盤）")
     # 英文或數字鍵盤
     want_prefix_ok = text and all(same_name(text[:k], new[:k]) for k in range(1, len(text) + 1)) and len(text) < len(new)
     if text and not want_prefix_ok:
@@ -280,25 +336,33 @@ def type_step(items: List[S.Item], mem: Dict[str, Any], new: str) -> S.Action:
             if mem["case_fix"] > 3:
                 return S.stop("大寫字母一直打不出來")
             # 輸入框空著時 iOS 可能已經自動大寫，按 Shift 反而變小寫：第 1 次修正按 Shift，第 2 次不按，輪流試
-            mem["need_shift"] = mem["case_fix"] % 2 == 1
-            return S.tap(BACKSPACE_EN, "刪掉大小寫不對的字")
+            # （XS 空框不會自動大寫：每次都按 Shift）
+            mem["need_shift"] = True if L["shift_first"] else mem["case_fix"] % 2 == 1
+            mem.pop("shift_at", None)
+            return S.tap(L["backspace_en"], "刪掉大小寫不對的字")
         mem["clears"] = mem.get("clears", 0) + 1
         if mem["clears"] > 4:
             return S.stop(f"輸入框一直清不乾淨（{text}）")
-        return {"kind": "hold", "x": BACKSPACE_EN[0], "y": BACKSPACE_EN[1], "ms": 2500, "why": f"按住刪除鍵清掉「{text}」"}
+        mem.pop("shift_at", None)
+        be = L["backspace_en"]
+        return {"kind": "hold", "x": be[0], "y": be[1], "ms": 2500, "why": f"按住刪除鍵清掉「{text}」"}
     ch = new[len(text)]
     if ch.isdigit():
         if kb != "digits":
-            return S.tap(MODE_KEY, "切到數字鍵盤（123）")
-        x, y = digit_pos(ch)
+            return S.tap(L["mode_key"], "切到數字鍵盤（123）")
+        x, y = digit_pos(ch, dev)
         return S.tap((x, y), f"打「{ch}」")
     if kb != "letters":
-        return S.tap(MODE_KEY, "切回字母鍵盤（ABC）")
-    pos = key_pos(ch)
+        return S.tap(L["mode_key"], "切回字母鍵盤（ABC）")
+    pos = key_pos(ch, dev)
     if not pos:
         return S.stop(f"不會打這個字：{ch}（新暱稱只能用英文字母和數字）")
-    if mem.pop("need_shift", False) and ch.isupper():
-        return S.tap(SHIFT, "按 Shift（要大寫）")
+    need = mem.pop("need_shift", False)          # 照舊：不管這個字是不是大寫都拿掉
+    # XS（shift_first）空框不會自動大寫：每個大寫字母先按一次 Shift；shift_at 記按過的位置，下一張畫面字數沒變就直接打，不會再按一次把 Shift 關掉
+    if ch.isupper() and (need or (L["shift_first"] and mem.get("shift_at") != len(text))):
+        if L["shift_first"]:
+            mem["shift_at"] = len(text)
+        return S.tap(L["shift"], "按 Shift（要大寫）")
     return S.tap(pos, f"打「{ch}」")
 
 
@@ -398,7 +462,7 @@ def mark(row: Dict[str, str], **kw: Any) -> None:
 # ---------- 執行 ----------
 def run_account(dev, row: Dict[str, str]) -> None:
     new = row["新暱稱"]
-    mem: Dict[str, Any] = {}
+    mem: Dict[str, Any] = {"dev": dev.name}     # 底部分頁位置每台不同（S.tab_bar）
     t0 = time.time()
     unknown = 0
     while not STOP.is_set():

@@ -38,7 +38,9 @@ GRADE_RE = re.compile(r"GOOD|GREAT|GREGT|EXCELLENT|PERFE[CG]T|AMAZING|NICE")   #
 HEALTHY = ("HP", "BATTLE")                                  # 這張是戰鬥畫面（不是過場、SS 動畫全蓋住）
 ZOOM_BAND = (0.50, 0.82)                                    # 沒讀到時，這段放大 2 倍再讀一次（只花 Mac 的時間）
 STEP_MS = {"iphone8": D.JB_STEP_MS, "iphone7": D.JB_STEP_MS,   # 校正一步多少：越獄機 16（touch swipe 一格），其他 10
-           "iphonexs": D.JB_STEP_MS}   # TODO(XS): 複製自 iphone8（XS 也走越獄機的 touch swipe；main16pm 沒有項目），需用 XS 實機截圖重量
+           # XS：一格 touch swipe＝16＋step_extra_ms 2.65 ≈ 18.65 的目標 ms，用 19 一步才會真的換一格：
+           # 485 → 466／504 各自傳 400／432（devices.GAUGE["iphonexs"]），從 485 出發只走得到 466／485／504，都在 2026-12-16 實測滿格的 400～432
+           "iphonexs": 19}
 STEP_DEFAULT = 10
 TUNE_FILE = "gauge_tune_{}.json"                            # 每台一個（只有拿著這台裝置鎖的行程會寫），放在 shot_log.DIR（測試會改到暫存資料夾）
 TUNE_N = 3                                                  # 同一個值最近 3 發有 2 發失敗就換

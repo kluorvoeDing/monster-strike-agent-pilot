@@ -633,7 +633,8 @@ def nav_status(screen: str, act: Dict[str, Any], mem: Dict[str, Any], host: bool
 def play_round(dev: Any, acc: Dict[str, Any], key: str) -> str:
     """一台裝置從選單打一場到回選單。回 done／dry（演練完成）；出錯丟 F.RoundFailed。"""
     tgt, host = acc["target"], acc["role"] == "host"
-    mem: Dict[str, Any] = {"acc": acc, "resume_risk": acc.get("resume_risk", False), "seen_home": acc.get("seen_home", False)}
+    mem: Dict[str, Any] = {"acc": acc, "resume_risk": acc.get("resume_risk", False), "seen_home": acc.get("seen_home", False),
+                           "dev": dev.name}      # 底部分頁回主選單的點擊位置每台不同（S.home_tab／tab_bar）
     rec = shot_log.Recorder(dev, tgt.get("id", "?"), len(PARTY), log, meta={"mode": "coop"})
     try:
         return _play_round(dev, acc, key, mem, rec)
@@ -718,7 +719,7 @@ def _play_round(dev: Any, acc: Dict[str, Any], key: str, mem: Dict[str, Any], re
             kept.add("items")
             dev.keep("coop_items")              # 結算最後一頁（怪物掉落、自動合成結果＝目前運氣）
         if acc.get("my_name") and screen in ("home", "room_list"):
-            shown = S.header_name(items)
+            shown = S.header_name(items, dev.name)
             if shown and S.name_matches(shown, acc["my_name"]):
                 acc["name_ok"] = True
             elif shown and not acc.get("name_ok"):

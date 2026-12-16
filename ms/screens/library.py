@@ -4,7 +4,7 @@
 座標是「遊戲畫面座標」。每台裝置的篩選面板、列表、橫幅位置在 bond_devices.PROFILES[裝置]["library"]
 （farm_event 放進 mem["acc"]["lib_layout"]；沒有就停）：主手機沿用 farm_library.py 量過的值，iPhone 7 是 2026-12-02 A28 錄的。
 篩選面板先核對「無陷阱」這個字的位置和表上一樣，才相信表上的按鈕位置（版面不一樣就停，不會取錯顏色、點錯按鈕）。
-陷阱詳情的「?」只在主手機量過（DETAIL_HELP）；其他台遇到有陷阱的關卡就停（篩「無陷阱」時詳情都是「無關卡情報」）。
+陷阱詳情的「?」只在主手機、iPhone XS 量過（DETAIL_HELP）；其他台遇到有陷阱的關卡就停（篩「無陷阱」時詳情都是「無關卡情報」）。
 真實畫面：tools/fixtures/library/*.vision.json（舊主手機截圖用 Mac Vision 重新辨識）、tools/fixtures/library_jb7/（iPhone 7）、
 tools/fixtures/library_ipad/（iPad，2026-12-08）。iPad 的 OCR 常讀錯字（OCR_LOOSE）：只在固定畫面、固定位置放寬，其他裝置照舊精確比對。
 
@@ -28,7 +28,7 @@ from ms.screens import event as E
 from ms.screens import training as T
 from ms.screens.common import Item, Action, find, has, norm, stop, tap, wait
 
-DEVICES = ("main16pm", "iphone8", "ipad")   # 量過位置的裝置。TODO(XS): iPhone XS（2026-12-16 取代 iPhone 7）的書庫位置還沒量（devices.py 的 library 是複製主手機的，back／filter_icon 會盲點），量過再加；iPhone 8 和 iPhone 7 同尺寸，2026-12-02 先沿用 iPhone 7 的位置（「無陷阱」位置對不上就停）；iPad 2026-12-08
+DEVICES = ("main16pm", "iphone8", "ipad")   # 量過位置的裝置。TODO(XS): iPhone XS 的書庫位置（devices.py library、DETAIL_HELP）values measured 12/16, awaiting live run：整場實跑過再加 "iphonexs"（web_console.LIB_DEVICES 同步加；離線測試 tools/test_xs_layout_nav.py 已涵蓋）；iPhone 8 和 iPhone 7 同尺寸，2026-12-02 先沿用 iPhone 7 的位置（「無陷阱」位置對不上就停）；iPad 2026-12-08
 # iPad 截圖縮得小，OCR 常讀錯字（tools/fixtures/library_ipad）：亮橘的「無陷阱」讀成「無降阱」、選單開著讀成「無海阱」，
 # 「決定」讀成「決足」，「選擇遊玩類型」讀成「邋擇遊玩類型」。這些裝置只在該畫面、該位置放寬比對，並多一道「面板變暗就不點」
 OCR_LOOSE = ("ipad",)
@@ -40,7 +40,8 @@ FILTER_NAMES = TRAP_NAMES + (NO_TRAP,)
 LAYOUT_KEYS = ("grid_x", "first_dy", "row_dy", "name_y", "detail_dy", "filter_icon", "traps", "no_trap", "rarity", "luck",
                "diff_dd", "reward_dd", "decide", "back")
 NO_TRAP_TOL = 0.008                       # 「無陷阱」字的位置和表上差多少以內才算同一種版面
-DETAIL_HELP = {"main16pm": (0.86, 0.292)}  # 關卡詳情「關卡情報」旁的「?」（只有主手機量過）
+DETAIL_HELP = {"main16pm": (0.86, 0.292),   # 關卡詳情「關卡情報」旁的「?」（主手機量過）
+               "iphonexs": (0.86, 0.2915)}  # 2026-12-16 XS 實機量（tools/fixtures/xs_1216/lib_detail → lib_legend）
 # 橫幅開著時按左上返回箭頭只會關掉橫幅（位置在 PROFILES 的 back）
 LEGEND_FULL = 3                           # 陷阱詳情一頁約 3 個，滿了可能沒列完
 FIELD_DX = 0.09                           # 初次過關獎勵欄的取色點＝欄位中心左邊 0.09（欄位左邊留白；-0.07 會取到字，混成 (211,153,97)）

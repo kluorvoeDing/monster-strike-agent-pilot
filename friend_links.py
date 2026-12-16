@@ -38,8 +38,9 @@ STOPFILE = os.path.join(DATA, "friend_links.stop")
 ACCOUNTS_JSON = os.path.join(MSCTL_DIR, "accounts.json")
 TW = datetime.timezone(datetime.timedelta(hours=8))
 SMALLS = ("iphone8", "iphonexs")      # 2026-12-16 iPhone XS 取代 iPhone 7
-# iPhone XS（375×812）還沒在這支腳本實測、位置沒量（底部分頁 TAB_Y＝0.95 和確認窗位置都沒在 XS 上看過）：
-# 開始前就把 XS 拿掉、不 ssh、不點；其他手機照常。TODO(XS): 用 XS 實機截圖量過再拿掉
+# iPhone XS（375×812）還沒在這支腳本實測：底部分頁已量（S.tab_bar：XS 點 y 0.909、標籤搜尋 y0 0.93，tools/test_xs_layout_nav.py），
+# 好友申請確認窗有 XS 截圖（xs_1216/friend_req_dialog）但開連結→送出整段還沒在 XS 跑過。
+# 開始前就把 XS 拿掉、不 ssh、不點；其他手機照常。TODO(XS): 整場實跑過再拿掉
 NOT_MEASURED = {"iphonexs": "XS 座標尚未量測：B 系列加好友只在 iPhone 7／8（375×667）實測過，不能在 iPhone XS 上跑"}
 GROUP = "2 羈絆養成"
 ROUND_TIMEOUT_S = 240
@@ -103,7 +104,7 @@ def claim(tried: Dict[str, int]) -> Optional[Dict[str, Any]]:
 
 # ---------- 畫面判斷（純函式，tools/test_friend_links_nav.py 用真實截圖測） ----------
 IOS_HOME_LABELS = {"時鐘", "工具程式", "檔案", "Sileo", "尋找", "設定", "相機", "照片", "怪物彈珠"}
-TAB_Y = 0.95
+TAB_Y = 0.95     # 底部分頁的點擊 y（iPhone 7／8 的值；每台的值看 S.tab_bar，mem["dev"]）
 
 
 def digits(s: str) -> str:
@@ -228,7 +229,7 @@ def link_step(items: List[S.Item], mem: Dict[str, Any]) -> S.Action:
 
     if sc == "home":
         mem["seen_home"] = True
-        mem["home_name"] = S.header_name(items) or mem.get("home_name")
+        mem["home_name"] = S.header_name(items, mem.get("dev")) or mem.get("home_name")
         mem["home_streak"] = mem.get("home_streak", 0) + 1
         if mem["home_streak"] < 2:
             return S.wait("主選單：等畫面停穩再開連結")
@@ -241,8 +242,9 @@ def link_step(items: List[S.Item], mem: Dict[str, Any]) -> S.Action:
         mem["other_looks"] = mem.get("other_looks", 0) + 1
         if mem["other_looks"] > 6:
             return S.stop("一直回不到主選單")
-        it = S.find(items, "主選單", y0=0.95)
-        return S.tap((it["x"] if it else 0.09, TAB_Y), "底部分頁：主選單")
+        tap_y, y0 = S.tab_bar(mem.get("dev"))     # dev 沒給＝iPhone 7／8（0.95, 0.95）
+        it = S.find(items, "主選單", y0=y0)
+        return S.tap((it["x"] if it else 0.09, tap_y), "底部分頁：主選單")
     if sc == "ios_home":
         mem["ios_looks"] = mem.get("ios_looks", 0) + 1
         if mem["ios_looks"] >= 20:
@@ -261,7 +263,7 @@ def link_step(items: List[S.Item], mem: Dict[str, Any]) -> S.Action:
 # ---------- 執行 ----------
 def run_account(dev, rec: Dict[str, Any]) -> List[str]:
     prev = list(load_json(LEDGER, {}).get(rec["path"], {}).get("to", []))
-    mem: Dict[str, Any] = {"skip": prev, "sent": []}
+    mem: Dict[str, Any] = {"skip": prev, "sent": [], "dev": dev.name}   # dev：底部分頁位置每台不同（S.tab_bar）
     rec["_sent"] = mem["sent"]      # 失敗時 on_fail 也記下已送出的對象
     t0 = time.time()
     unknown = 0
