@@ -23,7 +23,7 @@ from ms.core import orbs as orb_ledger
 
 from ms import ROOT as HERE
 TW = datetime.timezone(datetime.timedelta(hours=8))
-SMALLS = ("iphone8", "iphone7")
+SMALLS = ("iphone8", "iphonexs")      # 2026-12-16 iPhone XS 取代 iPhone 7
 PACE_JSON = os.path.join(HERE, "pace.json")       # 每台、每一步目前用的等待秒數（自動調整）
 PACE_LOG = os.path.join(HERE, "pace.jsonl")       # 每次量測一行（tools/pace_report.py 讀）
 

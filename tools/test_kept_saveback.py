@@ -26,6 +26,9 @@ sys.path[:0] = [os.path.join(ROOT, "tools"), ROOT, MSCTL_DIR]
 import no_phone  # noqa: E402
 no_phone.install()
 import msctl as M  # noqa: E402
+# 2026-12-16 iPhone XS 取代 iPhone 7：msctl.PHONES 現在多一台已退役的 iphone7，這支測「兩台小帳」的存回／同步邏輯，所以只留現役的兩台；
+# iphonexs 的 find_data10 關掉（建立 Phone("iphonexs") 才不會真的 ssh 去找遊戲容器；測試不連手機）
+M.PHONES = {_h: dict(_p, find_data10=False) for _h, _p in M.PHONES.items() if _h in ("iphone8", "iphonexs")}
 import devlock  # noqa: E402
 
 assert os.path.dirname(os.path.abspath(M.__file__)) == os.path.abspath(MSCTL_DIR), M.__file__
@@ -200,7 +203,7 @@ r = p.switch(B)
 check("換 B：沒有停，換好了", (r, get(p.data10), get(p.state)), (False, f"{B} 存好的", B))
 check("A 的帳號資料夾是遊戲自己改過的那一份（先存回了）", get(p.folder(A)), "放著幾小時遊戲自己改的")
 check("存回前有備份 A 原本存好的", "打完" in [get(os.path.join(M.BACKUP, f)) for f in os.listdir(M.BACKUP) if "存回前" in f and "A03" in f], True)
-check("A 記成「這台 → 另一台」待同步", pending(), [(A, "iphone8", "iphone7")])
+check("A 記成「這台 → 另一台」待同步", pending(), [(A, "iphone8", "iphonexs")])
 check("kept 紀錄刪掉了", os.path.exists(p.kept_file), False)
 check("日誌有一行說明", [x for x in LOGS if "遊戲沒關過、同一個帳號" in x], [f"遊戲沒關過、同一個帳號（{A}），先存回再換：{B}"])
 i_kill = CMDS.index("KILL")
@@ -210,12 +213,12 @@ check("先關遊戲才存回", i_kill < i_save, True)
 p = kept_phone()
 r = p.switch(A)
 check("同一個帳號超過 3 小時（沒沿用）：一樣先存回，再換進同一個帳號", (r, get(p.folder(A)), get(p.data10), pending()),
-      (False, "放著幾小時遊戲自己改的", "放著幾小時遊戲自己改的", [(A, "iphone8", "iphone7")]))
+      (False, "放著幾小時遊戲自己改的", "放著幾小時遊戲自己改的", [(A, "iphone8", "iphonexs")]))
 
 p = kept_phone(synced=False)
-check("（前提）存回後還沒同步到另一台：只有「這台 → 另一台」", pending(), [(A, "iphone8", "iphone7")])
+check("（前提）存回後還沒同步到另一台：只有「這台 → 另一台」", pending(), [(A, "iphone8", "iphonexs")])
 r = p.switch(B)
-check("只有「這台 → 另一台」待同步不會擋：先存回再換", (r, get(p.folder(A)), pending()), (False, "放著幾小時遊戲自己改的", [(A, "iphone8", "iphone7")]))
+check("只有「這台 → 另一台」待同步不會擋：先存回再換", (r, get(p.folder(A)), pending()), (False, "放著幾小時遊戲自己改的", [(A, "iphone8", "iphonexs")]))
 
 
 # ---------- 帳號鎖 ----------
@@ -368,7 +371,7 @@ stopped("kept 紀錄是舊格式（沒有記哪一台）", _m15, why='不是這�
 
 
 def _m16(p):
-    edit_kept(p, host="iphone7")
+    edit_kept(p, host="iphonexs")
 
 
 stopped("kept 紀錄是別台寫的", _m16, why='不是這台寫的')
@@ -417,7 +420,7 @@ stopped("沒有帳號記錄（身分不確定）", _m22, why='帳號記錄已經
 
 # ---------- 待同步、帳號資料夾、帳號鎖 ----------
 p = kept_phone()
-M._pending_save([{"account": A, "from": "iphone7", "to": "iphone8"}])
+M._pending_save([{"account": A, "from": "iphonexs", "to": "iphone8"}])
 before = snap(p)
 CMDS.clear()
 try:
@@ -429,14 +432,14 @@ check("要換的帳號在這台是舊的：開頭就照舊停（stale）", (r, w
 
 
 def _m23(p):
-    M._pending_save([{"account": A, "from": "iphone7", "to": "iphone8"}])
+    M._pending_save([{"account": A, "from": "iphonexs", "to": "iphone8"}])
 
 
 stopped("kept 的帳號在這台是舊的（另一台 → 這台待同步）", _m23, why='這台的是舊存檔')
 
 
 def _m24(p):
-    M._pending_save([{"account": A, "from": "iphone7", "to": "iphone8"}, {"account": A, "from": "iphone8", "to": "iphone7"}])
+    M._pending_save([{"account": A, "from": "iphonexs", "to": "iphone8"}, {"account": A, "from": "iphone8", "to": "iphonexs"}])
 
 
 stopped("kept 的帳號兩向都待同步", _m24, why='兩台都有還沒同步的進度')
@@ -459,9 +462,9 @@ stopped("這台最後一次存回之後，另一台同步過這個帳號過來",
 
 
 def _other_thread(p):
-    """同一支程式的另一台（例如 iPhone 7 的執行緒）已經拿著 A、正要換進 A。"""
+    """同一支程式的另一台（例如 iPhone XS 的執行緒）已經拿著 A、正要換進 A。"""
     if not held(A):
-        t = threading.Thread(target=lambda: devlock.lock_account(A, "測試：iPhone 7 執行緒", "iphone7"))
+        t = threading.Thread(target=lambda: devlock.lock_account(A, "測試：iPhone XS 執行緒", "iphonexs"))
         t.start()
         t.join()
 
@@ -471,7 +474,7 @@ check("同一支程式的另一個執行緒拿著 A：鎖還是它的（沒有�
 devlock.unlock_account(A)
 
 HOLDER = subprocess.Popen([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import devlock; "
-                           "print(devlock.lock_account(sys.argv[2], '測試：別的腳本', 'iphone7'), flush=True); sys.stdin.read()",
+                           "print(devlock.lock_account(sys.argv[2], '測試：別的腳本', 'iphonexs'), flush=True); sys.stdin.read()",
                            MSCTL_DIR, A], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=dict(os.environ))
 check("（前提）別的程式拿到 A 的鎖", HOLDER.stdout.readline().strip(), "True")
 stopped("別的程式（另一支腳本）拿著 A 的鎖", lambda p: None, why="拿不到這個帳號的鎖")
@@ -596,7 +599,7 @@ M._pending_save([])
 run(B, win)
 check("（runner）下一次換 B：先存回 A 再換，B 打完", (get(p.folder(A)), get(p.folder(B)), [x for x in RUNLOG if "停止" in x]),
       ("放著幾小時遊戲自己改的", f"{B} 打完", []))
-check("（runner）A 記成待同步", (A, "iphone8", "iphone7") in pending(), True)
+check("（runner）A 記成待同步", (A, "iphone8", "iphonexs") in pending(), True)
 
 # ---------- 拿鎖前後 kept 紀錄換了帳號 ----------
 p = kept_phone()
@@ -618,9 +621,9 @@ p = kept_phone()
 real_kill = p.kill_game
 
 
-def kill_and_sync():          # 關遊戲的這段時間，別的執行緒在另一台存回了 B（記成 iphone7 → iphone8）
+def kill_and_sync():          # 關遊戲的這段時間，別的執行緒在另一台存回了 B（記成 iphonexs → iphone8）
     real_kill()
-    M._pending_save([{"account": B, "from": "iphone7", "to": "iphone8"}])
+    M._pending_save([{"account": B, "from": "iphonexs", "to": "iphone8"}])
 
 
 p.kill_game = kill_and_sync
@@ -633,7 +636,7 @@ except M.PhoneSaveChanged as e:
 check("先存回 A 之後、覆蓋前 B 變成「這台是舊的」：停（stale），B 沒有換上去，遊戲重新打開",
       (r, get(p.data10), get(p.state), "LAUNCH" in CMDS), ("stale", "放著幾小時遊戲自己改的", A, True))
 p = kept_phone(drift=False)
-p.kill_game = lambda: (setattr(p, "open", False), M._pending_save([{"account": B, "from": "iphone7", "to": "iphone8"}]))
+p.kill_game = lambda: (setattr(p, "open", False), M._pending_save([{"account": B, "from": "iphonexs", "to": "iphone8"}]))
 try:
     p.switch(B)
     r = "換了"

@@ -29,7 +29,8 @@ from ms.battle import view as V  # noqa: E402
 TPL_FILE = os.path.join(HERE, "assets", "labels", "badge_w750.npz")
 BADGE_X = (41, 182, 322, 463)        # 四張卡圓牌的中心 x（寬 750）
 # 圓牌在原位時的中心 y（寬 750 的像素）。從畫面底部往上的距離每台不同，直接記每台的值
-BADGE_Y = {"iphone7": 1073, "iphone8": 1073, "ipad": 1023, "main16pm": 1220}
+BADGE_Y = {"iphone7": 1073, "iphone8": 1073, "ipad": 1023, "main16pm": 1220,
+           "iphonexs": 1216}   # 2026-12-16 XS 實機 12 張戰鬥截圖掃 1210～1223：1215～1217 最高（四張 0.958/0.899/0.945/0.958），1220 只剩一半
 PANEL_UP = 96            # 血條面板的黃線在圓牌上面 87～89 px（四台 323 張都一樣），再往上留一點黑邊
 RAISE = 12                           # 浮起來往上移幾 px
 R = 27                               # 圓牌樣板半徑

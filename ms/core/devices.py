@@ -114,6 +114,28 @@ PROFILES = {
                               no_trap=(0.181, 0.572), rarity=(0.148, 0.654), luck=(0.148, 0.731),
                               diff_dd=(0.468, 0.654), reward_dd=(0.781, 0.654), decide=(0.743, 0.816),
                               back=(0.084, 0.156))),
+    # iPhone XS（2026-12-16 取代 iPhone 7 的位置）：越獄、SSH＋msctl；遊戲滿版（沒有黑邊），截圖 1125x2436，縮成寬 750 高 1624，
+    # 和 main16pm（約 1630）同一族、不是 iPhone 7／8（1334）。aspect 是螢幕實際比例 375／812 點（不是量的也不是猜的）；
+    # 要放在 main16pm 之後：view.y_shift／detector.device_of 用圖高認裝置，取最接近的一台。
+    # 其他欄位都還沒用 XS 截圖量過，先照同一族的 main16pm（點擊會照這些位置點，量好前每個用到的地方都要靠畫面文字核對）。
+    "iphonexs": dict(rect=(0.0, 0.0, 1.0, 1.0), aspect=375 / 812,
+                     portrait_y=(0.729, 0.821), name_y=(0.795, 0.825),   # 沿用 main16pm（和 16PM 只差 4 u ≈ 0.0025，2026-12-16 配準），還沒在 XS 實點過
+                     deck_y=(0.725, 0.7265, 0.728),                     # 沿用 main16pm（和 16PM 只差 4 u ≈ 0.0025，2026-12-16 配準），還沒在 XS 實點過
+                     settle=1.5,                                        # 沿用 main16pm；XS 是越獄機，iPhone 8 用 0.6，之後實測再調
+                     # field：2026-12-16 XS 實機戰鬥截圖（A03 訓練冒險 策謀家，縮成寬 750 高 1624）和 main16pm 戰鬥畫面比：血條面板黃線
+                     # 上緣 1127／1131、下緣 1396／1401，turn 圓牌最佳 y 1216／1220（四張都 ≥0.90）；主選單配準也是 XS 高 3～4 u。
+                     # 所以 XS ＝ main16pm 往上 4 u：上下牆 313.1～1087.3 u（H＝1624）。左右牆同 main16pm。牆的位置是推算，沒有球貼牆驗證
+                     field=(0.04667, 0.95333, 0.19280, 0.66952),
+                     ss=dict(ok_y=(0.735, 0.757), tap_y=0.747, x=(0.065, 0.250, 0.440, 0.630), x_tol=0.035),  # 沿用 main16pm（和 16PM 只差 4 u ≈ 0.0025，2026-12-16 配準），還沒在 XS 實點過
+                     # 沿用 main16pm（XS 主選單／戰鬥畫面和 16PM 只差 4 u ≈ 0.0025，2026-12-16 配準），還沒在 XS 實點過。和 main16pm 一樣沒有 team_swipe：隊伍頁名稱不符就停，不換隊
+                     library=dict(grid_x=(0.15, 0.33, 0.51, 0.69, 0.86), first_dy=0.065, row_dy=0.082,
+                                  name_y=(0.335, 0.375), detail_dy=0.011, filter_icon=(0.73, 0.202),
+                                  traps={"重力護罩": (0.181, 0.427), "傷害壁": (0.495, 0.427), "傳送": (0.811, 0.427),
+                                         "地雷": (0.181, 0.469), "板塊": (0.495, 0.469), "魔法陣": (0.811, 0.469),
+                                         "風扇": (0.181, 0.514), "減速壁": (0.495, 0.513), "移轉壁": (0.811, 0.513)},
+                                  no_trap=(0.181, 0.570), rarity=(0.15, 0.635), luck=(0.148, 0.696),
+                                  diff_dd=(0.50, 0.635), reward_dd=(0.79, 0.635), decide=(0.743, 0.764),
+                                  back=(0.08, 0.22))),
 }
 GAME_RECTS = {k: v["rect"] for k, v in PROFILES.items()}
 
@@ -135,7 +157,10 @@ GSHOT_MAX_MS = 1300                  # gshot：有聚能條但一直沒看到滿
 GAUGE = {"iphone8": dict(ms=GAUGE_MS, wait=0.1, win=(0.07, 0.6), auto=False, closed_loop=True),
          "iphone7": dict(ms=GAUGE_MS, wait=0.1, win=(0.07, 0.6), auto=False, closed_loop=True),
          "main16pm": dict(ms=GAUGE_MS, wait=0.0, win=(0.1, 0.4), auto=False),
-         "ipad": dict(ms=GAUGE_MS, wait=0.0, win=(0.1, 0.4), auto=False)}
+         "ipad": dict(ms=GAUGE_MS, wait=0.0, win=(0.1, 0.4), auto=False),
+         # XS 是越獄機（驗證圖走 ~/bin/grab、帶手機上的拍攝時間；拉弓走 touch swipe），wait／win 的意義和 iPhone 7／8 一樣，
+         # 所以照 iPhone 8 的值，不照 main16pm（main16pm 的 win 是「截圖指令整段」）。closed_loop 關：XS 上還沒有 ~/bin/gshot
+         "iphonexs": dict(ms=GAUGE_MS, wait=0.1, win=(0.07, 0.6), auto=False)}   # TODO(XS): 複製自 iphone8（去掉 closed_loop），需用 XS 實機截圖重量
 for _k, _g in GAUGE.items():
     PROFILES[_k]["gauge"] = _g
 # 越獄機 ~/bin/touch swipe（msctl/src/touch.c）：按下 → steps＝ms/16 步、每步 msleep(ms/steps)（整數除法）→ 放開，沒有終點停留。
@@ -371,7 +396,7 @@ class Device:
 
 
 class JailbreakDevice(Device):
-    """越獄小帳手機（iPhone 8／iPhone 7）：SSH 控制，另外負責切換帳號、存回。每台一個 msctl.Phone。"""
+    """越獄小帳手機（iPhone 8／iPhone 7／iPhone XS）：SSH 控制，另外負責切換帳號、存回。每台一個 msctl.Phone。"""
     cheap_look = True   # 截圖走 idevicescreenshot，不經 iphone-use，可以看得比較密
     can_switch = True
 
@@ -389,6 +414,14 @@ class JailbreakDevice(Device):
         """只截圖、不做文字辨識（球在飛的時候找球號用）。存成另一張，不動 last_png。
         超過 timeout 秒就把截圖程序收掉、丟例外（平常 0.6～2.6 秒）；look() 的行為不變。"""
         png = os.path.join(SHOT_DIR, self.name, "fast.png")
+        if getattr(self.m, "grab_shot", False):     # 測試的假手機沒有這個屬性：照 iPhone 7／8
+            # XS 沒有 DDI，不能用 idevicescreenshot：改走手機上的 ~/bin/grab 拍一張全解析度（MS_GRAB_DIV=1，和 look() 的
+            # msctl Phone.shot 同一個解析度），照樣受 timeout 限制（Phone.shot 固定 30 秒，這裡不能用）
+            from PIL import Image
+            raw = subprocess.run(["ssh", "-o", "BatchMode=yes", self.name, "MS_GRAB_DIV=1 ~/bin/grab 0.01 60 -"],
+                                 capture_output=True, check=True, timeout=timeout).stdout
+            Image.fromarray(decode_grab(raw)[1]).save(png)
+            return png
         subprocess.run(["idevicescreenshot", "-u", self.m.udid, png], capture_output=True, check=True, timeout=timeout)
         return png
 
@@ -403,11 +436,16 @@ class JailbreakDevice(Device):
                               "-o", "ServerAliveInterval=3", "-o", "ServerAliveCountMax=2", self.name, f"~/bin/grab {secs:.1f} {fps} -"],
                              stdin=subprocess.DEVNULL, stdout=f, stderr=e)
 
+    def _pt(self, sx: float, sy: float) -> str:
+        """截圖正規化座標 → ~/bin/touch 的點座標字串（單位是這台的點：msctl Phone.points，iPhone 7／8 是 375x667、XS 375x812）。"""
+        pw, ph = getattr(self.m, "points", (375, 667))     # 測試的假手機沒有這個屬性：照 iPhone 7／8
+        return f"{sx * pw:.1f} {sy * ph:.1f}"
+
     def _tap(self, sx: float, sy: float) -> None:
-        self.m.sh(f"~/bin/touch tap {sx * 375:.1f} {sy * 667:.1f}")
+        self.m.sh(f"~/bin/touch tap {self._pt(sx, sy)}")
 
     def _drag(self, s1, s2, ms: int) -> None:
-        self.m.sh(f"~/bin/touch swipe {s1[0] * 375:.1f} {s1[1] * 667:.1f} {s2[0] * 375:.1f} {s2[1] * 667:.1f} {ms}")
+        self.m.sh(f"~/bin/touch swipe {self._pt(*s1)} {self._pt(*s2)} {ms}")
 
     last_gshot: Optional[Dict[str, Any]] = None   # 最近一發聚能閉環的結果（gshot 的 JSON＋via）；給之後寫紀錄用
 
@@ -442,7 +480,7 @@ class JailbreakDevice(Device):
         mx = int(g.get("max_ms") or GSHOT_MAX_MS)
         mv = int(g.get("move_ms") or GSHOT_MOVE_MS)
         fb = min(self._gauge_target(), mx)
-        args = f"{s1[0] * 375:.1f} {s1[1] * 667:.1f} {s2[0] * 375:.1f} {s2[1] * 667:.1f} {mv} {mx} {fb}"
+        args = f"{self._pt(*s1)} {self._pt(*s2)} {mv} {mx} {fb}"
         self.last_gshot = None
         out = self.m.sh(f"if [ -x ~/bin/gshot ]; then ~/bin/gshot shot {args}; echo \"__gshot_rc=$?\"; "
                         f"else echo '{{\"mode\":\"missing\"}}'; fi") or ""
@@ -483,7 +521,9 @@ class JailbreakDevice(Device):
 
     def gauge_snap(self, png: str) -> Dict[str, Any]:
         """手機上的 ~/bin/grab 只拍一張（0.01 秒、每秒 60 張＝剛好 1 張；只讀畫面），帶手機上的拍攝時間。
-        走同一條 SSH（拉弓已經結束，不會互卡）；3 秒拿不到就放棄。半解析度 375×667，OCR 讀得到 FANTASTIC（tools/test_gauge.py）。"""
+        走同一條 SSH（拉弓已經結束，不會互卡）；3 秒拿不到就放棄。半解析度 375×667，OCR 讀得到 FANTASTIC（tools/test_gauge.py）。
+        XS 的 grab 預設也是每點一像素（375×812），同樣是半解析度；用的地方（gauge.bar_state 經 view.load）都先縮放成寬 750，
+        所以不另外指定 MS_GRAB_DIV（全解析度 1125×2436 要傳 5 MB，會拖慢這張驗證圖）。"""
         from PIL import Image
         t0 = time.time()
         raw = subprocess.run(["ssh", "-o", "BatchMode=yes", self.name, "~/bin/grab 0.01 60 -"],
@@ -502,7 +542,7 @@ class JailbreakDevice(Device):
     def hold(self, gx: float, gy: float, ms: int, why: str) -> None:
         sx, sy = self.to_screen(gx, gy)
         self.log(f"[{self.name}] -> hold ({gx:.3f}, {gy:.3f}) {ms}ms {why}")
-        self.m.sh(f"~/bin/touch hold {sx * 375:.1f} {sy * 667:.1f} {ms}")
+        self.m.sh(f"~/bin/touch hold {self._pt(sx, sy)} {ms}")
 
     def open_url(self, url: str, why: str) -> None:
         """在手機上開網址（uiopen；遊戲的好友連結會直接交給遊戲處理）。"""
@@ -691,7 +731,7 @@ def devlock():
 
 def open_device(name: str, log, task: str = "") -> Device:
     """打開一台裝置，並拿這台的裝置鎖。別的腳本在用就丟 devlock.Busy（訊息寫是誰在用）。"""
-    if name not in ("iphone8", "iphone7", "main16pm", "ipad"):
+    if name not in ("iphone8", "iphone7", "iphonexs", "main16pm", "ipad"):
         raise ValueError(name)
     if not task:
         from ms.core import orbs as orb_ledger
@@ -699,7 +739,7 @@ def open_device(name: str, log, task: str = "") -> Device:
     dl = devlock()
     dl.hold_device(name, task)
     try:
-        if name in ("iphone8", "iphone7"):
+        if name in ("iphone8", "iphone7", "iphonexs"):
             return JailbreakDevice(name, log)
         return IphoneUseDevice(name, "default" if name == "main16pm" else "ipad", log)
     except Exception:

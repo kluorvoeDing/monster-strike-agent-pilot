@@ -41,7 +41,7 @@ LOG = os.path.join(DATA, "gacha_signin.log")
 STOPFILE = os.path.join(DATA, "gacha_signin.stop")
 ACCOUNTS_JSON = os.path.join(MSCTL_DIR, "accounts.json")
 TW = datetime.timezone(datetime.timedelta(hours=8))
-SMALLS = ("iphone8", "iphone7")
+SMALLS = ("iphone8", "iphonexs")      # 2026-12-16 iPhone XS 取代 iPhone 7
 DEFAULT_GROUPS = ("1 羈絆主力", "2 羈絆養成")
 ROUND_TIMEOUT_S = 180       # 只領徽章
 DRAW_TIMEOUT_S = 150        # 每抽一次轉蛋多給的時間（B22／B23 示範一抽約 1 分鐘）

@@ -1,7 +1,7 @@
 """
 多台連線周回活動冒險（2026-11-30 怪物彈珠日：讓主帳、副帳運極）。四台一起、不用主手機的三台，或只用兩台小帳。
 
-  python3 farm_coop.py --plan roa:10,maou:5 --host iphone7 --accounts "iphone8=<帳號>,iphone7=<帳號>" [--no-main]
+  python3 farm_coop.py --plan roa:10,maou:5 --host iphonexs --accounts "iphone8=<帳號>,iphonexs=<帳號>" [--no-main]
   python3 farm_coop.py --plan roa:1 --host ipad --accounts ... --dry     演練：開房、全員進房就取消，不開打（順便錄畫面）
   --smalls-only：只用兩台小帳（每人 2 顆球）；加 --dry 就是只演練開房、進房、收房
   停止：touch event.stop（全部立刻停）。暫停：event.pause（這一場打完才停；要好好收工就先暫停、等停下來再按停止）
@@ -56,7 +56,7 @@ from farm_bond import cfg as bond_cfg  # noqa: E402   （只讀設定：房主�
 
 TASK = "活動連線"
 FIXED = ("ipad", "main16pm")                    # 打目前登入的帳號
-SMALLS = ("iphone8", "iphone7")                 # 換進指定的小帳
+SMALLS = ("iphone8", "iphonexs")                # 換進指定的小帳（2026-12-16 iPhone XS 取代 iPhone 7）
 DEVS = FIXED + SMALLS                           # 每一台都可以當房主（房主付體力；小帳的自然體力很多，副帳、主帳不用吃體力罐）
 CFG: Dict[str, str] = {"host": "ipad"}          # 這一次的房主
 PARTY: List[str] = list(DEVS)                   # 這一次參加的裝置（--no-main：不用主手機，三台）
@@ -65,7 +65,7 @@ PRE_TIMEOUT_S = 900         # 進房開打前最多等 15 分鐘（暫停的時�
 HOST_LOBBY_S = 180          # 房主開好房間後最多等其他台 3 分鐘（實測小帳 10 秒內就進房；等太久只會讓手機發燙）
 STRANGER_S = 45             # 房裡人數到了（或太多）、卻不是剛好我們這幾台，超過這麼久＝有別人進來
 FRESH_S = 20                # 「我在房間裡」的回報多久內算數
-ITEM_DEVICES = ("main16pm", "iphone8", "iphone7")   # 房主會調出擊道具的裝置。主手機＝單人同一套；iPhone 7／8 用 E.ITEM_LAYOUT（價格＋位置、每道具每場最多點 1 次）
+ITEM_DEVICES = ("main16pm", "iphone8", "iphonexs")   # 房主會調出擊道具的裝置。主手機＝單人同一套；iPhone 7／8 用 E.ITEM_LAYOUT（價格＋位置、每道具每場最多點 1 次）
                                                    # iPad 不調：道具列有兩個 4200、也沒有選上的真實畫面
 HALT_GRACE_S = 25           # 別台出問題時，已經在房間或剛按開始的裝置再看這麼久：萬一開打了就打完
 # 連點沒進展即停（AGENTS 紅線 5，ms/battle/tap_guard.TapGuard，和單人 loop 同一套）：每台每場一個。
@@ -466,6 +466,8 @@ def board_balls(dev_name: str, seen: Dict[int, Tuple[float, float]], t_cap: floa
     own = {n: (x, y, t_cap, dev_name) for n, (x, y) in seen.items()}
     if len(PARTY) != 2 or dev_name not in SMALLS:
         return own
+    if len({D.PROFILES[d]["aspect"] for d in PARTY}) != 1:
+        return own        # 2026-12-16 iPhone XS（375／812）和 iPhone 8（750／1334）畫面比例不同，球的遊戲座標不能共用
     with _lock:
         for n, b in own.items():
             if n not in BOARD or BOARD[n][2] <= t_cap:
@@ -1196,7 +1198,7 @@ def run_worker(dev: Any, fn: Any, total: int, *a: Any) -> None:
 
 
 def parse_accounts(s: str) -> Dict[str, str]:
-    """"iphone8=<帳號>,iphone7=<帳號>" → 檢查兩台都有、帳號存在、不是同一個。"""
+    """"iphone8=<帳號>,iphonexs=<帳號>" → 檢查兩台都有、帳號存在、不是同一個。"""
     out = {k.strip(): v.strip() for k, _, v in (p.partition("=") for p in s.split(",") if p.strip())}
     known = jload(FE.ACCOUNTS_JSON, {})
     for d in SMALLS:
@@ -1242,7 +1244,7 @@ def main() -> None:
     desc = "、".join(f"{E.STAGES[s]['name']} ×{n}" for s, n in plan)
     began = time.time()
     log(f"===== 活動冒險開始（{len(PARTY)} 台連線{'・演練不開打' if opts['dry'] else ''}）：房主 {host}，{desc}；"
-        f"iphone8 {accounts['iphone8']}、iphone7 {accounts['iphone7']} =====")
+        + "、".join(f"{d} {accounts[d]}" for d in SMALLS) + " =====")
     # 連線要約 10 秒：先寫狀態，指揮艙才看得到「連接中」（2026-11-30 剛按開始沒反應，又被按了停止）
     set_status(coop=True, device=host, state="NAV", run=0, total=len(schedule), stage=plan[0][0],
                name=E.STAGES[plan[0][0]]["name"], devs={d: "連接中" for d in PARTY},

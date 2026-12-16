@@ -910,7 +910,7 @@
     <button type="button" class="dchip" data-d="ipad"><i class="usb"></i>iPad<small></small></button>
     <button type="button" class="dchip" data-d="main16pm"><i class="usb"></i>主手機<small></small></button>
     <button type="button" class="dchip" data-d="iphone8"><i class="usb"></i>iPhone 8<small></small></button>
-    <button type="button" class="dchip" data-d="iphone7"><i class="usb"></i>iPhone 7<small></small></button>
+    <button type="button" class="dchip" data-d="iphonexs"><i class="usb"></i>iPhone XS<small></small></button>
   </span>
   <select class="stage farm-only bat-acc" id="batAcc" title="換進這個小帳打，打完存回並同步；打輸關遊戲、不存回" aria-label="帳號"></select>
   <select class="stage farm-only" id="stageSel" onchange="pickStage(this.value)" title="切換關卡" aria-label="關卡"></select>
@@ -1037,9 +1037,9 @@
             <div class="ev-row" id="coopRow" hidden><span class="lbl">人數</span>
               <span class="seg" id="coopSeg"><button data-c="0">單人</button><button data-c="2" title="只用兩台小帳，每人 2 隻">兩台</button><button data-c="3" title="iPad＋兩台小帳，不用主手機">三台</button><button data-c="4" title="主手機、iPad、兩台小帳">四台</button></span></div>
             <div class="ev-row coop-only" hidden><span class="lbl">房主</span>
-              <span class="seg" id="coopHost"><button data-h="iphone7">iPhone 7</button><button data-h="iphone8">iPhone 8</button><button data-h="ipad">iPad</button><button data-h="main16pm">主手機</button></span></div>
+              <span class="seg" id="coopHost"><button data-h="iphonexs">iPhone XS</button><button data-h="iphone8">iPhone 8</button><button data-h="ipad">iPad</button><button data-h="main16pm">主手機</button></span></div>
             <div class="ev-row coop-only" hidden><span class="lbl">iPhone 8</span><select class="stage" id="coopAcc8" data-d="iphone8" aria-label="iPhone 8 的帳號"></select></div>
-            <div class="ev-row coop-only" hidden><span class="lbl">iPhone 7</span><select class="stage" id="coopAcc7" data-d="iphone7" aria-label="iPhone 7 的帳號"></select></div>
+            <div class="ev-row coop-only" hidden><span class="lbl">iPhone XS</span><select class="stage" id="coopAccXS" data-d="iphonexs" aria-label="iPhone XS 的帳號"></select></div>
             <div class="ev-row coop-only" hidden><span class="lbl">演練</span>
               <label class="switch"><input type="checkbox" id="coopDry" aria-label="演練"><i></i></label><small class="muted">全員進房就取消，不開打</small></div>
             <div class="ev-row keep-row" id="keepRow" hidden title="平常手機上的存檔和上次存回的不一樣就會停下來，不覆蓋也不開打。勾了就用手機上現在的存檔（例如你剛換好的隊伍），主選單的暱稱核對無誤才開打"><span class="lbl">存檔</span>
@@ -1208,7 +1208,7 @@
             <span class="ga-phones" id="trDevs">
             <label class="bd-once"><input type="checkbox" value="ipad" checked> iPad</label>
             <label class="bd-once"><input type="checkbox" value="iphone8" checked> iPhone 8</label>
-            <label class="bd-once" title="長時間跑會嚴重發燙"><input type="checkbox" value="iphone7"> iPhone 7</label>
+            <label class="bd-once" title="還沒在這支腳本實測過"><input type="checkbox" value="iphonexs"> iPhone XS</label>
             <label class="bd-once" title="還沒在這支腳本實測過"><input type="checkbox" value="main16pm"> 主手機</label>
             </span>
             <span class="bd-once ss-pick" title="BOSS 戰 SS 好了就放（這台要量過 SS 位置）；開始時決定，跑的時候不能改">自動 SS<span class="seg ss-seg" id="trSS" role="group" aria-label="自動 SS"><button type="button" data-m="off">不放</button><button type="button" data-m="stage1" title="BOSS 戰第 1 段 OK 亮了就放">1 段</button><button type="button" data-m="stage2" title="只在黃字 OK（第 2 段）或單段 SS 已滿時放（隊伍列連續兩張都看到才點）">2 段</button></span></span>
@@ -1513,7 +1513,7 @@ async function toggleRun() {
 let starting = false;
 async function startRun(keep) {
     const acc = $('batAcc').hidden ? '' : $('batAcc').value;
-    const coop = coopOn() ? {host: coopHostNow(), accounts: {iphone8: $('coopAcc8').value, iphone7: $('coopAcc7').value}, dry: $('coopDry').checked, main: coopN() === 4, two: coopN() === 2} : null;
+    const coop = coopOn() ? {host: coopHostNow(), accounts: {iphone8: $('coopAcc8').value, iphonexs: $('coopAccXS').value}, dry: $('coopDry').checked, main: coopN() === 4, two: coopN() === 2} : null;
     const d = await post('/api/battle/start', {stage: batStage, device: batDev, runs, account: acc, semi: scen === 'semi', ...(coop && {coop}), ...(keep && {keep_phone_save: true})});
     if (!d.ok) { toast((d.msg || '無法開始') + (keep ? '（「沿用手機存檔」已關掉，要用請重新勾）' : '')); return; }
     if (coop) { toast(coop.dry ? '連線演練：全員進房就取消' : `${coopN()} 台連線開始打 ${runs} 場`); return; }
@@ -1598,7 +1598,7 @@ function paintHeader() {
 /* =====================================================================
  * 戰鬥頁第五版：裝置、帳號、活動冒險、攻略（/api/battle/state）
  * ===================================================================== */
-const DEV_NAME = {ipad: 'iPad', main16pm: '主手機', iphone8: 'iPhone 8', iphone7: 'iPhone 7'};
+const DEV_NAME = {ipad: 'iPad', main16pm: '主手機', iphone8: 'iPhone 8', iphonexs: 'iPhone XS'};
 let batDev = store.get('ms_bat_dev', 'main16pm'), batState = null;
 function evRunning() { return !!(batState && batState.event && batState.event.running); }
 function battleBusy() { return running() || evRunning(); }
@@ -1620,11 +1620,11 @@ async function batPoll() {
   paintBattle();
 }
 /* 兩台／三台／四台連線（farm_coop.py）：上方的裝置鍵只用來切換左邊看哪一台。三台＝不用主手機；兩台＝只用小帳 */
-let coopHost = ['ipad', 'main16pm', 'iphone8', 'iphone7'].includes(store.get('ms_coop_host', '')) ? store.get('ms_coop_host', '') : 'iphone7';
+let coopHost = ['ipad', 'main16pm', 'iphone8', 'iphonexs'].includes(store.get('ms_coop_host', '')) ? store.get('ms_coop_host', '') : 'iphonexs';
 const coopPick = () => ({'1': 4, '2': 2, '3': 3, '4': 4})[store.get('ms_coop', '0')] || 1;      // '1' 是舊版存的「四台連線」
 const coopN = () => coopRun() ? Object.keys(batState.event.status.devs || {}).length || 4 : coopPick();
 const coopHostOk = h => !(coopN() === 3 && h === 'main16pm') && !(coopN() === 2 && (h === 'main16pm' || h === 'ipad'));
-const coopHostNow = () => coopHostOk(coopHost) ? coopHost : 'iphone7';
+const coopHostNow = () => coopHostOk(coopHost) ? coopHost : 'iphonexs';
 const coopRun = () => evRunning() && !!(batState.event.status || {}).coop;
 const coopCan = () => !!(batState || {}).coop && scen === 'farm' && isEventSel() && ((selMeta() || {}).devices || []).length === 4;
 const coopOn = () => evRunning() ? coopRun() : coopCan() && coopPick() > 1;
@@ -1637,7 +1637,7 @@ function paintCoop() {
   document.querySelectorAll('#coopHost button').forEach(b => { b.classList.toggle('on', b.dataset.h === host); b.disabled = busy; b.hidden = !coopHostOk(b.dataset.h); });
   $('coopDry').disabled = busy;
   const acc = (batState || {}).accounts || [], key = JSON.stringify(acc.map(a => [a.path, a.busy]));
-  [$('coopAcc8'), $('coopAcc7')].forEach((sel, i) => {
+  [$('coopAcc8'), $('coopAccXS')].forEach((sel, i) => {
     sel.disabled = busy;
     if (sel.dataset.key === key || !acc.length || document.activeElement === sel) return;
     sel.dataset.key = key;
@@ -1648,7 +1648,7 @@ function paintCoop() {
 }
 document.querySelectorAll('#coopSeg button').forEach(b => b.onclick = () => { store.set('ms_coop', b.dataset.c); paintBattle(); });
 document.querySelectorAll('#coopHost button').forEach(b => b.onclick = () => { coopHost = b.dataset.h; store.set('ms_coop_host', coopHost); paintBattle(); });
-['coopAcc8', 'coopAcc7'].forEach(id => $(id).onchange = e => store.set('ms_coop_' + e.target.dataset.d, e.target.value));
+['coopAcc8', 'coopAccXS'].forEach(id => $(id).onchange = e => store.set('ms_coop_' + e.target.dataset.d, e.target.value));
 function devAllowed(d) { const m = selMeta(); return !m || (m.devices || ['main16pm']).includes(d); }
 /* 裝置連線標籤：USB 有→USB；沒有 USB 但後端看到在線證據（主手機、iPad 走 Wi-Fi 的 iphone-use）→「Wi-Fi」；
    有任務正拿著這台就不標「沒接」；偵測 USB 的工具壞了（usb_error）也不標，免得四台都變「沒接」 */
@@ -1676,7 +1676,7 @@ function paintDevChips() {
     b.title = !allowed ? '這關目前只能用主手機' : other ? `${who}正在用這台` : ln.tip;
     b.setAttribute('aria-checked', d === batDev);
   });
-  const acc = $('batAcc'), small = isEventSel() && !coopOn() && (batDev === 'iphone8' || batDev === 'iphone7');
+  const acc = $('batAcc'), small = isEventSel() && !coopOn() && (batDev === 'iphone8' || batDev === 'iphonexs');
   acc.hidden = !small; acc.disabled = busy;
   if (small && st.accounts && acc.dataset.n !== String(st.accounts.length)) {
     const keep = acc.value || store.get('ms_bat_acc', 'best');
@@ -1809,9 +1809,9 @@ function paintEvPane() {
   else $('evEnd').innerHTML = !e.running && L ? endHead(L) + (L.ok ? `　完成 ${L.ok}` : '') + (L.fail ? `　<span class="bad">失敗 ${L.fail}</span>` : '') + (L.lost ? `　打輸 ${L.lost}` : '') : '';
   // 玩家看的一句話；細節放 hover（體力誰付、各台出幾隻、怎麼收工）
   const accTip = coopOn() ? `體力由房主付，小帳當房主就不用主帳、副帳的體力。${coopN() === 2 ? '兩台各出上次隊伍的前 2 隻，不用主手機和 iPad。' : (coopN() === 3 ? '房主出 2 隻，其他人各出上次隊伍的第 1 隻。' : '每個人只出上次隊伍的第 1 隻。')}兩台小帳整輪打完會存回，遊戲留著不關，下次直接沿用。要好好收工：先暫停，這一場打完停下來再按停止。`
-    : (batDev === 'iphone8' || batDev === 'iphone7') ? '換進上方選的帳號打，打完存回並同步到另一台。' : '打目前登入的帳號。';
+    : (batDev === 'iphone8' || batDev === 'iphonexs') ? '換進上方選的帳號打，打完存回並同步到另一台。' : '打目前登入的帳號。';
   $('evAccNote').textContent = coopOn() ? (coopN() === 2 ? '體力由房主付；收工先暫停再停止。' : `${coopN() === 3 ? 'iPad' : '主手機、iPad'} 的遊戲要先開著；收工先暫停再停止。`)
-    : (batDev === 'iphone8' || batDev === 'iphone7') ? '換成上面選的帳號打，打完存回。' : `${DEV_NAME[batDev] || ''}：遊戲要先開著。`;
+    : (batDev === 'iphone8' || batDev === 'iphonexs') ? '換成上面選的帳號打，打完存回。' : `${DEV_NAME[batDev] || ''}：遊戲要先開著。`;
   $('evAccNote').title = accTip;
 }
 /* 統一引擎關卡的打法設定（寫回 stages/<id>.json；正在打的那場不變，下一場生效） */
@@ -1911,7 +1911,7 @@ function paintTactics() {
   $('evTogNote').textContent = pauseHint + (coopOn() ? '道具只有房主生效。' : batDev === 'main16pm' ? '' : '道具只有主手機會調。');
   $('evTogNote').title = coopOn() ? '寶箱+2、HP−10% 僅房主生效：主手機、iPhone 7／8 當房主會調（iPhone 每個道具每場最多點 1 次）；iPad 當房主照遊戲裡現在的選擇；體力罐照上面的開關'
     : batDev === 'main16pm' ? '' : '其他台照遊戲裡現在的選擇';
-  const ssKnown = coopOn() || ['main16pm', 'iphone8', 'iphone7', 'ipad'].includes(batDev);
+  const ssKnown = coopOn() || ['main16pm', 'iphone8', 'iphonexs', 'ipad'].includes(batDev);
   $('evSSNote').textContent = !ssKnown ? '這台不會放 SS' : ssm === 'off' ? '不自動放 SS' : ssm === 'stage2' ? '只在黃字 OK／單段滿階時放' : 'BOSS 戰 SS 好了就放';
   $('evSSNote').title = coopOn() ? '連線也放；iPhone 7／8、iPad 的 SS 位置是量測值，點擊位置還沒實機點過' : batDev === 'main16pm' ? '' : ssKnown ? '這台的 SS 位置是量測值，點擊位置還沒實機點過' : '這台還沒量過 SS 的位置，開了也不會放';
 }
@@ -2641,12 +2641,12 @@ function drawAssist(ctx) {
  * 讀取輪詢、半自動選路線
  * ===================================================================== */
 /* 底部日誌列：後端 /api/telemetry?log=… 的 logbar（活動／羈絆／訓練／刷關的日誌尾巴，從檔尾讀） */
-const LOG_DEV = {iphone8: 'iPhone 8', iphone7: 'iPhone 7', main16pm: '主手機', ipad: 'iPad'};
+const LOG_DEV = {iphone8: 'iPhone 8', iphonexs: 'iPhone XS', iphone7: 'iPhone 7', main16pm: '主手機', ipad: 'iPad'};
 // 一行日誌換成玩家看得懂的樣子：日期只留時分秒、裝置代號換名字、點擊／拉弓的座標拿掉、拉弓後面的演算法細節收掉
 function logLine(l) {
   return String(l || '')
     .replace(/^\[\d{4}-\d\d-\d\d (\d\d:\d\d:\d\d)\]\s*/, '$1 ').replace(/^\d{4}-\d\d-\d\d \[(\d\d:\d\d:\d\d)\]\s*/, '$1 ')
-    .replace(/\[(iphone8|iphone7|main16pm|ipad)\]/, (m, d) => `[${LOG_DEV[d]}]`)
+    .replace(/\[(iphone8|iphonexs|iphone7|main16pm|ipad)\]/, (m, d) => `[${LOG_DEV[d]}]`)
     .replace(/-> tap \([^)]*\)\s*/, '點：')
     .replace(/-> drag \([^)]*\)\s*->\s*\([^)]*\)\s*(\d+ms\s*)?([^［：]*：?[^［：]*).*$/, (m, ms, head) => head.trim());
 }
@@ -3000,7 +3000,7 @@ function bdRender(s) {
   pill.className = 'pill' + (s.running ? (s.paused ? ' pause' : ' run') : '');
   document.querySelectorAll('#bdMode button').forEach(b => { b.classList.toggle('on', b.dataset.mode === s.mode); b.disabled = s.running; });
   document.getElementById('bdMode').title = s.mode === 'auto'
-    ? '全自動：iPad 開房，iPhone 8、iPhone 7 兩台小帳先進房、主手機最後加入，全部由 Mac 操作（只接一台小帳時就是 3 人房）。'
+    ? '全自動：iPad 開房，iPhone 8、iPhone XS 兩台小帳先進房、主手機最後加入，全部由 Mac 操作（只接一台小帳時就是 3 人房）。'
     : '半自動：你操作 iPad 開房、主手機加入；iPhone 8 由 Mac 輪替小帳、進房、發射、結算。';
   document.getElementById('bdStart').disabled = s.running;
   ssPaint('bdSS', ssModeOf(s), s.running);

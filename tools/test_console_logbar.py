@@ -231,8 +231,8 @@ def test_device_links_usb_wifi_none():
         # 裝置鎖有人拿著＋meta.t 新鮮：在線；只有 meta 沒有鎖、或有鎖但 meta 太舊：不算
         got = _links(d, users={"ipad": "活動冒險", "main16pm": "活動冒險"},
                      meta={"ipad": {"p": 2, "t": now - 5, "state": "aim"}, "main16pm": {"p": 1, "t": now - 500, "state": "wait"},
-                           "iphone7": {"p": 3, "t": now - 5, "state": "aim"}}, now=now)
-        assert got["ipad"] == "wifi" and got["main16pm"] == "" and got["iphone7"] == "", got
+                           "iphonexs": {"p": 3, "t": now - 5, "state": "aim"}}, now=now)
+        assert got["ipad"] == "wifi" and got["main16pm"] == "" and got["iphonexs"] == "", got
         # 壞掉的 meta 不會讓它當掉
         got = _links(d, users={"ipad": "活動冒險"}, meta={"ipad": "亂寫", "main16pm": {"t": "x"}}, now=now)
         assert got["ipad"] == "" and got["main16pm"] == "", got
@@ -275,7 +275,7 @@ def test_battle_state_has_link_and_usb_error():
              patch.object(W, "usb_ids", lambda: [UD["iphone8"]]), patch.object(W, "usb_error", lambda: ""), \
              patch.object(W, "device_users", lambda: {}), patch.object(W, "battle_accounts", lambda: []):
             st = W.battle_state()
-        assert st["link"] == {"iphone8": "usb", "iphone7": "", "main16pm": "wifi", "ipad": ""}, st["link"]
+        assert st["link"] == {"iphone8": "usb", "iphonexs": "", "main16pm": "wifi", "ipad": ""}, st["link"]
         assert st["usb_error"] == "" and st["usb"]["iphone8"] is True and st["usb"]["main16pm"] is False
     finally:
         shutil.rmtree(d)
@@ -313,32 +313,32 @@ def test_storage_stats_cached_60s():
 # ---------- 前端（node 執行 console.html 裡的函式） ----------
 def test_coop_dev_rows_sort_age_and_old_format():
     now = 1796928244
-    js = ("const DEV_NAME = {ipad: 'iPad', main16pm: '主手機', iphone8: 'iPhone 8', iphone7: 'iPhone 7'};\n"
+    js = ("const DEV_NAME = {ipad: 'iPad', main16pm: '主手機', iphone8: 'iPhone 8', iphonexs: 'iPhone XS'};\n"
           "const esc = x => String(x).replace(/[&<>\"]/g, ch => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;'}[ch]));\n"
           + _js_const("const COOP_STALE") + "\n" + _js_func("coopDevRows") + "\n" + _js_func("coopDevHtml") + "\n"
           + f"const now = {now};\n"
-          + "const neu = {devs: {iphone8: '房主找房間', iphone7: '等房主', main16pm: '戰鬥中<b>', ipad: '結算'},"
-          + " meta: {iphone8: {p: 1, t: now - 2, state: 'lobby'}, iphone7: {p: 3, t: now - 75, state: 'wait'}, main16pm: {p: 2, t: now - 5}, ipad: {p: null, t: now - 1}}};\n"
-          + "const old = {devs: {iphone7: 'A', ipad: 'B', iphone8: 'C'}};\n"
+          + "const neu = {devs: {iphone8: '房主找房間', iphonexs: '等房主', main16pm: '戰鬥中<b>', ipad: '結算'},"
+          + " meta: {iphone8: {p: 1, t: now - 2, state: 'lobby'}, iphonexs: {p: 3, t: now - 75, state: 'wait'}, main16pm: {p: 2, t: now - 5}, ipad: {p: null, t: now - 1}}};\n"
+          + "const old = {devs: {iphonexs: 'A', ipad: 'B', iphone8: 'C'}};\n"
           + "const out = {neu: coopDevRows(neu, now).map(r => [r.d, r.p, r.age, r.stale]), old: coopDevRows(old, now).map(r => [r.d, r.p, r.age, r.stale]),"
           + " html: coopDevHtml(coopDevRows(neu, now)), none: coopDevRows({}, now).length, bad: coopDevRows({devs: {ipad: 'x'}, meta: 'oops'}, now).length};\n"
           + "console.log(JSON.stringify(out));")
     r = _node(js)
     if r is None:
         return
-    assert r["neu"] == [["iphone8", 1, 2, False], ["main16pm", 2, 5, False], ["iphone7", 3, 75, True], ["ipad", None, 1, False]], r["neu"]
-    assert r["old"] == [["iphone7", None, None, False], ["ipad", None, None, False], ["iphone8", None, None, False]], r["old"]   # 舊格式照原順序
+    assert r["neu"] == [["iphone8", 1, 2, False], ["main16pm", 2, 5, False], ["iphonexs", 3, 75, True], ["ipad", None, 1, False]], r["neu"]
+    assert r["old"] == [["iphonexs", None, None, False], ["ipad", None, None, False], ["iphone8", None, None, False]], r["old"]   # 舊格式照原順序
     assert "1P" in r["html"] and "無回應 75 秒" in r["html"] and "戰鬥中&lt;b&gt;" in r["html"] and "<b>戰鬥中" not in r["html"], r["html"]
     assert r["none"] == 0 and r["bad"] == 1
 
 
 def test_dev_link_chip_states():
     js = (_js_func("devLink") + "\n"
-          + "const st = {link: {iphone8: 'usb', main16pm: 'wifi', ipad: '', iphone7: ''}, in_use: {ipad: '活動冒險'}};\n"
-          + "const out = ['iphone8', 'main16pm', 'ipad', 'iphone7'].map(d => devLink(st, d));\n"
-          + "out.push(devLink({usb: {iphone7: false}, usb_error: '找不到 idevice_id'}, 'iphone7'));\n"
-          + "out.push(devLink({usb: {iphone7: true}}, 'iphone7'));\n"            # 舊後端沒有 link：用 usb
-          + "out.push(devLink({usb: {iphone7: false}}, 'iphone7'));\n"
+          + "const st = {link: {iphone8: 'usb', main16pm: 'wifi', ipad: '', iphonexs: ''}, in_use: {ipad: '活動冒險'}};\n"
+          + "const out = ['iphone8', 'main16pm', 'ipad', 'iphonexs'].map(d => devLink(st, d));\n"
+          + "out.push(devLink({usb: {iphonexs: false}, usb_error: '找不到 idevice_id'}, 'iphonexs'));\n"
+          + "out.push(devLink({usb: {iphonexs: true}}, 'iphonexs'));\n"            # 舊後端沒有 link：用 usb
+          + "out.push(devLink({usb: {iphonexs: false}}, 'iphonexs'));\n"
           + "console.log(JSON.stringify(out));")
     r = _node(js)
     if r is None:

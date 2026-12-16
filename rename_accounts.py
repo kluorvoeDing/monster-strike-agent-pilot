@@ -38,7 +38,7 @@ PLAN = os.path.join(MSCTL_DIR, "rename_plan.csv")
 LEDGER = os.path.join(HERE, "rename_ledger.json")
 LOG = os.path.join(HERE, "rename.log")
 STOPFILE = os.path.join(HERE, "rename.stop")
-SMALLS = ("iphone8", "iphone7")
+SMALLS = ("iphone8", "iphonexs")      # 2026-12-16 iPhone XS 取代 iPhone 7
 ROUND_TIMEOUT_S = 240
 TW = datetime.timezone(datetime.timedelta(hours=8))
 
@@ -75,6 +75,8 @@ def load_plan() -> List[Dict[str, str]]:
 
 
 # ---------- 鍵盤（iPhone 7／8 的 375×667，2026-11-07 截圖量的位置，螢幕比例） ----------
+# iPhone XS（375×812）的鍵盤位置不同、還沒量：main() 一開始就拒絕 iphonexs（不猜座標）。TODO(XS): 用 XS 實機截圖量鍵盤位置
+NOT_MEASURED = {"iphonexs": "XS 座標尚未量測：改暱稱的鍵盤位置只量過 iPhone 7／8（375×667），不能在 iPhone XS 上跑"}
 KEY_ROWS = {0.721: "qwertyuiop", 0.801: "asdfghjkl", 0.881: "zxcvbnm"}
 KEY_X = {0.721: [0.048, 0.148, 0.252, 0.351, 0.450, 0.548, 0.649, 0.748, 0.850, 0.949],
          0.801: [0.099, 0.200, 0.299, 0.400, 0.501, 0.600, 0.697, 0.800, 0.900],
@@ -536,6 +538,12 @@ def main() -> None:
     once = "--once" in sys.argv
     only = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else None
     want = sys.argv[sys.argv.index("--phones") + 1].split(",") if "--phones" in sys.argv else list(SMALLS)
+    bad = [n for n in want if n in NOT_MEASURED]
+    if bad and "--phones" in sys.argv:     # 明確指定 XS：什麼都還沒做（沒補資料夾、沒連手機）就停
+        raise SystemExit("；".join(NOT_MEASURED[n] for n in bad) + "。請改用 --phones iphone8")
+    for n in bad:                          # 沒指定（預設兩台）：XS 不用，其他照常
+        log(f"[{n}] {NOT_MEASURED[n]}，這次不用這台")
+    want = [n for n in want if n not in NOT_MEASURED]
     if os.path.exists(STOPFILE):
         os.remove(STOPFILE)
 

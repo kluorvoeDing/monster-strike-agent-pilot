@@ -185,7 +185,7 @@ def test_run_summary_reasons():
     p = os.path.join(d, "x.log")
     open(p, "w", encoding="utf-8").write(
         "[2026-11-22 00:18:57] ===== 刷羈絆開始：全自動 =====\n"
-        "[2026-11-22 00:19:30] [iphone7] 完成 1 羈絆主力/A29 (1)：{}\n"
+        "[2026-11-22 00:19:30] [iphonexs] 完成 1 羈絆主力/A29 (1)：{}\n"
         "[2026-11-22 00:19:51] [iphone8] 失敗：友情暗語的鎖點了 2 次還是灰的（不存回、不記為完成）\n"
         "[2026-11-22 00:20:39] [iphone8] 1 羈絆主力 沒有剩下要刷的帳號了；另有 7 個 4 小時內剛刷過，最早 03:50 後才能再刷\n"
         "[2026-11-22 00:20:40] ===== 刷羈絆結束 =====\n")
@@ -208,9 +208,9 @@ def test_attention_repeat_failures():
         f"[{t(29)}] [iphone8] 失敗：友情暗語的鎖點了 2 次還是灰的（不存回、不記為完成）\n"
         f"[{t(28)}] [iphone8] 重試失敗過的帳號：1 羈絆主力/A28 (010160767)\n"
         f"[{t(27)}] [iphone8] 失敗：友情暗語的鎖點了 2 次還是灰的（不存回、不記為完成）\n"
-        f"[{t(26)}] [iphone7] ===== 帳號 1 羈絆主力/A01 (1)（A01 / 1）=====\n"
-        f"[{t(25)}] [iphone7] 失敗：已停止（不存回、不記為完成）\n"
-        f"[{t(24)}] [iphone7] 失敗：卡住\n")
+        f"[{t(26)}] [iphonexs] ===== 帳號 1 羈絆主力/A01 (1)（A01 / 1）=====\n"
+        f"[{t(25)}] [iphonexs] 失敗：已停止（不存回、不記為完成）\n"
+        f"[{t(24)}] [iphonexs] 失敗：卡住\n")
     with patch.object(W, "BOND_LOG", log), patch.object(W, "TRAINING_LOG", os.path.join(d, "none")), \
             patch.object(W, "GACHA_LOG", os.path.join(d, "none")), patch.object(W, "device_battery", lambda n: None):
         a = W.attention()
@@ -244,8 +244,8 @@ def test_event_args():
     a, err = W.event_args({"device": "main16pm", "plan": {"roa": 2, "maou": 0}})
     assert err == "" and a == ["--device", "main16pm", "--plan", "roa:2"], a
     with patch.object(W, "battle_accounts", lambda: [{"path": "1 羈絆主力/A01", "name": "A01", "rank": 117, "busy": ""}]):
-        a, err = W.event_args({"device": "iphone7", "plan": {"roa": "1", "maou": 3}})
-    assert a == ["--device", "iphone7", "--plan", "roa:1,maou:3", "--account", "1 羈絆主力/A01"], a
+        a, err = W.event_args({"device": "iphonexs", "plan": {"roa": "1", "maou": 3}})
+    assert a == ["--device", "iphonexs", "--plan", "roa:1,maou:3", "--account", "1 羈絆主力/A01"], a
     for bad in ({"device": "x", "plan": {"roa": 1}}, {"device": "iphone8", "plan": {"nope": 1}},
                 {"device": "iphone8", "plan": {"roa": W.EVENT_MAX + 1}}, {"device": "iphone8", "plan": {"roa": -1}},
                 {"device": "iphone8", "plan": {"roa": "a"}}, {"device": "iphone8", "plan": {"roa": 0, "maou": 0}}):
@@ -457,7 +457,7 @@ def test_battle_stage_registry():
     """戰鬥頁第五版：每關有情境、引擎、可用裝置；活動冒險四台都能用、其他只能主手機。"""
     st = {x["id"]: x for x in W.list_stages()}
     assert st["event:roa"]["engine"] == "event" and st["event:roa"]["scenario"] == "farm"
-    assert set(st["event:roa"]["devices"]) == {"iphone8", "iphone7", "main16pm", "ipad"}
+    assert set(st["event:roa"]["devices"]) == {"iphone8", "iphonexs", "main16pm", "ipad"}
     assert st["373"]["scenario"] == "farm" and st["373"]["devices"] == ["main16pm"]
     assert st["library"]["scenario"] == "sweep"
     assert st["reizetsu_agitator"]["scenario"] == "hard" and st["reizetsu_agitator"]["guide"]["gimmicks"]
@@ -507,7 +507,7 @@ def test_ended_stages():
     with patch.object(W, "farm_running", lambda: False), patch.object(W, "event_running", lambda: False):
         plan, err = W.battle_plan({"stage": "event:roa", "device": "iphone8", "runs": 1})
         assert plan is None and "結束" in err, (plan, err)
-        plan, err = W.battle_plan({"stage": "event:roa", "runs": 1, "coop": {"host": "iphone7"}})
+        plan, err = W.battle_plan({"stage": "event:roa", "runs": 1, "coop": {"host": "iphonexs"}})
         assert plan is None and "結束" in err, (plan, err)
 
 
@@ -554,7 +554,7 @@ def test_coop_plan():
     with open(acc, "w", encoding="utf-8") as f:
         json.dump({"G/A01 (1)": {"name": "A01"}, "G/A28 (2)": {"name": "A28"}}, f)
     good = {"stage": "event:roa", "runs": 10, "device": "main16pm",
-            "coop": {"host": "ipad", "accounts": {"iphone8": "G/A01 (1)", "iphone7": "G/A28 (2)"}}}
+            "coop": {"host": "ipad", "accounts": {"iphone8": "G/A01 (1)", "iphonexs": "G/A28 (2)"}}}
     c = good["coop"]
     try:
         with patch.object(W, "farm_running", lambda: False), patch.object(W, "event_running", lambda: False), \
@@ -562,26 +562,26 @@ def test_coop_plan():
              patch.object(W, "stage_ended", lambda *a, **k: False):
             plan, err = W.battle_plan(good)
             assert plan == {"kind": "coop", "args": ["--plan", "roa:10", "--host", "ipad", "--accounts",
-                                                     "iphone8=G/A01 (1),iphone7=G/A28 (2)"]}, (plan, err)
+                                                     "iphone8=G/A01 (1),iphonexs=G/A28 (2)"]}, (plan, err)
             assert W.battle_plan(dict(good, coop=dict(c, dry=True)))[0]["args"][-1] == "--dry"
-            a = W.battle_plan(dict(good, coop=dict(c, host="iphone7", main=False)))[0]["args"]
-            assert a[2:4] == ["--host", "iphone7"] and a[-1] == "--no-main", a
+            a = W.battle_plan(dict(good, coop=dict(c, host="iphonexs", main=False)))[0]["args"]
+            assert a[2:4] == ["--host", "iphonexs"] and a[-1] == "--no-main", a
             assert "--no-main" not in W.battle_plan(dict(good, coop=dict(c, host="iphone8", main=True)))[0]["args"]
-            a = W.battle_plan(dict(good, coop=dict(c, host="iphone7", main=False, two=True)))[0]["args"]
-            assert a[-1] == "--smalls-only" and "--no-main" not in a and set(W.coop_devices(a)) == {"iphone8", "iphone7"}, a
+            a = W.battle_plan(dict(good, coop=dict(c, host="iphonexs", main=False, two=True)))[0]["args"]
+            assert a[-1] == "--smalls-only" and "--no-main" not in a and set(W.coop_devices(a)) == {"iphone8", "iphonexs"}, a
             assert "main16pm" not in W.coop_devices(["--no-main"]) and len(W.coop_devices(["--no-main"])) == 3 and len(W.coop_devices([])) == 4
             for k in ("two", "main"):           # 打錯值不能變成三台、四台
                 for v in ("true", 1, 0, None, "false"):
-                    p2, e2 = W.battle_plan(dict(good, coop=dict(c, host="iphone7", **{k: v})))
+                    p2, e2 = W.battle_plan(dict(good, coop=dict(c, host="iphonexs", **{k: v})))
                     assert p2 is None and k in e2, (k, v, p2)
             for h in ("ipad", "main16pm"):      # 兩台只用小帳
                 p2, e2 = W.battle_plan(dict(good, coop=dict(c, host=h, two=True)))
                 assert p2 is None and e2, (h, p2)
             for bad in (dict(good, coop=dict(c, host="main16pm", main=False)), dict(good, stage="event:lib_sweep"), dict(good, stage="373"), dict(good, semi=True), dict(good, runs=0 or 99),
                         dict(good, coop=True), dict(good, coop=dict(c, host="iphone6")),
-                        dict(good, coop=dict(c, accounts={"iphone8": "G/A01 (1)", "iphone7": "G/A01 (1)"})),
+                        dict(good, coop=dict(c, accounts={"iphone8": "G/A01 (1)", "iphonexs": "G/A01 (1)"})),
                         dict(good, coop=dict(c, accounts={"iphone8": "G/A01 (1)"})),
-                        dict(good, coop=dict(c, accounts={"iphone8": "G/A01 (1)", "iphone7": "沒有"}))):
+                        dict(good, coop=dict(c, accounts={"iphone8": "G/A01 (1)", "iphonexs": "沒有"}))):
                 p, e = W.battle_plan(bad)
                 assert p is None and e, (bad, p)
             with patch.object(W, "accounts_busy", lambda: {"G/A28 (2)": "簽到領獎"}):
@@ -787,26 +787,26 @@ def test_run_summary_phone_save_changed():
     assert r["stop_code"] == "phone_save_changed" and r["stops"][0]["account"] == A28 and r["stops"][0]["why"] == "", r
     assert r["stops"][0]["kind"] == "unsure", r            # 不知道原因：不建議去勾
     # 多台：連線、刷羈絆、訓練；其他帳號打完的照樣數，「收到停止」是跟著停的、不寫成手動停止
-    two = f"（停止：iphone8 {key}：{A28} 在上次存回後有變動；iphone7 {key}：{A01} 在上次離開後有變動）"
-    r = _summary(f"===== 活動冒險開始（2 台連線）：房主 iphone7，魔王 ×2；iphone8 {A28}、iphone7 {A01} =====", "[iphone7] 收到停止",
+    two = f"（停止：iphone8 {key}：{A28} 在上次存回後有變動；iphonexs {key}：{A01} 在上次離開後有變動）"
+    r = _summary(f"===== 活動冒險開始（2 台連線）：房主 iphonexs，魔王 ×2；iphone8 {A28}、iphonexs {A01} =====", "[iphonexs] 收到停止",
                  end=f"===== 活動冒險結束{two}=====")
     assert r["task"] == "coop" and [(s["device"], s["name"], s["why"]) for s in r["stops"]] == \
-        [("iphone8", "A28", "在上次存回後有變動"), ("iphone7", "A01", "在上次離開後有變動")] and "手動" not in r["reason"], r
-    r = _summary(f"===== 活動冒險開始（2 台連線）：房主 iphone7，魔王 ×2；iphone8 {A28}、iphone7 {A01} =====", end=f"===== 活動冒險結束（停止：iphone7 {key}）=====")
+        [("iphone8", "A28", "在上次存回後有變動"), ("iphonexs", "A01", "在上次離開後有變動")] and "手動" not in r["reason"], r
+    r = _summary(f"===== 活動冒險開始（2 台連線）：房主 iphonexs，魔王 ×2；iphone8 {A28}、iphonexs {A01} =====", end=f"===== 活動冒險結束（停止：iphonexs {key}）=====")
     assert r["stops"][0]["account"] == A01, r
     for task in ("刷羈絆", "訓練冒險"):
-        r = _summary(f"===== {task}開始：全自動 =====", f"[iphone7] 完成 {A01}：{{}}", f"[iphone8] 失敗：{key}", "[iphone7] 失敗：卡住",
+        r = _summary(f"===== {task}開始：全自動 =====", f"[iphonexs] 完成 {A01}：{{}}", f"[iphone8] 失敗：{key}", "[iphonexs] 失敗：卡住",
                      end=f"===== {task}結束{two} =====")
         assert r["stop_code"] and r["task"] == "other" and len(r["stops"]) == 2 and (r["ok"], r["fail"], r["lost"]) == (1, 1, 0), r
     # 同一段還有危險畫面：不能被蓋掉
-    r = _summary("===== 刷羈絆開始：全自動 =====", "[iphone7] 危險畫面：停", end=f"===== 刷羈絆結束{two}=====")
+    r = _summary("===== 刷羈絆開始：全自動 =====", "[iphonexs] 危險畫面：停", end=f"===== 刷羈絆結束{two}=====")
     assert r["reason"].startswith("手機存檔有變動") and "危險畫面" in r["reason"], r
     # 另一台是別種原因（ms/core/runner.note_end）：分開寫，不當成這台的原因，也不能只剩「跑完了」
     lost = f"打完了但存回失敗，進度還在手機上：{A01}"
-    r = _summary("===== 刷羈絆開始：全自動 =====", end=f"===== 刷羈絆結束（停止：iphone8 {key}：{A28} 在上次存回後有變動；iphone7 {lost}）=====")
-    assert len(r["stops"]) == 1 and r["stops"][0]["why"] == "在上次存回後有變動" and r["notes"] == [f"iPhone 7 {lost}"] and lost in r["reason"], r
-    r = _summary("===== 訓練冒險開始：iphone7 =====", end=f"===== 訓練冒險結束（停止：iphone7 {lost}）=====")
-    assert (r["reason"], r["stop_code"], r["stops"]) == (f"iPhone 7 {lost}", "", []), r
+    r = _summary("===== 刷羈絆開始：全自動 =====", end=f"===== 刷羈絆結束（停止：iphone8 {key}：{A28} 在上次存回後有變動；iphonexs {lost}）=====")
+    assert len(r["stops"]) == 1 and r["stops"][0]["why"] == "在上次存回後有變動" and r["notes"] == [f"iPhone XS {lost}"] and lost in r["reason"], r
+    r = _summary("===== 訓練冒險開始：iphonexs =====", end=f"===== 訓練冒險結束（停止：iphonexs {lost}）=====")
+    assert (r["reason"], r["stop_code"], r["stops"]) == (f"iPhone XS {lost}", "", []), r
     # 短原因直接用例外全文（runner._short(e)）也行
     r = _summary(ev, end=f"===== 活動冒險結束（停止：iphone8 {key}：iphone8 上的 {A28}：手機上的存檔在上次存回後有變動（可能是你手動改了隊伍）。這次沒有覆蓋手機上的存檔，也沒有開打）=====")
     assert r["stops"][0]["account"] == A28 and r["stops"][0]["why"] == "在上次存回後有變動", r
@@ -900,7 +900,7 @@ def test_keep_phone_save_start():
             refused({k: v for k, v in dict(good, keep_phone_save=True).items() if k != "account"}, "帳號")
             refused(dict(good, keep_phone_save=True, account="1 羈絆主力/沒有 (1)"), "找不到")
             for dev in ("main16pm", "ipad"):
-                refused(dict(good, keep_phone_save=True, device=dev), "iPhone 7")
+                refused(dict(good, keep_phone_save=True, device=dev), "iPhone XS")
             state["event"] = True                                       # 已經在跑：拒絕，而且不會殘留到下一次
             refused(dict(good, keep_phone_save=True), "在跑")
             refused(good, "在跑")
@@ -909,7 +909,7 @@ def test_keep_phone_save_start():
             state["busy"] = ""
             ok(good, base)
         n = len(started)
-        coop = {"host": "iphone7", "accounts": {"iphone8": A28, "iphone7": A01}, "two": True}
+        coop = {"host": "iphonexs", "accounts": {"iphone8": A28, "iphonexs": A01}, "two": True}
         for path, body in (("/api/battle/start", dict(battle, coop=coop)), ("/api/battle/start", dict(battle, coop=dict(coop, keep_phone_save=True))),
                            ("/api/battle/start", dict(battle, stage="event:lib_sweep")), ("/api/battle/start", dict(battle, stage="373")),
                            ("/api/event/start", dict(event, plan={"lib_sweep": 1})), ("/api/event/start", dict(event, plan={"maou": 1, "lib_sweep": 1})),
@@ -926,7 +926,7 @@ def test_keep_phone_save_start():
                 with open(os.path.join(root, fn), encoding="utf-8") as f:
                     body = f.read()
                 assert "keep" not in body, (fn, body)
-        assert W.battle_state()["keep_phone_save"] == ["iphone8", "iphone7"]
+        assert W.battle_state()["keep_phone_save"] == ["iphone8", "iphonexs"]
     finally:
         srv.shutdown()
         srv.server_close()
@@ -1097,7 +1097,7 @@ def test_phone_save_kinds_from_real_msctl():
         assert (r["stops"][0]["kind"], r["stops"][0]["account"]) == (kind, who), r
     # 兩台一台有變動、一台斷線：標題用「有變動」
     key = "手機上的存檔沒有覆蓋、沒有開打"
-    r = _summary("===== 刷羈絆開始：全自動 =====", end=f"===== 刷羈絆結束（停止：iphone8 {key}：{A28} 查不出手機上的存檔有沒有變動：timeout；iphone7 {key}：{A01} 在上次存回後有變動）=====")
+    r = _summary("===== 刷羈絆開始：全自動 =====", end=f"===== 刷羈絆結束（停止：iphone8 {key}：{A28} 查不出手機上的存檔有沒有變動：timeout；iphonexs {key}：{A01} 在上次存回後有變動）=====")
     assert r["stop_code"] == "phone_save_changed" and [s["kind"] for s in r["stops"]] == ["unchecked", "keep"], r
 
 
@@ -1123,18 +1123,18 @@ def test_run_summary_skipped():
         assert (r["reason"], r["skipped"], r["stop_code"], r["fail"], r["lost"]) == ("跑完了；" + say.format(2), 2, "", 0, 0), r
         r = run(title, [])
         assert (r["reason"], r["skipped"]) == ("跑完了", 0), r
-    r = run("刷羈絆結束", [A28], f"[iphone7] 完成 {A01}：{{}}", "[iphone8] 1 羈絆主力 沒有剩下要刷的帳號了")     # 說明裡的「再開始」不能被當成開始行
+    r = run("刷羈絆結束", [A28], f"[iphonexs] 完成 {A01}：{{}}", "[iphone8] 1 羈絆主力 沒有剩下要刷的帳號了")     # 說明裡的「再開始」不能被當成開始行
     assert r["ok"] == 1, r
     assert r["reason"] == "1 羈絆主力 沒有剩下要刷的帳號了；" + say.format(1), r
     r = run("改暱稱結束：遊戲內已改 3 / 10", [A28])
     assert r["reason"] == "遊戲內已改 3 / 10；" + say.format(1) and r["ok"] is None, r
-    r = run("訓練冒險結束", [A28], stop=("iphone7", f"手機上的存檔沒有覆蓋、沒有開打：{A01} 在上次存回後有變動"))
+    r = run("訓練冒險結束", [A28], stop=("iphonexs", f"手機上的存檔沒有覆蓋、沒有開打：{A01} 在上次存回後有變動"))
     assert r["stop_code"] == "phone_save_changed" and len(r["stops"]) == 1 and r["skipped"] == 1 and say.format(1) in r["reason"], r
     # 其中幾個兩台都有還沒同步的進度：要寫出需要人工確認；有別的停止原因、自己有統計的結束行也一樣
     more = "跳過 2 個（另一台打過、還沒同步；其中 1 個兩台都有還沒同步的進度，需要人工確認）"
     r = run("刷羈絆結束", [A28, A01], both=(A01,))
     assert (r["reason"], r["skipped"], r["skipped_both"], r["stop_code"], r["fail"]) == ("跑完了；" + more, 2, 1, "", 0), r
-    r = run("任選徽章結束：今天領到 3、先前已領 0", [A28, A01], both=(A01,), stop=("iphone7", f"手機上的存檔沒有覆蓋、沒有開打：{A01} 在上次存回後有變動"))
+    r = run("任選徽章結束：今天領到 3、先前已領 0", [A28, A01], both=(A01,), stop=("iphonexs", f"手機上的存檔沒有覆蓋、沒有開打：{A01} 在上次存回後有變動"))
     assert r["stop_code"] == "phone_save_changed" and (r["skipped"], r["skipped_both"]) == (2, 1) and r["reason"].endswith("今天領到 3、先前已領 0；" + more), r
     assert run("刷羈絆結束", [A28])["skipped_both"] == 0
 
@@ -1315,22 +1315,22 @@ const fresh = async () => { reply.mode = 'ok'; state.event.running = false; q('#
   tick(); release(); await tickQ(); off('等待回應時又勾：回應後一樣歸零'); reply.mode = 'ok';
   p = await start(); check('回應後可以再開始', p.length === 1, p);
   // 換帳號、裝置、情境：平常
-  for (const [name, go, back] of [['帳號', () => pick(B), () => pick(A)], ['裝置', () => q('#batDevs .dchip[data-d="iphone7"]').click(), () => q('#batDevs .dchip[data-d="iphone8"]').click()],
+  for (const [name, go, back] of [['帳號', () => pick(B), () => pick(A)], ['裝置', () => q('#batDevs .dchip[data-d="iphonexs"]').click(), () => q('#batDevs .dchip[data-d="iphone8"]').click()],
       ['情境', () => q('#scenSeg button[data-s="sweep"]').click(), () => q('#scenSeg button[data-s="farm"]').click()], ['人數', () => q('#coopSeg button[data-c="2"]').click(), () => q('#coopSeg button[data-c="0"]').click()],
       ['分頁', () => q('#tabs button[data-page="daily"]').click(), () => q('#tabs button[data-page="battle"]').click()]]) {
     await fresh(); tick(); check(`換${name}前有勾`, on()[0], on()); go(); off(`換${name}歸零`); back(); off(`換${name}再換回來不會恢復`); p = await start(); check(`換${name}後開始：不帶`, !flag(p).includes(true), p);
   }
   // 換帳號、裝置的處理本身就要歸零，不能只靠重畫（重畫被換成空的也一樣）
   run('var _pb = paintBattle, _pk = paintKeep');
-  for (const [name, go, back] of [['帳號', () => pick(B), () => pick(A)], ['裝置', () => q('#batDevs .dchip[data-d="iphone7"]').click(), () => q('#batDevs .dchip[data-d="iphone8"]').click()]]) {
+  for (const [name, go, back] of [['帳號', () => pick(B), () => pick(A)], ['裝置', () => q('#batDevs .dchip[data-d="iphonexs"]').click(), () => q('#batDevs .dchip[data-d="iphone8"]').click()]]) {
     await fresh(); tick(); run('paintBattle = () => {}'); go(); back(); check(`換${name}：不靠重畫也歸零`, run('keepPhone') === false, on()); run('paintBattle = _pb');
   }
   // 程式自己改了裝置／帳號、還沒重畫：送出前要再核對
-  for (const [name, code] of [['裝置', "batDev = 'iphone7'"], ['帳號', `document.getElementById('batAcc').value = ${JSON.stringify(B)}`]]) {
+  for (const [name, code] of [['裝置', "batDev = 'iphonexs'"], ['帳號', `document.getElementById('batAcc').value = ${JSON.stringify(B)}`]]) {
     await fresh(); tick(); run(code); p = await start(); check(`勾選後${name}被改掉：不送`, p.length === 0, p); off(`勾選後${name}被改掉：歸零`);
   }
   // 重繪、上一頁、別處開始跑
-  await fresh(); tick(); run("batDev = 'iphone7'; paintBattle()"); off('重畫發現裝置變了就歸零');
+  await fresh(); tick(); run("batDev = 'iphonexs'; paintBattle()"); off('重畫發現裝置變了就歸零');
   await fresh(); tick(); await run('batPoll()'); check('平常輪詢不會把勾選弄掉', on()[0] && on()[1], on());
   $('keepPhone').checked = false; run('paintKeep()'); check('畫面被改掉會照變數畫回來', on()[0] && on()[1], on());
   (WL.pageshow || []).forEach(f => f({persisted: true})); off('上一頁回來（pageshow）歸零');
@@ -1417,7 +1417,7 @@ def test_keep_phone_save_frontend_behaviour():
          "want": ["A28", "兩台都有還沒同步的進度", "先不要沿用，需要人工確認"], "no": [tick_it, "兩台手機都接上", "直接開始"]},
         {"name": "有停也有跳過、其中有要人工確認的", "acc": A28, "last": _summary("===== 訓練冒險開始：iphone8 =====", end=f"===== 訓練冒險結束，跳過 2 個帳號（另一台打過、新存檔還沒同步過來；兩台都接上再開始；其中 1 個兩台都有還沒同步的進度，需要人工確認）（停止：iphone8 {key}：{A28} 在上次存回後有變動）====="),
          "want": ["跳過 2 個（另一台打過、還沒同步；其中 1 個兩台都有還沒同步的進度，需要人工確認）"], "no": []},
-        {"name": "連線", "acc": A28, "last": last(f"iphone8 {key}：{A28} 在上次存回後有變動", head="（2 台連線）：房主 iphone7"), "want": ["多台連線不能沿用", tick_it], "no": []},
+        {"name": "連線", "acc": A28, "last": last(f"iphone8 {key}：{A28} 在上次存回後有變動", head="（2 台連線）：房主 iphonexs"), "want": ["多台連線不能沿用", tick_it], "no": []},
         {"name": "沒有正常結束", "acc": A28, "last": W.run_summary(os.path.join(no_end, "x.log"), False), "want": ["12-14 11:00", "上次沒有正常結束"], "no": ["結束：", "存檔"]},
         {"name": "正常跑完", "acc": A28, "last": _summary("===== 活動冒險開始：iphone8，x ×1 =====", end="===== 活動冒險結束 ====="), "want": ["結束：跑完了"], "no": ["存檔"]}]
     shutil.rmtree(no_end)

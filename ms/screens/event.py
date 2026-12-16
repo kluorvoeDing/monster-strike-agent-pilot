@@ -473,7 +473,8 @@ def item_afford(items: List[Item], mem: Dict[str, Any], key: str, price: str, so
 # ＝上面量過的那種排法，對不上就不動 HP−10%（只會少點，不會點錯）。寶箱在兩種排法都是第一格 3000。
 ITEM_LAYOUT_SMALL = {"prices": {"chest": "3000", "hp10": "6000"}, "x": {"chest": (0.12, 0.19), "hp10": (0.41, 0.48)}, "max_taps": 1,
                      "sig": {"hp10": ((0.55, 0.63), "2000")}}
-ITEM_LAYOUT = {"iphone8": ITEM_LAYOUT_SMALL, "iphone7": ITEM_LAYOUT_SMALL}
+ITEM_LAYOUT = {"iphone8": ITEM_LAYOUT_SMALL, "iphone7": ITEM_LAYOUT_SMALL,
+               "iphonexs": ITEM_LAYOUT_SMALL}   # TODO(XS): 複製自 iphone8（main16pm 沒有項目；只用價格字＋x 範圍），需用 XS 實機截圖重量
 
 
 def items_step_layout(items: List[Item], mem: Dict[str, Any], tgt: Dict[str, Any], sortie_y: float,

@@ -15,6 +15,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TMP = tempfile.mkdtemp()
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(ROOT)), "msctl"))
 import msctl as M  # noqa: E402
+# 2026-12-16 iPhone XS 取代 iPhone 7：msctl.PHONES 現在多一台 iphone7（保留舊設定、已退役），這支測「兩台小帳互相同步」的邏輯，所以只留現役的兩台；
+# iphonexs 的 find_data10 關掉（不然建立 Phone("iphonexs") 會真的 ssh 去手機找容器；測試不連手機）
+M.PHONES = {_h: dict(_p, find_data10=False) for _h, _p in M.PHONES.items() if _h in ("iphone8", "iphonexs")}
 
 FAILS = []
 CALLS = []
@@ -347,9 +350,9 @@ def run_rounds(rounds, exc=None, pending=(), keep=lambda: True, saves=True, duri
 
 
 for exc in (None, R.Stopped()):
-    p, ev, before = run_rounds(1, exc, pending=[{"account": "A", "from": "iphone7", "to": "iphone8"}])
+    p, ev, before = run_rounds(1, exc, pending=[{"account": "A", "from": "iphonexs", "to": "iphone8"}])
     check("另一台的新存檔還沒同步過來：遊戲、存檔、記錄都不碰", (ev, p.files == before, CALLS, os.path.exists(p.state)), (["release0", "fail", "fatal"], True, [], True))
-p, ev, _ = run_rounds(1, pending=[{"account": "B", "from": "iphone7", "to": "iphone8"}, {"account": "A", "from": "iphone8", "to": "iphone7"}])
+p, ev, _ = run_rounds(1, pending=[{"account": "B", "from": "iphonexs", "to": "iphone8"}, {"account": "A", "from": "iphone8", "to": "iphonexs"}])
 check("別的帳號、或「這台→另一台」的待同步：照常打", ev, ["sync:a1", "第1場後", "ok", "sync:a9", "release1", "ok"])
 p, ev, _ = run_rounds(3)
 check("連打 3 場：只備份一次舊檔（a0），最後存回最新的", ([v for k, v in p.files.items() if "存回前" in k], vault(p), ev), (["a0"], {"A": "a9", "B": "b0"},
@@ -360,7 +363,7 @@ check("第 2 場後同步失敗：不開下一場；收尾再試一次成功，�
       (["sync:a1", "第1場後", "sync（不備份）:a2", "sync:a2", "release0", "fail", "fatal"], "a2", [], [], True))
 p, ev, _ = run_rounds(3, sync_ok=lambda n: n < 2)
 check("第 2 場後一直同步不了：不開下一場，待同步留著，遊戲留著", (vault(p)["A"], PENDING, "第2場後" in ev, CALLS, os.path.exists(p.kept_file)),
-      ("a2", [{"account": "A", "from": "iphone8", "to": "iphone7"}], False, [], True))
+      ("a2", [{"account": "A", "from": "iphone8", "to": "iphonexs"}], False, [], True))
 for exc, kp in ((RuntimeError("房間等太久"), True), (R.Stopped(), False)):
     p, ev, _ = run_rounds(3, exc, keep=lambda: kp)
     check(f"打完 3 場後{exc or '在房間被停止'}：前 3 場已存回並同步，最後的存檔另外備份，關遊戲",
@@ -392,8 +395,8 @@ check("存回前被換成 B：不可以記待同步", (vault(p), PENDING), ({"A"
 
 # 兩個方向都待同步：不能自動挑一邊蓋過去
 COPIED = []
-PENDING[:] = [{"account": "A", "from": "iphone8", "to": "iphone7"}, {"account": "A", "from": "iphone7", "to": "iphone8"},
-              {"account": "B", "from": "iphone8", "to": "iphone7"}]
+PENDING[:] = [{"account": "A", "from": "iphone8", "to": "iphonexs"}, {"account": "A", "from": "iphonexs", "to": "iphone8"},
+              {"account": "B", "from": "iphone8", "to": "iphonexs"}]
 P0, M.Phone = M.Phone, type("D", (), {"__init__": lambda s, h: setattr(s, "host", h), "reachable": lambda s: True,
                                       "copy_account_to": lambda s, o, a: COPIED.append((a, s.host, o.host))})
 sys.modules["devlock"], _dl = types.SimpleNamespace(account_owner=lambda a: None), sys.modules.get("devlock")
@@ -405,7 +408,7 @@ if _dl:
 else:
     sys.modules.pop("devlock")
 check("兩個方向都待同步：兩筆都不複製、都留著、日誌寫明；其他帳號照常同步",
-      (n, COPIED, [(x["account"], x["from"]) for x in PENDING], len(MSG)), (1, [("B", "iphone8", "iphone7")], [("A", "iphone8"), ("A", "iphone7")], 1))
+      (n, COPIED, [(x["account"], x["from"]) for x in PENDING], len(MSG)), (1, [("B", "iphone8", "iphonexs")], [("A", "iphone8"), ("A", "iphonexs")], 1))
 PENDING.clear()
 
 # 真正的 sync_after_saveback：成功就刪掉自己記的待同步，失敗就留著
@@ -413,7 +416,7 @@ for ok in (True, False):
     PENDING[:] = []
     p = fresh()
     p.mark_pending("A")
-    PENDING.append({"account": "B", "from": "iphone8", "to": "iphone7"})
+    PENDING.append({"account": "B", "from": "iphone8", "to": "iphonexs"})
     P0, M.Phone, M.push_status = M.Phone, type("D", (), {"__init__": lambda s, h: setattr(s, "host", h), "reachable": lambda s: ok}), lambda *a, **k: None
     p.copy_account_to = lambda dst, a, backup=True: None
     M.sync_after_saveback(p, "A", log_fn=lambda m: None)
@@ -445,7 +448,7 @@ for name, change in (("遊戲被關掉過又開", lambda p: setattr(p, "proc", "
                      ("帳號記錄變了（別的程式換過）", lambda p: open(p.state, "w").write("B")),
                      ("帳號資料夾被別台同步了新存檔", lambda p: p.files.update({p.v("A"): "a9"})),
                      ("帳號資料夾不見了", lambda p: p.files.pop(p.v("A"))),
-                     ("另一台打過、還沒同步過來", lambda p: PENDING.append({"account": "A", "from": "iphone7", "to": "iphone8"})),
+                     ("另一台打過、還沒同步過來", lambda p: PENDING.append({"account": "A", "from": "iphonexs", "to": "iphone8"})),
                      ("留太久", lambda p: rewrite(p, t=time.time() - M.Phone.KEPT_MAX_S - 1)),
                      ("紀錄檔壞掉", lambda p: open(p.kept_file, "w").write("壞掉")),
                      ("紀錄檔格式不對", lambda p: open(p.kept_file, "w").write("[]")),
@@ -461,13 +464,13 @@ p = fresh()
 p.keep_open("A", p.proc)
 check("不是這個帳號：不沿用，紀錄還在", (p.resume("B"), os.path.exists(p.kept_file)), (False, True))
 p.files[p.v("A")] = p.files[p.data10] = "a1"
-PENDING.append({"account": "A", "from": "iphone8", "to": "iphone7"})
+PENDING.append({"account": "A", "from": "iphone8", "to": "iphonexs"})
 p.keep_open("A", p.proc)
 check("待同步是「這台→另一台」：這台的是新的，可以沿用", p.resume("A"), True)
 
 p8 = fresh()
 p8.keep_open("A", p8.proc)
-p7 = Phone("iphone7")
+p7 = Phone("iphonexs")
 p7.switch("B")
 check("另一台換別的帳號：不影響這台的紀錄", os.path.exists(p8.kept_file), True)
 p7.switch("A")
@@ -507,20 +510,20 @@ os.environ["PATH"] = BIN + ":" + _path
 where = lambda h: os.path.join(TMP, h, REAL[len("/var/mobile/"):], "X", "data10.bin")
 new, old = os.urandom(50000), os.urandom(40000)
 for cut in ("", "1"):
-    for h, d in (("iphone8", new), ("iphone7", old)):
+    for h, d in (("iphone8", new), ("iphonexs", old)):
         os.makedirs(os.path.dirname(where(h)), exist_ok=True)
         open(where(h), "wb").write(d)
     os.environ["CUT"] = cut
-    a8, a7 = P0("iphone8"), P0("iphone7")
+    a8, a7 = P0("iphone8"), P0("iphonexs")
     a8.log = lambda m: None
     try:
         a8.copy_account_to(a7, "X")
         r = "成功"
     except RuntimeError:
         r = "失敗"
-    got = open(where("iphone7"), "rb").read()
+    got = open(where("iphonexs"), "rb").read()
     check("同步傳到一半就斷：報失敗，另一台的原檔不變" if cut else "正常同步：另一台換成新檔，沒有留下暫存檔",
-          (r, got == (old if cut else new), os.path.exists(where("iphone7") + ".sync")), ("失敗" if cut else "成功", True, False))
+          (r, got == (old if cut else new), os.path.exists(where("iphonexs") + ".sync")), ("失敗" if cut else "成功", True, False))
 os.environ["PATH"] = _path
 os.environ.pop("CUT", None)
 

@@ -55,18 +55,23 @@ BALL_Y_MAX = 0.72              # 球心 y 上限（iPhone 8 的比例，960 u：
 SHIFT_TOL = 6                  # 圖高和 750／aspect 差這麼多以內算同一種裝置（16PM 有 552x1200 →1630、588x1280 →1633 兩種截圖）
 
 
-def y_shift(h: int) -> Optional[float]:
+def y_shift(h: int, device: Optional[str] = None) -> Optional[float]:
     """寬 750、高 h 的遊戲畫面比 iPhone 7／8 往下平移多少 u；iPhone 7／8 是 0.0，認不得的高度（或那台沒量過 field）回 None。
-    每次都照 PROFILES 現在的值算（只有四台，很快；不快取，測試暫時拿掉 field 時才不會留下舊結果）。"""
+    每次都照 PROFILES 現在的值算（只有幾台，很快；不快取，測試暫時拿掉 field 時才不會留下舊結果）。
+    device：呼叫端知道是哪一台就傳 PROFILES 的名字，直接用那台（圖高還是要在 SHIFT_TOL 內，不然回 None）。
+    沒傳就用圖高認：取最接近的一台（2026-12-16 加 iPhone XS：XS 1624 和 16PM 1630.4 只差 6.4，「第一個在範圍內」會靠順序決定）。"""
     from ms.core.devices import PROFILES
-    if abs(h - REF_H) <= SHIFT_TOL:
+    if abs(h - REF_H) <= SHIFT_TOL and (not device or device in ("iphone8", "iphone7")):
         return 0.0
     ref = PROFILES["iphone8"]["field"][2] * REF_H
-    for p in PROFILES.values():
+    best = None
+    for name, p in PROFILES.items():
+        if device and name != device:
+            continue
         H = W0 / p["aspect"] if p.get("aspect") else 0
-        if p.get("field") and abs(h - H) <= SHIFT_TOL:
-            return p["field"][2] * H - ref
-    return None
+        if p.get("field") and abs(h - H) <= SHIFT_TOL and (best is None or abs(h - H) < best[0]):
+            best = (abs(h - H), p["field"][2] * H - ref)
+    return best[1] if best else None
 
 
 def ref_y(f: float, h: int) -> float:

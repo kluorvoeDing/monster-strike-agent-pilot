@@ -666,8 +666,12 @@ try:
           "ONNX消除法" in LP.ELIM_NOTE and LP.elim_used(BE.ELIM_SRC) and not LP.elim_used("球號") and not LP.elim_used(None))
 
     # ---- 連線合併：兩人房另一台這一回合真的看到的，不能被自己的消除法蓋掉；消除法只補空位 ----
-    _party = list(P.PARTY)
+    _party, _smalls = list(P.PARTY), P.SMALLS
     try:
+        # 2026-12-16 iPhone XS 取代 iPhone 7：現役小帳（iphone8＋iphonexs）畫面比例不同、產品刻意不共用球位置（farm_coop.board_balls）。
+        # 這一段測的是「畫面比例相同的兩台小帳共用球位置、看到的優先於消除法」的合併邏輯（產品端還在）：用同比例的 iphone8＋iphone7 暫時當小帳測；XS 的不共用另外驗
+        assert PROFILES["iphone7"]["aspect"] == PROFILES["iphone8"]["aspect"], (PROFILES["iphone7"]["aspect"], PROFILES["iphone8"]["aspect"])
+        P.SMALLS = ("iphone8", "iphone7")
         P.PARTY[:] = ["iphone8", "iphone7"]
         P.new_room()
         e = P.new_eyes(dev8)
@@ -694,6 +698,18 @@ try:
         own = P.turn_balls("iphone8", e, seen_now, t_cap)
         check("自己真的看到（不是消除法）→ 照舊自己的優先", own[1][3] == "iphone8" and own[1][:2] == (0.52, 0.33)
               and P.ball_srcs("iphone8", e, own).get("1") == "文字", own.get(1))
+        P.SMALLS = _smalls
+        P.PARTY[:] = ["iphone8", "iphonexs"]                    # 現役的兩台小帳：畫面比例不同 → 不共用，另一台看到的第 1 顆不能蓋掉自己的消除法
+        P.new_room()
+        e = P.new_eyes(dev8)
+        elim_twice(e)
+        _seen = {n: (b[0], b[1]) for n, b in e.pos.items() if b[2] == 101.0}
+        _got = P.board_balls("iphonexs", {1: (0.30, 0.45)}, 100.5, 0.0)
+        check("iPhone XS＋iPhone 8（畫面比例不同）：XS 看到的球不寫進共用 BOARD、也不會被 iPhone 8 拿去用",
+              1 in _got and _got[1][3] == "iphonexs" and 1 not in P.BOARD, (_got, P.BOARD))
+        _own = P.turn_balls("iphone8", e, _seen, 101.0)
+        check("iPhone XS＋iPhone 8：iPhone 8 的第 1 顆照舊用自己的消除法（不用 XS 的位置）",
+              _own.get(1, ())[:2] == FAR and _own[1][3] == "iphone8" and P.ball_srcs("iphone8", e, _own).get("1") == BE.ELIM_SRC, (_own.get(1), P.ball_srcs("iphone8", e, _own)))
         P.PARTY[:] = ["ipad", "main16pm", "iphone8"]
         P.new_room()
         e = P.new_eyes(dev8)
@@ -702,6 +718,7 @@ try:
         check("三人房（不共用）：消除法照樣補空位", three.get(1, ())[:2] == FAR, three.get(1))
     finally:
         P.PARTY[:] = _party
+        P.SMALLS = _smalls
         P.new_room()
 finally:
     BE.ally_boxes, BE.ally_usable = _orig

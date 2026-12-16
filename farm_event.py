@@ -150,7 +150,8 @@ def best_account() -> str:
     return max(cand)[1]
 
 
-TEAM_SWIPE_DEVICES = ("iphone7", "iphone8")     # 活動隊伍頁可以自動換隊的裝置（和書庫同一組滑動位置）
+TEAM_SWIPE_DEVICES = ("iphonexs", "iphone8")    # 活動隊伍頁可以自動換隊的裝置（和書庫同一組滑動位置）；
+                                                # XS 的 PROFILES 還沒有 team_swipe（TODO(XS)）→ 拿到 None，隊伍不符就停、不滑
 # 活動隊伍頁自動換隊只限這些帳號（--account 換進來的帳號路徑，完全相同才算）。2026-12-09 使用者只同意 A28 的聖誕兩關用隊伍4
 # （12-13 改：聖誕女王用隊伍5，聖夜之王照舊隊伍4）；
 # 沒給 --account（key 是 device:...）判斷不出帳號，不換隊、隊伍不符就停

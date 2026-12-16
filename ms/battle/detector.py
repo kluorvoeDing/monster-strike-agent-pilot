@@ -90,16 +90,21 @@ DEVICE_TOL = 6          # 圖高和 750／aspect 差這麼多以內算那台（�
 
 
 def device_of(h: int) -> str:
-    """寬 750、高 h 的遊戲圖是哪一台（devices.PROFILES 的 aspect）；iPhone 7／8 同高回 "iphone8"；認不得回 ""。"""
+    """寬 750、高 h 的遊戲圖是哪一台（devices.PROFILES 的 aspect）；iPhone 7／8 同高回 "iphone8"；認不得回 ""。
+    範圍內有好幾台時取最接近的（一樣近取 PROFILES 裡前面那台）：iPhone XS 1624 和 16PM 1630.4 只差 6.4，不能靠順序。
+    知道是哪一台的呼叫端請直接傳裝置名（detect(..., device=)、hp.read(..., device=)），不要靠圖高。"""
     try:
         from ms.core.devices import PROFILES
     except Exception:
         return ""
+    best = None
     for name, p in PROFILES.items():
         a = p.get("aspect")
-        if a and abs(h - 750 / a) <= DEVICE_TOL:
-            return "iphone8" if name == "iphone7" else name
-    return ""
+        if a and abs(h - 750 / a) <= DEVICE_TOL and (best is None or abs(h - 750 / a) < best[0]):
+            best = (abs(h - 750 / a), name)
+    if not best:
+        return ""
+    return "iphone8" if best[1] == "iphone7" else best[1]
 
 
 def _dev_keys(device: Optional[str]) -> Tuple[str, ...]:

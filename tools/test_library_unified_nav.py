@@ -122,8 +122,8 @@ for sid, trap in (("lib_dw", "傷害壁"), ("lib_mine", "地雷")):
           st.get("filter_traps") == [trap] and st.get("check_traps") is False and st.get("reward_any") is False
           and st.get("team") == "" and st.get("aim") == "smart" and st.get("source") == "library_sweep"
           and list(st.get("allow_traps") or []) == list(L.TRAP_NAMES) and L.validate(st) == "", st)
-check("書庫掃蕩開放有位置設定的主手機、iPhone 7、iPhone 8（沿用 iPhone 7）、iPad（2026-12-08）",
-      L.DEVICES == ("main16pm", "iphone7", "iphone8", "ipad")
+check("書庫掃蕩開放有位置設定的主手機、iPhone XS（2026-12-16 取代 iPhone 7、位置複製自主手機）、iPhone 8（沿用 iPhone 7）、iPad（2026-12-08）",
+      L.DEVICES == ("main16pm", "iphonexs", "iphone8", "ipad")
       and __import__("web_console").LIB_DEVICES == L.DEVICES and all(PROFILES[d].get("library") for d in L.DEVICES))
 check("iPad 書庫位置表 14 個鍵齊全、沒有換隊（team_swipe）", set(PROFILES["ipad"]["library"]) == set(L.LAYOUT_KEYS)
       and "team_swipe" not in PROFILES["ipad"]["library"], sorted(PROFILES["ipad"]["library"]))
@@ -648,7 +648,7 @@ _st = [dict(i, x=(i["x"] - _sx0) / (_sx1 - _sx0), y=(i["y"] - _sy0) / (_sy1 - _s
 _st_ip = json.load(open(os.path.join(HERE, "fixtures", "stamina_1208", "iphone_stamina.rebuilt.json"), encoding="utf-8"))["items"]
 _ev = dict(id="roa", name="活動", difficulty="究極", source="event", list_kw=("x",), title_kw="x")
 for _src, _scr, _tg in (("書庫", L, TGT()), ("活動", E, _ev)):
-    for _dev, _it, _what in (("ipad", _st, "真圖"), ("iphone8", _st_ip, "手動重建"), ("iphone7", _st_ip, "手動重建"), ("main16pm", _st_ip, "手動重建")):
+    for _dev, _it, _what in (("ipad", _st, "真圖"), ("iphone8", _st_ip, "手動重建"), ("iphone7", _st_ip, "手動重建"), ("iphonexs", _st_ip, "手動重建"), ("main16pm", _st_ip, "手動重建")):
         _lay = PROFILES[_dev].get("library")
         _sc = _scr.classify(_it)
         _a = _scr.step(_sc, _it, {"acc": {"target": dict(_tg, stamina_cans=True), "dev": _dev, "lib_layout": _lay}})
@@ -698,11 +698,11 @@ class _GuardDev:
         self.name, self.guard_app = name, False
 
 
-_gd = {n: _GuardDev(n) for n in ("ipad", "main16pm", "iphone8", "iphone7")}
+_gd = {n: _GuardDev(n) for n in ("ipad", "main16pm", "iphone8", "iphonexs")}
 for _d in _gd.values():
     getattr(FE, "guard_device", lambda d: None)(_d)
 check("farm_event：只有 iPad 打開前景 App 檢查（guard_app），其他裝置不變",
-      {n: d.guard_app for n, d in _gd.items()} == {"ipad": True, "main16pm": False, "iphone8": False, "iphone7": False},
+      {n: d.guard_app for n, d in _gd.items()} == {"ipad": True, "main16pm": False, "iphone8": False, "iphonexs": False},
       {n: d.guard_app for n, d in _gd.items()})
 
 # ---------- iPad（2026-12-08 真實畫面 tools/fixtures/library_ipad/：OCR 已是遊戲座標；取色走真的 Device.mean_rgb 套 iPad rect）----------

@@ -28,7 +28,7 @@ from ms.screens import event as E
 from ms.screens import training as T
 from ms.screens.common import Item, Action, find, has, norm, stop, tap, wait
 
-DEVICES = ("main16pm", "iphone7", "iphone8", "ipad")   # 量過位置的裝置；iPhone 8 和 iPhone 7 同尺寸，2026-12-02 先沿用 iPhone 7 的位置（「無陷阱」位置對不上就停）；iPad 2026-12-08
+DEVICES = ("main16pm", "iphonexs", "iphone8", "ipad")   # TODO(XS): iphonexs 的位置複製自 main16pm、還沒量（2026-12-16 取代 iPhone 7）；其他是量過位置的裝置；iPhone 8 和 iPhone 7 同尺寸，2026-12-02 先沿用 iPhone 7 的位置（「無陷阱」位置對不上就停）；iPad 2026-12-08
 # iPad 截圖縮得小，OCR 常讀錯字（tools/fixtures/library_ipad）：亮橘的「無陷阱」讀成「無降阱」、選單開著讀成「無海阱」，
 # 「決定」讀成「決足」，「選擇遊玩類型」讀成「邋擇遊玩類型」。這些裝置只在該畫面、該位置放寬比對，並多一道「面板變暗就不點」
 OCR_LOOSE = ("ipad",)

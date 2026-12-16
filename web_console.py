@@ -374,8 +374,8 @@ SCEN_BY_SCRIPT = {"farm_373.py": "farm", "farm_library.py": "sweep", "farm_zen.p
                   "farm_reizetsu.py": "hard", "farm_fight.py": "hard"}
 SRC_GROUP = {"farm_373.py": "活動冒險（主手機）", "farm_library.py": "追憶書庫", "farm_zen.py": "追憶書庫（專用腳本）",
              "farm_fujin.py": "專用腳本", "farm_reizetsu.py": "專用腳本"}
-BATTLE_DEVICES = ("iphone8", "iphone7", "main16pm", "ipad")
-LIB_DEVICES = ("main16pm", "iphone7", "iphone8", "ipad")        # 和 library_screens.DEVICES 一樣（tools/test_library_unified_nav.py 核對）
+BATTLE_DEVICES = ("iphone8", "iphonexs", "main16pm", "ipad")    # 2026-12-16 iPhone XS 取代 iPhone 7
+LIB_DEVICES = ("main16pm", "iphonexs", "iphone8", "ipad")        # 和 library_screens.DEVICES 一樣（tools/test_library_unified_nav.py 核對）
 
 
 def stage_scenario(script: Optional[str], preset: Dict[str, Any]) -> str:
@@ -730,12 +730,12 @@ BOND_ACCOUNTS = os.environ.get("MS_BOND_ACCOUNTS") or os.path.join(
 BOND_SHOT_DIR = os.path.join(BASE_DIR, ".debug_captures", "bond")   # bond_devices.py 每次辨識前存的截圖
 BOND_PATTERN = r"[Pp]ython[0-9.]* .*farm_bond\.py"
 BOND_DEVICE_NAMES = {"ipad": "iPad（副帳開房）", "main16pm": "主手機（主帳）", "iphone8": "iPhone 8（小帳）",
-                     "iphone7": "iPhone 7（小帳 2）"}
+                     "iphonexs": "iPhone XS（小帳 2）"}
 BOND_NOT_IN_FARM: set = set()    # 只看畫面、farm_bond 不用的裝置（2026-11-06 起 iPhone 7 也是小帳）
-BOND_SMALLS = ("iphone8", "iphone7")
+BOND_SMALLS = ("iphone8", "iphonexs")
 # 鏡像 App 用裝置名稱找手機（AVFoundation 的 uniqueID 不是 UDID），名稱用 ideviceinfo 從 UDID 查
 BOND_DEVICE_UDIDS = {"ipad": "00008027-000170E83CF0402E", "main16pm": "00008140-000A7C592133001C",
-                     "iphone8": "dfedb7857404d4e77a0d1d6c9d7306006c43eb3e", "iphone7": "2bacebf3fb702ff03070a707a46ad9deb519a70d"}
+                     "iphone8": "dfedb7857404d4e77a0d1d6c9d7306006c43eb3e", "iphonexs": "00008020-001C08100108002E"}
 _udid_names: Dict[str, tuple] = {}
 
 
@@ -792,7 +792,7 @@ def bond_state() -> Dict[str, Any]:
     for name, label in BOND_DEVICE_NAMES.items():
         d = (status.get("devices") or {}).get(name, {})
         auto = name == "iphone8" or mode == "auto"
-        if name == "iphone7" and running and not d:
+        if name == "iphonexs" and running and not d:
             auto = False                 # 這次沒接上（farm_bond 開始時沒偵測到），不算在跑
         fresh = running and d.get("t") and time.time() - d["t"] < 30
         shot = os.path.join(BOND_SHOT_DIR, name, "now.png") if name not in BOND_NOT_IN_FARM else ""
@@ -838,22 +838,22 @@ TRAINING_SCRIPT = os.path.join(BASE_DIR, "farm_training.py")
 TRAINING_LEDGER = os.path.join(BASE_DIR, "training_ledger.json")   # farm_training.py 寫在程式資料夾
 TRAINING_LOG = os.path.join(BASE_DIR, "training.log")
 TRAINING_STOPFILE = os.path.join(BASE_DIR, "training.stop")
-TRAINING_DEVICES = ("ipad", "iphone8", "iphone7", "main16pm")
+TRAINING_DEVICES = ("ipad", "iphone8", "iphonexs", "main16pm")
 TRAINING_GROUPS = ("1 羈絆主力", "2 羈絆養成")
 
 
 EVENT_PATTERN = r"[Pp]ython[0-9.]* .*farm_(event|coop)\.py"     # 四台連線（farm_coop.py）共用日誌、狀態、停止檔，算同一個任務
 EVENT_SCRIPT = os.path.join(BASE_DIR, "farm_event.py")
 COOP_SCRIPT = os.path.join(BASE_DIR, "farm_coop.py")
-COOP_HOSTS = ("ipad", "main16pm", "iphone8", "iphone7")      # 都可以當房主；小帳體力多，當房主就不用吃主帳、副帳的體力罐
+COOP_HOSTS = ("ipad", "main16pm", "iphone8", "iphonexs")      # 都可以當房主；小帳體力多，當房主就不用吃主帳、副帳的體力罐
 EVENT_LEDGER = os.path.join(BASE_DIR, "event_ledger.json")     # farm_event.py 寫在程式資料夾
 EVENT_LOG = os.path.join(BASE_DIR, "event.log")
 EVENT_STOPFILE = os.path.join(BASE_DIR, "event.stop")
 EVENT_PAUSEFILE = os.path.join(BASE_DIR, "event.pause")
 EVENT_STATUS = os.path.join(BASE_DIR, "event_status.json")     # farm_event.py 每一發更新（第幾場、輪到誰、瞄哪裡）
 EVENT_BOARD_DIR = os.path.join(BASE_DIR, ".debug_captures", "event")
-EVENT_DEVICES = ("iphone8", "iphone7", "main16pm", "ipad")
-EVENT_SMALLS = ("iphone8", "iphone7")     # 越獄小帳機：換到階級最高的小帳打；主手機／iPad 打目前登入的帳號
+EVENT_DEVICES = ("iphone8", "iphonexs", "main16pm", "ipad")
+EVENT_SMALLS = ("iphone8", "iphonexs")     # 越獄小帳機：換到階級最高的小帳打；主手機／iPad 打目前登入的帳號
 EVENT_MAX = 50                            # 每關一次最多排幾場
 
 
@@ -940,7 +940,7 @@ def event_args(data: Dict[str, Any]) -> Tuple[Optional[List[str]], str]:
         if any(unified_source(x.split(":")[0]) != "event" for x in plan):
             return None, KEEP_SAVE_SOLO
         if dev not in EVENT_SMALLS:
-            return None, "「沿用手機存檔」只能用在 iPhone 7、iPhone 8"
+            return None, "「沿用手機存檔」只能用在 iPhone XS、iPhone 8"
         if not isinstance(data.get("account"), str) or data["account"] in ("", "best"):
             return None, "「沿用手機存檔」要先選定一個帳號，不能用「階級最高」"
     args = ["--device", dev, "--plan", ",".join(plan)]
@@ -976,7 +976,7 @@ def coop_devices(args: List[str]) -> List[str]:
 
 def coop_args(stage: str, runs: int, data: Dict[str, Any]) -> Tuple[Optional[List[str]], str]:
     """多台連線的 /api/battle/start 參數 → (farm_coop.py 參數, 錯誤訊息)。
-    coop = {host, accounts: {iphone8, iphone7}, dry, main, two}；main 是 false 就不用主手機（三台）；
+    coop = {host, accounts: {iphone8, iphonexs}, dry, main, two}；main 是 false 就不用主手機（三台）；
     two 是 true 就只用兩台小帳（不碰主手機和 iPad）。"""
     c = data["coop"] if isinstance(data.get("coop"), dict) else {}
     sid = stage[6:] if stage.startswith("event:") else ""
@@ -993,7 +993,7 @@ def coop_args(stage: str, runs: int, data: Dict[str, Any]) -> Tuple[Optional[Lis
             return None, f"連線的 {k} 只能是 true 或 false"
     two = c.get("two") is True
     if two and c["host"] not in EVENT_SMALLS:
-        return None, "兩台連線只用小帳，房主要選 iPhone 7 或 iPhone 8"
+        return None, "兩台連線只用小帳，房主要選 iPhone XS 或 iPhone 8"
     no_main = c.get("main") is False and not two
     if no_main and c["host"] == "main16pm":
         return None, "三台連線不用主手機，房主要選別台"
@@ -1607,7 +1607,8 @@ def attention() -> List[Dict[str, Any]]:
 
 
 def device_battery(dev: str) -> Optional[Dict[str, Any]]:
-    """USB 接著的裝置電量（ideviceinfo，60 秒快取）。iPhone 7 低電量會跳 iOS 警告蓋住遊戲（11/21 19:40）。"""
+    """USB 接著的裝置電量（ideviceinfo，60 秒快取）。iPhone 7 低電量會跳 iOS 警告蓋住遊戲（11/21 19:40）。
+    BOND_DEVICE_UDIDS 裡的裝置都會查（2026-12-16 起是 iPhone 8、iPhone XS、主手機、iPad；iPhone 7 已退役）。"""
     udid = BOND_DEVICE_UDIDS.get(dev)
     if not udid or udid not in usb_ids():
         return None
@@ -1781,7 +1782,7 @@ def stats_state() -> Dict[str, Any]:
 
 
 # ---------- 裝置鎖（2026-11-23）：不同任務可以同時跑在不同裝置上 ----------
-DEV_LABEL = {"iphone8": "iPhone 8", "iphone7": "iPhone 7", "ipad": "iPad", "main16pm": "主手機"}
+DEV_LABEL = {"iphone8": "iPhone 8", "iphonexs": "iPhone XS", "iphone7": "iPhone 7", "ipad": "iPad", "main16pm": "主手機"}   # iphone7 留著：舊紀錄／舊程式的名稱
 
 
 def device_users() -> Dict[str, str]:
@@ -1801,7 +1802,7 @@ def device_users() -> Dict[str, str]:
         elif assist_running():
             out["main16pm"] = "代打"
     # 舊版程式（11-23 以前啟動、不拿鎖）還在跑：照它的參數把會用到的裝置都算佔用
-    for pat, task, flag, default in ((BOND_PATTERN, "刷羈絆", "", ("ipad", "main16pm", "iphone8", "iphone7")),
+    for pat, task, flag, default in ((BOND_PATTERN, "刷羈絆", "", ("ipad", "main16pm", "iphone8", "iphonexs")),
                                      (TRAINING_PATTERN, "訓練冒險", "--devices", ("ipad", "iphone8")),
                                      (GACHA_PATTERN, "簽到領獎", "--phones", BOND_SMALLS),
                                      (HERO_PATTERN, "英雄神殿檢查", "--phones", BOND_SMALLS)):

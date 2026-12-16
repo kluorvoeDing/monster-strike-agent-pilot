@@ -71,10 +71,11 @@ DEFAULT_CONFIG = {
         # 4 人房（兩台小帳）房主 1P、兩個小帳 2P／3P（看誰先進房，從房間畫面讀）、主帳 4P
         "ipad": {"role": "host", "slots": [1, 4]},
         "iphone8": {"role": "small", "slots": [2]},
-        "iphone7": {"role": "small", "slots": [2]},
+        "iphone7": {"role": "small", "slots": [2]},     # 已退役（2026-12-16 由 iPhone XS 取代）；留著：舊的 bond_config.json 還寫 iphone7 時不會 KeyError
+        "iphonexs": {"role": "small", "slots": [2]},
         "main16pm": {"role": "main", "slots": [3]},
     },
-    "small_devices": ["iphone8", "iphone7"],   # 接得上的才會用；只有一台時就是原本的 3 人房
+    "small_devices": ["iphone8", "iphonexs"],  # 接得上的才會用；只有一台時就是原本的 3 人房（bond_config.json 有寫就以它為準）
     "names": {"ipad": "K2", "main16pm": "K.L"},   # 底部隊伍列上的玩家名字（小帳用帳號暱稱）
     "pull_length": 0.18,
     "shot_ms": 160,

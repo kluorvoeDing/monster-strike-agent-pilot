@@ -37,7 +37,7 @@ LOG = os.path.join(DATA, "friend_links.log")
 STOPFILE = os.path.join(DATA, "friend_links.stop")
 ACCOUNTS_JSON = os.path.join(MSCTL_DIR, "accounts.json")
 TW = datetime.timezone(datetime.timedelta(hours=8))
-SMALLS = ("iphone8", "iphone7")
+SMALLS = ("iphone8", "iphonexs")      # 2026-12-16 iPhone XS 取代 iPhone 7
 GROUP = "2 羈絆養成"
 ROUND_TIMEOUT_S = 240
 TARGETS = (   # (名稱, ID, 好友連結)

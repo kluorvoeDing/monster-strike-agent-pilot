@@ -29,6 +29,9 @@ no_phone.install()
 import subprocess  # noqa: E402
 import time  # noqa: E402
 import msctl as M  # noqa: E402
+# 2026-12-16 iPhone XS 取代 iPhone 7：msctl.PHONES 現在多一台已退役的 iphone7（保留舊設定）。這支測「兩台小帳」的同步／換帳號保護，所以只留現役的 iphone8、iphonexs；
+# iphonexs 的 find_data10 關掉（建立 Phone("iphonexs") 才不會 ssh 去找遊戲容器；測試不連手機）
+M.PHONES = {_h: dict(_p, find_data10=False) for _h, _p in M.PHONES.items() if _h in ("iphone8", "iphonexs")}
 import crawl as CR  # noqa: E402
 import devlock as DL  # noqa: E402
 import account_runner as R  # noqa: E402
@@ -216,7 +219,7 @@ def reset():
     for f in os.listdir(DATA):
         f = os.path.join(DATA, f)
         shutil.rmtree(f) if os.path.isdir(f) else os.remove(f)
-    put(FB.CONFIG, json.dumps({"mode": "semi", "account_group": "1 羈絆主力", "small_devices": ["iphone8", "iphone7"]}))
+    put(FB.CONFIG, json.dumps({"mode": "semi", "account_group": "1 羈絆主力", "small_devices": ["iphone8", "iphonexs"]}))
 
 
 OUTCOME = {}            # 帳號 → 例外（這個帳號跑失敗）
@@ -343,7 +346,7 @@ for name, case in CASES.items():
     run_main(case, {"iphone8": p})
     M.sync_after_saveback = _ok
     check(f"{name}：同步丟例外 -> 照常打完兩個帳號、都記待同步", (PLAYED, sorted((x["account"], x["from"], x["to"]) for x in M._pending_load())),
-          ([first, second], sorted((a, "iphone8", "iphone7") for a in (first, second))))
+          ([first, second], sorted((a, "iphone8", "iphonexs") for a in (first, second))))
     M._pending_save([])
     # 打完卻存不回：進度留在手機上，下次換帳號擋得住
     p = phone(C)
@@ -357,22 +360,22 @@ for name, case in CASES.items():
     check("　再跑一次：停，進度沒有被蓋掉", (PLAYED, get(p.data10)), ([], f"{first} 打完"))
 
 # ---------- 刷羈絆：兩台小帳＋房主＋主帳，一台停下來，另一台照常打完，房主不會一直等 ----------
-p8, p7 = phone(C, USER), phone(C, host="iphone7")
+p8, p7 = phone(C, USER), phone(C, host="iphonexs")
 
 
 def auto_cfg():
     bond = CASES["刷羈絆"]
     bond.patch()
-    put(FB.CONFIG, json.dumps({"mode": "auto", "account_group": "1 羈絆主力", "small_devices": ["iphone8", "iphone7"]}))
+    put(FB.CONFIG, json.dumps({"mode": "auto", "account_group": "1 羈絆主力", "small_devices": ["iphone8", "iphonexs"]}))
 
 
 auto = types.SimpleNamespace(mod=FB, argv=[], title="刷羈絆結束", patch=auto_cfg)
-last = run_main(auto, {"iphone8": p8, "iphone7": p7, "ipad": None, "main16pm": None})
-check("刷羈絆全自動：iPhone 8 停、iPhone 7 照常打完兩個帳號，房主、主帳都收工", (sorted(PLAYED), get(p8.data10), p8.open, sum(c.startswith("close") for c in CMDS)), (sorted([A, B]), USER, True, 4))
+last = run_main(auto, {"iphone8": p8, "iphonexs": p7, "ipad": None, "main16pm": None})
+check("刷羈絆全自動：iPhone 8 停、iPhone XS 照常打完兩個帳號，房主、主帳都收工", (sorted(PLAYED), get(p8.data10), p8.open, sum(c.startswith("close") for c in CMDS)), (sorted([A, B]), USER, True, 4))
 check("　最後一行寫 iPhone 8 停的原因；中途日誌寫「這台停止」", (bool(end_re("刷羈絆結束", "iphone8", "").pattern) and f"（停止：iphone8 {KEY}：{C} 在上次存回後有變動" in last, any("這台停止" in x for x in LINES)), (True, True))
-p8, p7 = phone(C, USER), phone(C, USER, host="iphone7")
-last = run_main(auto, {"iphone8": p8, "iphone7": p7, "ipad": None, "main16pm": None})
-check("刷羈絆全自動：兩台都停 -> 整輪結束，最後一行兩台都寫", (PLAYED, sorted(re.findall(rf"(iphone\d) {KEY}：", last)), last.count("停止："), last.count("；")), ([], ["iphone7", "iphone8"], 1, 1))
+p8, p7 = phone(C, USER), phone(C, USER, host="iphonexs")
+last = run_main(auto, {"iphone8": p8, "iphonexs": p7, "ipad": None, "main16pm": None})
+check("刷羈絆全自動：兩台都停 -> 整輪結束，最後一行兩台都寫", (PLAYED, sorted(re.findall(rf"(iphone\w+) {KEY}：", last)), last.count("停止："), last.count("；")), ([], ["iphone8", "iphonexs"], 1, 1))
 p = phone(C)
 real_switch, p.switch = p.switch, lambda *a, **k: (_ for _ in ()).throw(RuntimeError("ssh 斷線\n第二行"))
 last = run_main(CASES["刷羈絆"], {"iphone8": p})
@@ -391,10 +394,10 @@ def coop_play(dev, role, schedule, key, my_name, opts, resumed=False):
     raise BL.RoundFailed("已停止")
 
 
-coop = types.SimpleNamespace(mod=FC, title="活動冒險結束", argv=["--plan", "roa:2", "--host", "iphone7", "--smalls-only", "--accounts", f"iphone8={A},iphone7={B}"],
+coop = types.SimpleNamespace(mod=FC, title="活動冒險結束", argv=["--plan", "roa:2", "--host", "iphonexs", "--smalls-only", "--accounts", f"iphone8={A},iphonexs={B}"],
                              patch=lambda: (setattr(FC, "play_all", coop_play), setattr(FC, "close_room", lambda d: None)))
-p8, p7 = phone(C, USER), phone(B, host="iphone7")
-last = run_main(coop, {"iphone8": p8, "iphone7": p7})
+p8, p7 = phone(C, USER), phone(B, host="iphonexs")
+last = run_main(coop, {"iphone8": p8, "iphonexs": p7})
 check("連線：iPhone 8 停 -> 全部停；存檔沒動、帳號狀態沒寫失敗", (PLAYED, get(p8.data10), p8.open, "failed" in str(ledgers(FC))), ([], USER, True, False))
 check("　最後一行寫哪一台、為什麼", last, f"===== 活動冒險結束（停止：iphone8 {KEY}：{C} 在上次存回後有變動，這次要換的是 {A}）=====")
 
@@ -510,7 +513,7 @@ check(f"輪流換帳號：每個指令都試過斷線／強制結束（{n} 種�
 # ---------- 兩台一起跑：正常同步、存回失敗不可再領、這台的是舊存檔 ----------
 pend = lambda: [(x["account"], x["from"], x["to"]) for x in M._pending_load()]
 to = lambda src, dst, *accs: [{"account": a, "from": src, "to": dst} for a in accs]
-BOTH_ARGV = {"訓練冒險": ["--devices", "iphone8,iphone7"]}
+BOTH_ARGV = {"訓練冒險": ["--devices", "iphone8,iphonexs"]}
 two_dev = lambda name: (auto, {"ipad": None, "main16pm": None}) if name == "刷羈絆" else (CASES[name], {})
 argv_of = lambda name: [] if name == "刷羈絆" else BOTH_ARGV.get(name, CASES[name].argv)
 SKIP = lambda n: f"，跳過 {n} 個帳號（另一台打過、新存檔還沒同步過來；兩台都接上再開始）"
@@ -523,14 +526,14 @@ def event_on(dev):
 for name, case in CASES.items():
     run, extra = two_dev(name)
     first, second = case.names
-    p8, p7 = phone(C), phone(C, host="iphone7")
-    last = run_main(run, {"iphone8": p8, "iphone7": p7, **extra}, argv_of(name))
+    p8, p7 = phone(C), phone(C, host="iphonexs")
+    last = run_main(run, {"iphone8": p8, "iphonexs": p7, **extra}, argv_of(name))
     check(f"{name}：兩台接著正常跑完：每個帳號只打一次、兩台資料夾一樣、沒有待同步、沒有誤停或誤判衝突",
           (sorted(PLAYED), [get(p8.folder(a)) == get(p7.folder(a)) == f"{a} 打完" for a in case.names], pend(), [x for x in LINES if "兩台都有還沒同步" in x], "停止" in last or "跳過" in last),
           (sorted([first, second]), [True, True], [], [], False))
-    # iPhone 8 打完第一個帳號卻存不回；iPhone 7 等它失敗之後才開始換帳號
-    p8, p7, failed = phone(C), phone(C, host="iphone7"), threading.Event()
-    LINK.update(iphone8=p8, iphone7=p7)
+    # iPhone 8 打完第一個帳號卻存不回；iPhone XS 等它失敗之後才開始換帳號
+    p8, p7, failed = phone(C), phone(C, host="iphonexs"), threading.Event()
+    LINK.update(iphone8=p8, iphonexs=p7)
 
     def no_save(acc):
         failed.set()
@@ -541,23 +544,23 @@ for name, case in CASES.items():
         _sleep(0.1)
         return real(path, **k)
     p8.saveback, p7.switch = no_save, late
-    last = run_main(run, {"iphone8": p8, "iphone7": p7, **extra}, argv_of(name))
+    last = run_main(run, {"iphone8": p8, "iphonexs": p7, **extra}, argv_of(name))
     bad = get(p8.state)
-    check(f"{name}：兩台、iPhone 8 存回失敗：這一輪 iPhone 7 不可以再領到同一個帳號（它的是舊存檔）；記錄留著、沒有待同步",
+    check(f"{name}：兩台、iPhone 8 存回失敗：這一輪 iPhone XS 不可以再領到同一個帳號（它的是舊存檔）；記錄留著、沒有待同步",
           (PLAYED.count(bad), get(p8.data10), [x for x in pend() if x[0] == bad], "打完了但存回失敗" in last), (1, f"{bad} 打完", [], True))
     # 這台的是舊存檔：跳過，換下一個
     p8 = phone(C)
-    last = run_main(case, {"iphone8": p8}, pending=to("iphone7", "iphone8", first))
+    last = run_main(case, {"iphone8": p8}, pending=to("iphonexs", "iphone8", first))
     check(f"{name}：第一個帳號在另一台打過、還沒同步過來 -> 跳過它、打第二個，帳本沒寫失敗，最後一行看得到跳過幾個",
           (PLAYED, get(p8.folder(first)), SKIP(1) in last, "停止" in last, bool(re.search(r'failed|"error": "', str(ledgers(case.mod)))), any(f"跳過 {first}" in x for x in LINES), held()),
           ([second], f"{first} 存好的", True, False, False, True, []))
     p8 = phone(C)
     before = snap(p8)
-    last = run_main(case, {"iphone8": p8}, pending=to("iphone7", "iphone8", first, second))
+    last = run_main(case, {"iphone8": p8}, pending=to("iphonexs", "iphone8", first, second))
     check("　兩個都是舊的：都跳過就結束（不會一直領），手機完全沒動", (PLAYED, SKIP(2) in last, snap(p8) == before, [c for c in CMDS if c in ("KILL", "LAUNCH")]), ([], True, True, []))
-    p8, p7 = phone(C), phone(C, host="iphone7")
+    p8, p7 = phone(C), phone(C, host="iphonexs")
     put(p7.folder(first), "另一台的新進度")
-    last = run_main(run, {"iphone8": p8, "iphone7": p7, **extra}, argv_of(name), pending=to("iphone7", "iphone8", first))
+    last = run_main(run, {"iphone8": p8, "iphonexs": p7, **extra}, argv_of(name), pending=to("iphonexs", "iphone8", first))
     check("　兩台都接上：開始換帳號前先補同步，用新的存檔打，不跳過", ("另一台的新進度" in [d for _, d in STARTS], [x for x in CMDS if x in ("sync_pending", "KILL")][:1] == ["sync_pending"], "跳過" in last, pend()), (True, True, False, []))
 
 # 自己挑帳號的兩支：存回失敗的帳號，挑的時候就要排除（上面靠整輪停止也擋得住，時間差擋不住）
@@ -566,7 +569,7 @@ CASES["刷羈絆"].patch()
 got = FB.claim_account(["1 羈絆主力"], "iphone8")["path"]
 R.save_failed("iphone8", phone(C), got, RuntimeError("x"), log)
 FB.release_account(got, failed=True)
-nxt = [(FB.claim_account(["1 羈絆主力"], d) or {}).get("path") for d in ("iphone7", "iphone8")]
+nxt = [(FB.claim_account(["1 羈絆主力"], d) or {}).get("path") for d in ("iphonexs", "iphone8")]
 check("刷羈絆：存回失敗、歸還之後，兩台都領不到它", (got in nxt, nxt[1]), (False, None))
 for a in S1:
     DL.unlock_account(a)
@@ -577,13 +580,13 @@ p.saveback = lambda acc: (_ for _ in ()).throw(RuntimeError("ssh 斷線"))
 run_main(CASES["刷羈絆"], {"iphone8": p})
 FB.release_account = real_release
 check("　存回失敗：先登記不可再領、才歸還認領（另一台沒有空檔可以搶）", order, [True])
-lim = Case(FB, [], S1, "刷羈絆結束", None, lambda: (CASES["刷羈絆"].patch(), put(FB.CONFIG, json.dumps({"mode": "semi", "account_group": "1 羈絆主力", "small_devices": ["iphone8", "iphone7"], "round_limit": 1}))))
-last = run_main(lim, {"iphone8": phone(C)}, pending=to("iphone7", "iphone8", A))
+lim = Case(FB, [], S1, "刷羈絆結束", None, lambda: (CASES["刷羈絆"].patch(), put(FB.CONFIG, json.dumps({"mode": "semi", "account_group": "1 羈絆主力", "small_devices": ["iphone8", "iphonexs"], "round_limit": 1}))))
+last = run_main(lim, {"iphone8": phone(C)}, pending=to("iphonexs", "iphone8", A))
 check("刷羈絆：跳過的帳號不佔這一輪的名額（上限 1 個，照樣打下一個）", (PLAYED, SKIP(1) in last), ([B], True))
 reset()
 CASES["改暱稱"].patch()
 R.save_failed("iphone8", phone(C), A, RuntimeError("x"), log)
-_call(lambda: RN.phone_loop(Dev(phone(C, host="iphone7"), "iphone7"), False, None))
+_call(lambda: RN.phone_loop(Dev(phone(C, host="iphonexs"), "iphonexs"), False, None))
 check("改暱稱：存回失敗的帳號，另一台不會領到", PLAYED, [B])
 reset()
 R.NO_RECLAIM.add(A)
@@ -591,39 +594,39 @@ n_claim = []
 check("一直領到「不可再領」的帳號：不會沒完沒了", R.claim_free(lambda: n_claim.append(1) or ({"path": A} if len(n_claim) < 50 else None), lambda r: None, DL, "t", "iphone8") + (len(n_claim),), (None, [], 2))
 for kw in (dict(limit=1), dict(once=True)):
     reset()
-    M._pending_save(to("iphone7", "iphone8", A))
+    M._pending_save(to("iphonexs", "iphone8", A))
     p = phone(C)
     ev, err = one(p, skip_stale=True, **kw)
     check(f"跳過的不算進 {'、'.join(kw)}：照樣打下一個；跳過的不歸還認領、不呼叫 on_fail", (ev, err, get(p.folder(B))), ([(B, True)], "", f"{B} 打完"))
 
 # ---------- 指定帳號（單人活動、連線）：這台的是舊存檔就停。第一個就是正式 sync_pending.json 現在的情況 ----------
-p8, p7 = phone(A), phone(C, host="iphone7")
+p8, p7 = phone(A), phone(C, host="iphonexs")
 put(p8.folder(A), "換好的隊伍")
 before = snap(p7)
-last = run_main(event_on("iphone7"), {"iphone7": p7}, pending=to("iphone8", "iphone7", A))
-check("單人活動：iPhone 8 存回過、iPhone 7 沒同步到，iPhone 7 打同一個帳號 -> 停，手機完全沒動；最後一行寫得出原因",
-      (PLAYED, snap(p7) == before, last, pend()), ([], True, f"===== 活動冒險結束（停止：iphone7 {KEY}：{A} 在另一台打過、新存檔還沒同步過來；兩台都接上再開始）=====", [(A, "iphone8", "iphone7")]))
-check("　勾了沿用也一樣停", (run_main(event_on("iphone7"), {"iphone7": p7}, event_on("iphone7").argv + ["--keep-phone-save"], to("iphone8", "iphone7", A)) == last, snap(p7) == before), (True, True))
-last = run_main(event_on("iphone7"), {"iphone7": p7, "iphone8": p8}, pending=to("iphone8", "iphone7", A))
-check("　兩台都接上：先同步，iPhone 7 從換好的隊伍開打，打完兩台一樣", (STARTS, "停止" in last, get(p8.folder(A)), get(p7.folder(A)), pend()), ([("iphone7", "換好的隊伍")], False, f"{A} 打完", f"{A} 打完", []))
+last = run_main(event_on("iphonexs"), {"iphonexs": p7}, pending=to("iphone8", "iphonexs", A))
+check("單人活動：iPhone 8 存回過、iPhone XS 沒同步到，iPhone XS 打同一個帳號 -> 停，手機完全沒動；最後一行寫得出原因",
+      (PLAYED, snap(p7) == before, last, pend()), ([], True, f"===== 活動冒險結束（停止：iphonexs {KEY}：{A} 在另一台打過、新存檔還沒同步過來；兩台都接上再開始）=====", [(A, "iphone8", "iphonexs")]))
+check("　勾了沿用也一樣停", (run_main(event_on("iphonexs"), {"iphonexs": p7}, event_on("iphonexs").argv + ["--keep-phone-save"], to("iphone8", "iphonexs", A)) == last, snap(p7) == before), (True, True))
+last = run_main(event_on("iphonexs"), {"iphonexs": p7, "iphone8": p8}, pending=to("iphone8", "iphonexs", A))
+check("　兩台都接上：先同步，iPhone XS 從換好的隊伍開打，打完兩台一樣", (STARTS, "停止" in last, get(p8.folder(A)), get(p7.folder(A)), pend()), ([("iphonexs", "換好的隊伍")], False, f"{A} 打完", f"{A} 打完", []))
 real_pending, M.sync_pending = M.sync_pending, lambda *a, **k: (_ for _ in ()).throw(RuntimeError("同步壞了"))
-p7 = phone(C, host="iphone7")
-last = run_main(event_on("iphone7"), {"iphone7": p7}, pending=to("iphone8", "iphone7", A))
+p7 = phone(C, host="iphonexs")
+last = run_main(event_on("iphonexs"), {"iphonexs": p7}, pending=to("iphone8", "iphonexs", A))
 check("　補同步丟例外：不影響檢查，照樣停", (PLAYED, "還沒同步過來" in last), ([], True))
-last = run_main(event_on("iphone7"), {"iphone7": p7})
+last = run_main(event_on("iphonexs"), {"iphonexs": p7})
 check("　補同步丟例外、沒有待同步：照常打", (PLAYED, "停止" in last), ([A], False))
-last = run_main(CASES["訓練冒險"], {"iphone8": phone(C)}, pending=to("iphone7", "iphone8", A))
+last = run_main(CASES["訓練冒險"], {"iphone8": phone(C)}, pending=to("iphonexs", "iphone8", A))
 check("　訓練冒險也一樣：照常打其他帳號、跳過舊的", (PLAYED, SKIP(1) in last), ([B], True))
 M.sync_pending = real_pending
-p8, p7 = phone(C), phone(B, host="iphone7")
+p8, p7 = phone(C), phone(B, host="iphonexs")
 before, real_stale = snap(p8), p8.stale_here
 p8.stale_here = lambda a: a == A
-last = run_main(coop, {"iphone8": p8, "iphone7": p7})
+last = run_main(coop, {"iphone8": p8, "iphonexs": p7})
 check("連線：iPhone 8 的是舊存檔 -> 全部停、手機沒動、最後一行有原因", (PLAYED, snap(p8) == before, last),
       ([], True, f"===== 活動冒險結束（停止：iphone8 {KEY}：{A} 在另一台打過、新存檔還沒同步過來；兩台都接上再開始）====="))
 for mode in ("stop", "keep", "overwrite"):
     reset()
-    M._pending_save(to("iphone7", "iphone8", A))
+    M._pending_save(to("iphonexs", "iphone8", A))
     p = phone(C)
     before = snap(p)
     try:
@@ -633,7 +636,7 @@ for mode in ("stop", "keep", "overwrite"):
     check(f"switch（{mode}）遇到舊存檔：{'放行' if mode == 'overwrite' else '停、不動手機'}", r, False if mode == "overwrite" else (True, False, True))
 
 # 兩邊都待同步：接上兩台也不會自動同步，不可以叫人「兩台都接上再開始」
-conflict = to("iphone7", "iphone8", A) + to("iphone8", "iphone7", A)
+conflict = to("iphonexs", "iphone8", A) + to("iphone8", "iphonexs", A)
 for mode in ("stop", "keep"):
     reset()
     M._pending_save(conflict)
@@ -644,15 +647,15 @@ for mode in ("stop", "keep"):
     except M.PhoneSaveChanged as e:
         r = (e.stale, e.both, e.can_keep, e.short, "兩台都接上再開始" in e.short + e.hint + str(e), snap(p) == before)
     check(f"兩邊都待同步（{mode}）：停、原因寫要人工確認、不叫人接上兩台", r, (True, True, False, f"{A} 兩台都有還沒同步的進度，分不出哪一份是新的，需要人工確認", False, True))
-p8, p7 = phone(C), phone(C, host="iphone7")
-last = run_main(event_on("iphone8"), {"iphone8": p8, "iphone7": p7}, pending=conflict)
+p8, p7 = phone(C), phone(C, host="iphonexs")
+last = run_main(event_on("iphone8"), {"iphone8": p8, "iphonexs": p7}, pending=conflict)
 check("　單人活動、兩台都接著：停、最後一行寫原因，待同步兩筆都留著", (PLAYED, f"{KEY}：{A} 兩台都有還沒同步的進度" in last, len(pend())), ([], True, 2))
-last = run_main(CASES["訓練冒險"], {"iphone8": phone(C)}, pending=conflict + to("iphone7", "iphone8", B))
+last = run_main(CASES["訓練冒險"], {"iphone8": phone(C)}, pending=conflict + to("iphonexs", "iphone8", B))
 check("　輪流的：跳過，最後一行寫其中幾個要人工確認", (PLAYED, "，跳過 2 個帳號（另一台打過" in last, "其中 1 個兩台都有還沒同步的進度，需要人工確認）=====" in last), ([], True, True))
-p8, p7 = phone(C), phone(C, host="iphone7")
+p8, p7 = phone(C), phone(C, host="iphonexs")
 put(p8.folder(A), "確認過是新的")
-last = run_main(event_on("iphone7"), {"iphone8": p8, "iphone7": p7}, pending=[x for x in conflict if x["from"] != "iphone7"])
-check("　照 PITFALLS 的解法刪掉舊的那一筆：兩台接上就自動同步、用新的打", (STARTS, pend()), ([("iphone7", "確認過是新的")], []))
+last = run_main(event_on("iphonexs"), {"iphone8": p8, "iphonexs": p7}, pending=[x for x in conflict if x["from"] != "iphonexs"])
+check("　照 PITFALLS 的解法刪掉舊的那一筆：兩台接上就自動同步、用新的打", (STARTS, pend()), ([("iphonexs", "確認過是新的")], []))
 
 # ---------- 存回之後、同步完成之前被強制結束：待同步要已經記下來 ----------
 for live in (False, True):
@@ -666,15 +669,15 @@ for live in (False, True):
                                            on_ok=die if at == "on_ok" else lambda *a: None, on_fail=lambda *a: "count", log=log, stopped=lambda: False, stop_all=lambda: None,
                                            sync=die, boot_wait_s=0, keep=(lambda: True) if live else None))
         DL.unlock_account(A)
-        check(f"存回完（{'開著存回' if live else '關遊戲存回'}）、在 {at} 被強制結束：已經記了待同步", (get(p.folder(A)), pend()), ("打完", [(A, "iphone8", "iphone7")]))
+        check(f"存回完（{'開著存回' if live else '關遊戲存回'}）、在 {at} 被強制結束：已經記了待同步", (get(p.folder(A)), pend()), ("打完", [(A, "iphone8", "iphonexs")]))
 reset()
 p = phone(A, USER)
 p.cut = lambda cmd: (_ for _ in ()).throw(RuntimeError("斷線")) if "存回前" in cmd else None
 _call(lambda: p.saveback(A))
 check("沒有真的存回：不可以記待同步（2026-11-30）", (get(p.folder(A)), pend()), (f"{A} 存好的", []))
 
-# ---------- 兩台接著跑：iPhone 8 打 A，第 i 個指令被強制結束／斷線；之後 iPhone 7 打 A、再回 iPhone 8 換 A（2026-12-14 複審） ----------
-# 不可以發生：iPhone 7 拿舊存檔打，而且回 iPhone 8 時沒有停下來（iPhone 8 的新進度只剩備份）。
+# ---------- 兩台接著跑：iPhone 8 打 A，第 i 個指令被強制結束／斷線；之後 iPhone XS 打 A、再回 iPhone 8 換 A（2026-12-14 複審） ----------
+# 不可以發生：iPhone XS 拿舊存檔打，而且回 iPhone 8 時沒有停下來（iPhone 8 的新進度只剩備份）。
 
 
 def queue_run(p, play, **kw):
@@ -688,7 +691,7 @@ for live in (False, True):
         lost, n = [], 0
         for i in range(1, 80):
             reset()
-            p8, p7, cnt, at, start = phone(C), phone(C, host="iphone7"), [0], [], []
+            p8, p7, cnt, at, start = phone(C), phone(C, host="iphonexs"), [0], [], []
 
             def cut(cmd, i=i, how=how, cnt=cnt, at=at):
                 cnt[0] += 1
@@ -702,7 +705,7 @@ for live in (False, True):
 
             def play7(d, r, p7=p7, start=start):
                 start.append(get(p7.data10))
-                put(p7.data10, start[0] + "＋iPhone 7")
+                put(p7.data10, start[0] + "＋iPhone XS")
                 return 1
             p8.cut = cut
             queue_run(p8, play8, **({"keep": lambda: True} if live else {}))
@@ -823,7 +826,7 @@ r = crawl(p, [A, B], lambda tag: seen.append(get(p.state)) or put(p.data10, "登
 check("crawl：存回失敗 -> 停、記錄留著、沒有離開紀錄、進度還在，最後一行有原因",
       (r, set(seen), os.path.exists(p.state) and get(p.state), p._left(), get(p.data10), LINES[-1].startswith("完成：") and f"（停止：iphone8 {A} 登入了但存回失敗" in LINES[-1]), ("", {A}, A, {}, "登入後的進度", True))
 p, seen = phone(C), []
-r = crawl(p, [A, B], broken_look, pending=to("iphone7", "iphone8", A))
+r = crawl(p, [A, B], broken_look, pending=to("iphonexs", "iphone8", A))
 check("crawl：這台的是舊存檔 -> 跳過、讀下一個，最後一行寫跳過幾個", (r, seen, "，跳過 1 個帳號" in LINES[-1], "停止" in LINES[-1]), ("", [B], True, False))
 p = phone(C, USER)
 r = crawl(p, [A, B])
@@ -842,8 +845,8 @@ def summary(last):
 reset()
 R.note_skip("iphone8", A, RuntimeError("x"), log)
 check("指揮艙：只有跳過 -> 不算停止、不算失敗", summary(R.end_line("訓練冒險結束")), ("", [], 0))
-R.note_untouched("iphone7", M.PhoneSaveChanged("x", short=f"{B} 在上次存回後有變動"), log)
-check("指揮艙：跳過＋iPhone 7 停 -> 停的是 iPhone 7", summary(R.end_line("訓練冒險結束")), (W.STOP_PHONE_SAVE, [("iphone7", B)], 0))
+R.note_untouched("iphonexs", M.PhoneSaveChanged("x", short=f"{B} 在上次存回後有變動"), log)
+check("指揮艙：跳過＋iPhone XS 停 -> 停的是 iPhone XS", summary(R.end_line("訓練冒險結束")), (W.STOP_PHONE_SAVE, [("iphonexs", B)], 0))
 
 # ---------- 改暱稱：離開紀錄的帳號跟著改名 ----------
 p = phone("", USER)
@@ -940,14 +943,14 @@ def post(path, body):
 
 
 solo = {"stage": "event:maou", "runs": 2, "account": B}
-two = {"host": "iphone7", "accounts": {"iphone8": A, "iphone7": B}, "two": True}
-jobs = [("/api/battle/start", dict(solo, device=d, **kw)) for d in ("iphone8", "iphone7", "main16pm", "ipad") for kw in ({}, {"semi": True})]
+two = {"host": "iphonexs", "accounts": {"iphone8": A, "iphonexs": B}, "two": True}
+jobs = [("/api/battle/start", dict(solo, device=d, **kw)) for d in ("iphone8", "iphonexs", "main16pm", "ipad") for kw in ({}, {"semi": True})]
 jobs += [("/api/battle/start", dict(solo, device="iphone8", account="best")), ("/api/battle/start", dict(solo, device="iphone8", keep_phone_save=True)),
          ("/api/event/start", {"device": "iphone8", "plan": {"maou": 2, "roa": 1}, "account": A})]
 jobs += [("/api/battle/start", dict(solo, coop=dict(two, **kw))) for kw in ({}, {"dry": True}, {"two": False, "main": False}, {"two": False, "host": "ipad"})]
-jobs += [("/api/training/start", dict(devices=d, **kw)) for d in (["iphone8"], ["ipad", "iphone8", "iphone7", "main16pm"]) for kw in ({}, {"once": True}, {"ss": False}, {"ss": "stage2"})]
+jobs += [("/api/training/start", dict(devices=d, **kw)) for d in (["iphone8"], ["ipad", "iphone8", "iphonexs", "main16pm"]) for kw in ({}, {"once": True}, {"ss": False}, {"ss": "stage2"})]
 jobs += [("/api/bond/start", kw) for kw in ({}, {"once": True})] + [("/api/hero/start", {})]
-jobs += [("/api/gacha/start", dict(phones=ph, **kw)) for ph in (["iphone8"], ["iphone8", "iphone7"]) for kw in ({}, {"draw": False}, {"rewards": False, "draw": False})]
+jobs += [("/api/gacha/start", dict(phones=ph, **kw)) for ph in (["iphone8"], ["iphone8", "iphonexs"]) for kw in ({}, {"draw": False}, {"rewards": False, "draw": False})]
 out = [(path, body, post(path, body)[0]) for path, body in jobs]
 check(f"指揮艙每一種「開始」都有啟動（{len(jobs)} 種）", ([(a, b, c) for a, b, c in out if not c.get("ok")], len(SENT)), ([], len(jobs)))
 srv.shutdown()

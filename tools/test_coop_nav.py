@@ -750,15 +750,15 @@ a = go(load("event/33_home.json"), mem("join"))
 check("加入者在主選單（真實）：參加多人遊玩", a["kind"] == "tap" and "參加多人遊玩" in a["why"], a)
 
 # ---------- 槽位與瞄準 ----------
-P.NAMES.update(ipad="K2", main16pm="K.L", iphone8="A01", iphone7="B37")
+P.NAMES.update(ipad="K2", main16pm="K.L", iphone8="A01", iphonexs="B37")
 P.new_room()
 P.merge_names(S.lobby_names(lob4))
 blank = []
 check("房間名字（真實）→ 每台知道自己是第幾顆",
-      {d: P.my_slots(d, blank) for d in P.DEVS} == {"ipad": [1], "iphone7": [2], "main16pm": [3], "iphone8": [4]},
+      {d: P.my_slots(d, blank) for d in P.DEVS} == {"ipad": [1], "iphonexs": [2], "main16pm": [3], "iphone8": [4]},
       {d: P.my_slots(d, blank) for d in P.DEVS})
 P.new_room()
-P.NAMES.update(iphone8="A01", iphone7="A28")
+P.NAMES.update(iphone8="A01", iphonexs="A28")
 P.merge_names(S.lobby_names(load("coop/iphone8_lobby_roa.vision.json")))
 P.merge_names(S.lobby_names(load("coop/ipad_lobby_3p.vision.json", "ipad")))      # 真實：iPad 讀成「AO1」
 check("iPad 把 A01 讀成 AO1（真實）：仍認得", P.TEAM["names"][2] == "A01" and P.my_slots("iphone8", blank) == [2], P.TEAM["names"])
@@ -766,7 +766,7 @@ P.merge_names({1: "K2", 2: "Ａ？", 3: "A28", 4: "OK.L"})
 check("讀壞的名字不蓋掉認得的、OK.L 認成 K.L", P.TEAM["names"] == {1: "K2", 2: "A01", 3: "A28", 4: "K.L"}, P.TEAM["names"])
 P.merge_names({1: "K2", 2: "K.L", 3: "A01", 4: "A28"})
 check("人換位置：整份更新", P.TEAM["names"] == {1: "K2", 2: "K.L", 3: "A01", 4: "A28"}, P.TEAM["names"])
-P.NAMES.update(iphone8="A01", iphone7="B37")
+P.NAMES.update(iphone8="A01", iphonexs="B37")
 P.new_room()
 check("新的一間：名字清空、不沿用上一場", P.TEAM["names"] == {} and P.my_slots("ipad", blank) == [])
 field = [{"text": "1st", "x": 0.2, "y": 0.47}, {"text": "2nd", "x": 0.8, "y": 0.47}, {"text": "3rd", "x": 0.5, "y": 0.2}]
@@ -782,14 +782,14 @@ pl = [{"text": "1P", "x": 0.2, "y": 0.47}, {"text": "2P", "x": 0.8, "y": 0.47}]
 P.PARTY[:] = list(P.DEVS)
 check("四人房：只標 1P～4P 的帳號也找得到球（每人一顆，編號就是第幾顆）", set(P.player_balls(P.drop_shared_labels(pl), {})) == {1, 2}
       and set(P.player_balls(P.drop_shared_labels(pl), {1: (0, 0)})) == {2})
-P.PARTY[:] = ["iphone8", "iphone7"]
+P.PARTY[:] = ["iphone8", "iphonexs"]
 check("兩人房：1P、2P 是人的編號，不能當成第幾顆", P.player_balls(P.drop_shared_labels(pl), {}) == {})
 P.PARTY[:] = list(P.DEVS)
 
-P.NAMES.update(iphone8="A01", iphone7="A28")
+P.NAMES.update(iphone8="A01", iphonexs="A28")
 P.new_room()
 P.merge_names(S.lobby_names(load("coop/main16pm_lobby_4p.vision.json")))      # 真實：第 4 次演練四台都在
-check("四台都在的房間（真實）→ 每台的槽位", {d: P.my_slots(d, blank) for d in P.DEVS} == {"ipad": [1], "iphone7": [2], "iphone8": [3], "main16pm": [4]},
+check("四台都在的房間（真實）→ 每台的槽位", {d: P.my_slots(d, blank) for d in P.DEVS} == {"ipad": [1], "iphonexs": [2], "iphone8": [3], "main16pm": [4]},
       {d: P.my_slots(d, blank) for d in P.DEVS})
 P.new_room()
 m = mem("join", host_full=FULL)
@@ -803,9 +803,9 @@ now = time.time()
 for d in ("main16pm", "iphone8"):
     P.IN_LOBBY[d] = now
 check("少一台回報：不算到齊", not P.all_in_lobby("ipad", now))
-P.IN_LOBBY["iphone7"] = now - 60
+P.IN_LOBBY["iphonexs"] = now - 60
 check("回報太舊：不算到齊", not P.all_in_lobby("ipad", now))
-P.IN_LOBBY["iphone7"] = now - 3
+P.IN_LOBBY["iphonexs"] = now - 3
 check("三台都剛回報：到齊", P.all_in_lobby("ipad", now))
 P.new_room()
 check("主手機當房主：看 iPad 和兩台小帳", not P.all_in_lobby("main16pm", now))
@@ -946,7 +946,7 @@ ptype = load("event_main/05_play_type.json")
 
 class HostFake(Fake):
     def look(self):
-        for x in ("main16pm", "iphone8", "iphone7"):
+        for x in ("main16pm", "iphone8", "iphonexs"):
             if self.taps and "出擊開房" in self.taps[-1]:
                 P.IN_LOBBY[x] = time.time()
         return super().look()
@@ -986,7 +986,7 @@ r = raises(Fake("ipad", [ptype, roa_team, host_lob, host_lob]), "host", lambda: 
 check("房裡滿了但不是我們的三台：停、不開始", "別人" in r, r)
 P.STRANGER_S, P.HOST_LOBBY_S = _s, -1
 r = raises(Fake("ipad", [ptype, roa_team, host_lob, host_lob]), "host", lambda: None)
-check("等太久沒到齊：停，寫出缺哪幾台", "沒到齊" in r and "iphone7" in r, r)
+check("等太久沒到齊：停，寫出缺哪幾台", "沒到齊" in r and "iphonexs" in r, r)
 P.HOST_LOBBY_S = _h
 
 
@@ -1029,15 +1029,15 @@ P.HALT.clear()
 full_box = load("coop/iphone7_box_full.vision.json")          # 真實：2026-11-30 11:06 A28 打完 4 場，怪物箱超載 2 隻
 for frames, want in (([home, full_box], True), ([full_box], False)):
     P.new_room()
-    P.SEEN.pop("iphone7", None)
-    d, err = Fake("iphone7", frames), None
+    P.SEEN.pop("iphonexs", None)
+    d, err = Fake("iphonexs", frames), None
     try:
         P.play_all(d, "host", ["roa"], "device:x", "", opts)
     except P.F.RoundFailed as e:
         err = e
     check(f"怪物箱滿（真實，{'先看過主選單' if want else '第一張就是'}）：停、對話框一下都沒點、{'可以' if want else '不能'}存回並留著",
-          err is not None and "怪物箱已滿" in str(err) and err.at_menu and P.can_keep("iphone7") is want
-          and not any(w in t for t in d.taps for w in ("擴充", "合成", "出售")), (err, d.taps, P.SEEN.get("iphone7")))
+          err is not None and "怪物箱已滿" in str(err) and err.at_menu and P.can_keep("iphonexs") is want
+          and not any(w in t for t in d.taps for w in ("擴充", "合成", "出售")), (err, d.taps, P.SEEN.get("iphonexs")))
 P.HALT.clear()
 
 
@@ -1298,7 +1298,7 @@ for role in ("host", "join"):
 _pr, _acc = P.play_round, {}
 P.play_round = lambda dev, acc, key: _acc.update({dev.name: dict(acc)}) or "done"
 P.HALT.clear()
-for n_, sw in (("ipad", False), ("main16pm", False), ("iphone8", True), ("iphone7", True)):
+for n_, sw in (("ipad", False), ("main16pm", False), ("iphone8", True), ("iphonexs", True)):
     d = Fake(n_, [[]])
     d.can_switch = sw
     P.play_all(d, "host", ["roa"], "device:cans", "", {"host": "ipad", "dry": False})
@@ -1335,27 +1335,27 @@ def party(devs, host, names):
     P.PARTY[:] = list(devs)
     P.CFG["host"] = host
     P.NAMES.clear()
-    P.NAMES.update({"ipad": "K2", "main16pm": "K.L", "iphone8": "A01", "iphone7": "A28"})
+    P.NAMES.update({"ipad": "K2", "main16pm": "K.L", "iphone8": "A01", "iphonexs": "A28"})
     P.new_room()
     P.merge_names(names)
     return {d: P.my_slots(d, blank) for d in devs}
 
 
-THREE = ("ipad", "iphone8", "iphone7")
-r = party(THREE, "iphone7", {1: "A28", 2: "A01", 3: "K2（道具全開好嗎）"})
-check("三台、iPhone 7 當房主：房主 1、4 號，其他各一顆", r == {"ipad": [3], "iphone8": [2], "iphone7": [1, 4]}, r)
+THREE = ("ipad", "iphone8", "iphonexs")
+r = party(THREE, "iphonexs", {1: "A28", 2: "A01", 3: "K2（道具全開好嗎）"})
+check("三台、iPhone 7 當房主：房主 1、4 號，其他各一顆", r == {"ipad": [3], "iphone8": [2], "iphonexs": [1, 4]}, r)
 r = party(THREE, "ipad", {1: "K2（道具全開好嗎）", 2: "A28", 3: "AO1"})
-check("三台、iPad 當房主：房主 1、4 號", r == {"ipad": [1, 4], "iphone8": [3], "iphone7": [2]}, r)
+check("三台、iPad 當房主：房主 1、4 號", r == {"ipad": [1, 4], "iphone8": [3], "iphonexs": [2]}, r)
 r = party(THREE, "ipad", {1: "K2（道具全開好嗎）", 2: "A28"})
 check("三台、還缺一個名字：房主不會只拿一顆就當作對了", r["ipad"] in ([], [1, 4]) and r["ipad"] != [1], r)
 r = party(P.DEVS, "iphone8", {1: "A01", 2: "K.L", 3: "A28", 4: "K2（道具全開好嗎）"})
-check("四台、iPhone 8 當房主：每台一顆", r == {"ipad": [4], "main16pm": [2], "iphone8": [1], "iphone7": [3]}, r)
+check("四台、iPhone 8 當房主：每台一顆", r == {"ipad": [4], "main16pm": [2], "iphone8": [1], "iphonexs": [3]}, r)
 now = time.time()
-party(THREE, "iphone7", {})
+party(THREE, "iphonexs", {})
 P.IN_LOBBY.update({"ipad": now, "iphone8": now})
-check("三台：另外兩台都回報就算到齊，不等主手機", P.all_in_lobby("iphone7", now))
+check("三台：另外兩台都回報就算到齊，不等主手機", P.all_in_lobby("iphonexs", now))
 P.IN_LOBBY.pop("ipad")
-check("三台：少一台回報就不算到齊", not P.all_in_lobby("iphone7", now))
+check("三台：少一台回報就不算到齊", not P.all_in_lobby("iphonexs", now))
 fld = [{"text": "1st", "x": 0.5, "y": 0.3}, {"text": "2nd", "x": 0.3, "y": 0.4}, {"text": "3rd", "x": 0.7, "y": 0.4}, {"text": "4th", "x": 0.5, "y": 0.6}]
 seen = P.V.balls(fld)
 check("三台的房主有 2 顆：浮起來的是哪一張，就從哪一顆瞄（不再用「少了哪個標籤」猜）",
@@ -1382,7 +1382,7 @@ P.close_room = _close
 
 class HostDev:
     """小帳房主：先看到房間，按取消後看到隊伍頁（或還在房間）。"""
-    name, can_switch, guard_app = "iphone7", True, False
+    name, can_switch, guard_app = "iphonexs", True, False
 
     def __init__(self, after): self.q, self.taps = [load("coop/ipad_lobby_3p.vision.json", "ipad"), after], []
     def look(self): return self.q.pop(0)
@@ -1391,9 +1391,9 @@ class HostDev:
 
 for after, want in ((load("coop/ipad_team_roa_multi.vision.json", "ipad"), True), (load("coop/ipad_lobby_3p.vision.json", "ipad"), False)):
     d = HostDev(after)
-    P.SEEN["iphone7"] = {"menu": False, "battle": False}
+    P.SEEN["iphonexs"] = {"menu": False, "battle": False}
     P.close_room(d)
-    check(f"小帳房主收房間後{'回到選單：可以留著遊戲' if want else '還在房間：不能留著'}", len(d.taps) == 1 and P.can_keep("iphone7") is want, (d.taps, P.SEEN["iphone7"]))
+    check(f"小帳房主收房間後{'回到選單：可以留著遊戲' if want else '還在房間：不能留著'}", len(d.taps) == 1 and P.can_keep("iphonexs") is want, (d.taps, P.SEEN["iphonexs"]))
 D.devlock = _dl
 if _msctl:
     sys.modules["msctl"] = _msctl
@@ -1442,8 +1442,8 @@ check("房主打完回到募集名單：算完成", go(rl, m)["kind"] == "done")
 # ---------- 參數 ----------
 P.FE.ACCOUNTS_JSON = os.path.join(_TMP, "acc.json")
 json.dump({"a": {"name": "A01"}, "b": {"name": "B02"}, "c": {}}, open(P.FE.ACCOUNTS_JSON, "w"))
-check("--accounts 正常", P.parse_accounts("iphone8=a,iphone7=b") == {"iphone8": "a", "iphone7": "b"})
-_argv, sys.argv = sys.argv, ["x", "--plan", "roa:1", "--host", "ipad", "--smalls-only", "--accounts", "iphone8=a,iphone7=b"]
+check("--accounts 正常", P.parse_accounts("iphone8=a,iphonexs=b") == {"iphone8": "a", "iphonexs": "b"})
+_argv, sys.argv = sys.argv, ["x", "--plan", "roa:1", "--host", "ipad", "--smalls-only", "--accounts", "iphone8=a,iphonexs=b"]
 _open0, P.R.open_devices = P.R.open_devices, lambda *x, **k: (_ for _ in ()).throw(AssertionError("不該連裝置"))
 try:
     P.main()
@@ -1453,32 +1453,32 @@ except SystemExit as e:
 check("兩台模式：iPad 不能當房主，也不會連到 iPad", ok)
 P.R.open_devices = _open0
 OPENED = []
-sys.argv = ["x", "--plan", "kemono:1", "--host", "iphone7", "--smalls-only", "--accounts", "iphone8=a,iphone7=b"]
+sys.argv = ["x", "--plan", "kemono:1", "--host", "iphonexs", "--smalls-only", "--accounts", "iphone8=a,iphonexs=b"]
 _stat, P.set_status = P.set_status, lambda *x, **k: None
 _fe, P.FE.write_status = P.FE.write_status, lambda **k: None
 _lg, P.log = P.log, lambda *x: None
 P.R.open_devices = lambda names, *x: OPENED.append(list(names)) or []
 P.main()
-check("兩台模式：可以開打，只連兩台小帳", OPENED == [["iphone8", "iphone7"]], OPENED)
+check("兩台模式：可以開打，只連兩台小帳", OPENED == [["iphone8", "iphonexs"]], OPENED)
 P.R.open_devices, P.set_status, P.FE.write_status, P.log = _open0, _stat, _fe, _lg
 P.PARTY[:] = list(P.DEVS)
 
 # ---------- 兩台連線：每人兩顆球 ----------
-TWO = ("iphone8", "iphone7")
+TWO = ("iphone8", "iphonexs")
 bar4 = lambda *n: [{"text": t, "x": x, "y": 0.875} for t, x in zip(n, (0.11, 0.30, 0.49, 0.68)) if t]
-r = party(TWO, "iphone7", {1: "A28", 2: "A01"})
-check("兩台：房間的 1P、2P 是人的編號，不能當成球的編號", r == {"iphone8": [], "iphone7": []}, r)
+r = party(TWO, "iphonexs", {1: "A28", 2: "A01"})
+check("兩台：房間的 1P、2P 是人的編號，不能當成球的編號", r == {"iphone8": [], "iphonexs": []}, r)
 r = {d: P.my_slots(d, bar4("A28", "AO1", "A28", "A01")) for d in TWO}
-check("兩台：隊伍列 A28、A01、A28、A01 → 1、3 和 2、4", r == {"iphone8": [2, 4], "iphone7": [1, 3]}, r)
+check("兩台：隊伍列 A28、A01、A28、A01 → 1、3 和 2、4", r == {"iphone8": [2, 4], "iphonexs": [1, 3]}, r)
 P.new_room()
 r = {d: P.my_slots(d, bar4("A28", "", "A28", "")) for d in TWO}
-check("兩台：只讀到一個人的兩格 → 另一個人就是剩下兩格", r == {"iphone8": [2, 4], "iphone7": [1, 3]}, r)
+check("兩台：只讀到一個人的兩格 → 另一個人就是剩下兩格", r == {"iphone8": [2, 4], "iphonexs": [1, 3]}, r)
 P.new_room()
-check("兩台：只讀到一格 → 不猜", P.my_slots("iphone7", bar4("A28", "", "", "")) == [])
+check("兩台：只讀到一格 → 不猜", P.my_slots("iphonexs", bar4("A28", "", "", "")) == [])
 P.new_room()
-check("兩台：三格都讀成同一個人 → 不採用", P.my_slots("iphone7", bar4("A28", "A28", "A28", "A01")) == [])
+check("兩台：三格都讀成同一個人 → 不採用", P.my_slots("iphonexs", bar4("A28", "A28", "A28", "A01")) == [])
 P.new_room()
-check("兩台：別人的名字不算", P.my_slots("iphone7", bar4("A28", "路人", "路人", "路人")) == [])
+check("兩台：別人的名字不算", P.my_slots("iphonexs", bar4("A28", "路人", "路人", "路人")) == [])
 P.PARTY[:] = list(TWO)
 
 
@@ -1512,7 +1512,7 @@ _bs, P.BURST_S = P.BURST_S, 0.05
 
 
 class Cam:
-    name, cheap_look = "iphone7", True
+    name, cheap_look = "iphonexs", True
 
     def glance(self):
         GL.append(1)
@@ -1540,7 +1540,11 @@ check("連拍失敗：只寫日誌", len(GL) == 1 and "不影響戰鬥" in GL[0]
 P.shot_log.sight, P.V.find_labels, P.V.load, P.BURST_S, P.log = _sight, _fl, _ld, _bs, _lg2
 P.PARTY[:] = list(P.DEVS)
 # A01 的球標成 1P／2P（真實：2026-11-30 17:10）：用 A28 同時看到的 1st～4th
-P.PARTY[:] = list(TWO)
+# 2026-12-16 iPhone XS 取代 iPhone 7：現役兩台小帳（iphone8＋iphonexs）畫面比例不同、產品刻意不共用球位置（farm_coop.board_balls）。
+# 下面這段測「畫面比例相同的兩台小帳共用、較早截圖不能蓋掉新的」這套合併邏輯（產品端還在）：暫時用同比例的 iphone8＋iphone7 當小帳；XS 的「不共用」在後面另外驗
+assert P.D.PROFILES["iphone7"]["aspect"] == P.D.PROFILES["iphone8"]["aspect"]
+_smalls_keep, P.SMALLS = P.SMALLS, ("iphone8", "iphone7")
+P.PARTY[:] = ["iphone8", "iphone7"]
 P.new_room()
 o7 = [{"text": "Znd，", "x": 0.516, "y": 0.606}, {"text": "3rd", "x": 0.605, "y": 0.655}, {"text": "1St", "x": 0.845, "y": 0.543}]
 o8 = [{"text": "ZP", "x": 0.511, "y": 0.609}, {"text": "23", "x": 0.513, "y": 0.666}, {"text": "1R", "x": 0.839, "y": 0.545}]
@@ -1552,6 +1556,13 @@ check("兩台：上一回合看到的位置不能用", P.board_balls("iphone8", 
 P.board_balls("iphone7", P.V.balls([{"text": "1st", "x": 0.1, "y": 0.3}]), 99.0, 0.0)
 check("兩台：比較早截圖、比較晚辨識完的，不能蓋掉新的位置", P.BOARD[1][:2] != (0.1, 0.33) and P.BOARD[1][2] == 101.0, P.BOARD[1])
 check("iPad、主手機畫面比例不同：不共用", P.board_balls("ipad", P.V.balls([]), 102.0, 0.0) == {} and P.board_balls("ipad", P.V.balls(o7), 102.0, 0.0).keys() == {1, 2, 3} and P.BOARD[1][2] == 101.0)
+P.SMALLS = _smalls_keep
+P.PARTY[:] = list(TWO)                          # 現役的兩台（iphone8＋iphonexs）：畫面比例不同 → 不共用，A01 的 1P／2P 補不到球號
+P.new_room()
+P.board_balls("iphonexs", P.V.balls(o7), 101.0, 95.0)
+_b8 = P.board_balls("iphone8", P.V.balls(P.drop_shared_labels(o8)), 102.0, 100.0)
+check("兩台（iPhone 8＋iPhone XS，畫面比例不同）：不共用球位置，XS 看到的不會補進 iPhone 8；BOARD 是空的", _b8 == {} and P.BOARD == {}, (_b8, P.BOARD))
+P.new_room()
 P.PARTY[:] = list(THREE)
 check("三台：不共用，只用自己這張讀到的", P.board_balls("iphone8", P.V.balls([]), 102.0, 0.0) == {} and set(P.board_balls("iphone8", P.V.balls(o7), 102.0, 0.0)) == {1, 2, 3})
 P.PARTY[:] = list(TWO)
@@ -1568,7 +1579,7 @@ for devs, want in ((TWO, ["1st", "2nd", "6Hits"]), (THREE, ["2P", "3P", "1st", "
 P.PARTY[:] = list(P.DEVS)
 P.CFG["host"] = "ipad"
 P.new_room()
-sys.argv = ["x", "--plan", "roa:1", "--host", "iphone7", "--nomain", "--accounts", "iphone8=a,iphone7=b"]
+sys.argv = ["x", "--plan", "roa:1", "--host", "iphonexs", "--nomain", "--accounts", "iphone8=a,iphonexs=b"]
 _open, P.R.open_devices = P.R.open_devices, lambda *x, **k: (_ for _ in ()).throw(AssertionError("不該連裝置"))
 try:
     P.main()
@@ -1578,7 +1589,7 @@ except SystemExit as e:
 check("參數打錯（--nomain）：拒絕，不會變成四台", ok)
 P.R.open_devices = _open
 sys.argv = _argv
-for bad_arg in ("iphone8=a", "iphone8=a,iphone7=a", "iphone8=a,iphone7=zzz", "iphone8=a,iphone7=c", ""):
+for bad_arg in ("iphone8=a", "iphone8=a,iphonexs=a", "iphone8=a,iphonexs=zzz", "iphone8=a,iphonexs=c", ""):
     try:
         P.parse_accounts(bad_arg)
         ok = False
@@ -1706,7 +1717,7 @@ other = {
 _sleep, _away, _time, clock = time.sleep, P.AWAY_S, time.time, [time.time()]
 time.sleep = lambda s: clock.__setitem__(0, clock[0] + max(s, 0.05))
 time.time = lambda: clock.__setitem__(0, clock[0] + 0.01) or clock[0]
-party(P.DEVS, "iphone7", {1: "A28", 2: "K2", 3: "K.L", 4: "A01"})
+party(P.DEVS, "iphonexs", {1: "A28", 2: "K2", 3: "K.L", 4: "A01"})
 P.HALT.clear()
 mk = lambda **kw: dict(target=ROA, role="join", host_name="A28", joiners=3, no_open_tap=True, **kw)
 try:
@@ -1765,10 +1776,10 @@ try:
         d = RoomDev([room], apps)
         why = run(d, mk(room_tapped=True))
         P.IN_LOBBY.update({"ipad": clock[0], "iphone8": clock[0]})
-        check(f"加入者在房間切走（{when}發現）：回報清掉，不算到齊", "前景" in why and "main16pm" not in P.IN_LOBBY and not P.all_in_lobby("iphone7", clock[0]), (why, dict(P.IN_LOBBY)))
+        check(f"加入者在房間切走（{when}發現）：回報清掉，不算到齊", "前景" in why and "main16pm" not in P.IN_LOBBY and not P.all_in_lobby("iphonexs", clock[0]), (why, dict(P.IN_LOBBY)))
     P.new_room()
     P.IN_LOBBY.update({d_: clock[0] for d_ in ("ipad", "iphone8", "main16pm")})
-    check("三台都在房間：到齊", P.all_in_lobby("iphone7", clock[0]))
+    check("三台都在房間：到齊", P.all_in_lobby("iphonexs", clock[0]))
 
     # 截圖當下切走：那張檔案要刪掉，last_png 也不能再指著它
     import tempfile
@@ -1984,12 +1995,12 @@ class PixFake(Fake):
         return None
 
 
-for nm, role in (("main16pm", "host"), ("main16pm", "join"), ("ipad", "host"), ("iphone8", "host"), ("iphone7", "host")):
+for nm, role in (("main16pm", "host"), ("main16pm", "join"), ("ipad", "host"), ("iphone8", "host"), ("iphonexs", "host")):
     _play(PixFake(nm, [home]), role, ["roa"], "device:items", "", {"host": nm if role == "host" else "ipad", "dry": True})   # _play＝原本的 play_all（上面的小帳測試換掉了 P.play_all）
 P.play_round = _pr
 check("farm_coop 道具：主手機房主放 pixel（不放版面，和單人同一套）；iPhone 7／8 房主放 pixel＋ITEM_LAYOUT；iPad 房主、加入者都不放",
       SEEN_ACC == {("main16pm", "host"): (True, None), ("main16pm", "join"): (False, None), ("ipad", "host"): (False, None),
-                   ("iphone8", "host"): (True, True), ("iphone7", "host"): (True, True)}, SEEN_ACC)
+                   ("iphone8", "host"): (True, True), ("iphonexs", "host"): (True, True)}, SEEN_ACC)
 
 print(f"\n{'全部通過' if not FAILS else '失敗 ' + str(len(FAILS)) + ' 項：' + '、'.join(FAILS)}")
 sys.exit(1 if FAILS else 0)

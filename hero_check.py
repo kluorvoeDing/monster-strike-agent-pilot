@@ -38,7 +38,7 @@ STOPFILE = os.path.join(HERE, "hero_check.stop")
 OUT = os.path.join(HERE, "recordings", "hero_check")
 ACCOUNTS_JSON = os.path.join(MSCTL_DIR, "accounts.json")
 TW = datetime.timezone(datetime.timedelta(hours=8))
-SMALLS = ("iphone8", "iphone7")
+SMALLS = ("iphone8", "iphonexs")      # 2026-12-16 iPhone XS 取代 iPhone 7
 GROUP = "2 羈絆養成"
 TIMEOUT_S = 180
 AFTER_LOOKS = 4

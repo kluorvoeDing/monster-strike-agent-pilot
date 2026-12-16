@@ -84,6 +84,9 @@ check("彈珠好手頁的「製成寶珠」不算危險", R.screen_of(fx("173444
 # --- Mac 端記錄改名（用暫存資料夾，不碰真正的檔案） ---
 sys.path.insert(0, R.MSCTL_DIR)
 import msctl  # noqa: E402
+# 2026-12-16 iPhone XS 取代 iPhone 7：msctl.PHONES 現在有三台（iphone7 已退役、保留舊設定）。這支測「兩台都接上才改資料夾」，所以只留現役的 iphone8、iphonexs；
+# iphonexs 的 find_data10 關掉（不然 apply_folder 裡建立 msctl.Phone("iphonexs") 會真的 ssh 去手機找遊戲容器；測試不連手機）
+msctl.PHONES = {_h: dict(_p, find_data10=False) for _h, _p in msctl.PHONES.items() if _h in ("iphone8", "iphonexs")}
 tmp = tempfile.mkdtemp()
 try:
     old, new = "1 羈絆主力/林茲 史塔森 (418615927)", "1 羈絆主力/A01 (418615927)"
