@@ -254,14 +254,22 @@ p = after_saveback()
 put(p.data10, "使用者換了隊伍")
 M._pending_save([{"account": A, "from": "iphonexs", "to": "iphone8"}])
 check("另一台的新存檔還沒同步過來：停，不能沿用", (switch(p, A, if_changed="stop"), switch(p, A, if_changed="keep"), writes()), ("停", "停", []))
-# 2026-12-16 iPhone 7 退役：待同步裡退役手機的那筆送不到，不算「這台是舊的」（和沒有待同步一樣），檔案裡照樣留著、不自動刪
+# 2026-12-16 iPhone 7 退役：要送去退役手機的那筆永遠送不到，不擋（和沒有待同步一樣），檔案裡照樣留著、不自動刪
 p = after_saveback()
 put(p.data10, "使用者換了隊伍")
-RETIRED = [{"account": A, "from": "iphone7", "to": "iphone8"}, {"account": A, "from": "iphone8", "to": "iphone7"}]
+RETIRED = [{"account": A, "from": "iphone8", "to": "iphone7"}]
 with open(M.SYNC_PENDING, "w", encoding="utf-8") as f:
     json.dump(RETIRED, f, ensure_ascii=False)
-check("待同步只有退役手機的：不擋（和沒有待同步一樣，可沿用），檔案裡還在",
+check("待同步只有「送去退役手機」的：不擋（和沒有待同步一樣，可沿用），檔案裡還在",
       (switch(p, A, if_changed="stop"), p.stale_here(A), p.unsynced(A), M._pending_load(), M._pending_raw() == RETIRED), ("可沿用", False, False, [], True))
+# 從退役手機來的：最新存檔在退役手機上，這台的是舊的，照樣停（不可以當成沒事）
+p = after_saveback()
+put(p.data10, "使用者換了隊伍")
+FROM_RETIRED = [{"account": A, "from": "iphone7", "to": "iphone8"}]
+with open(M.SYNC_PENDING, "w", encoding="utf-8") as f:
+    json.dump(FROM_RETIRED, f, ensure_ascii=False)
+check("待同步是「從退役手機來」的：照樣停、不能沿用，檔案裡還在",
+      (switch(p, A, if_changed="stop"), switch(p, A, if_changed="keep"), writes(), p.stale_here(A), M._pending_raw() == FROM_RETIRED), ("停", "停", [], True, True))
 with open(M.SYNC_PENDING, "w", encoding="utf-8") as f:      # _pending_save 會保留退役的那幾筆，後面的案例要真的清空
     json.dump([], f)
 

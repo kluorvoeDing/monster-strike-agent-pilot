@@ -123,7 +123,8 @@ def writes(p):
 # ---------- (a) 找容器失敗：不充數、下次再找 ----------
 CONF = M.PHONES["iphonexs"]["data10"]
 p = XS()
-for name, found in (("ssh 失敗", RuntimeError("ssh 斷線")), ("沒有容器", ""), ("兩個容器", "AAA\nBBB\n")):
+for name, found in (("ssh 失敗", RuntimeError("ssh 斷線")), ("沒有容器", ""), ("兩個容器", "AAA 1\nBBB 1\n"),
+                    ("兩個容器、只有舊的有 data10（不可以挑它）", "OLD 1\nNEW 0\n"), ("一個容器、沒有 data10", "NEW 0\n")):
     p.found, before = found, p.lookups
     e = raises(lambda: p.data10)
     check(f"(a) {name}：丟 NoGameContainer", type(e).__name__, "NoGameContainer")
@@ -131,7 +132,7 @@ for name, found in (("ssh 失敗", RuntimeError("ssh 斷線")), ("沒有容器",
     check(f"(a) {name}：沒有拿設定裡的舊路徑充數", p._data10, None)
     check(f"(a) {name}：has_data10 也丟例外（不是「沒有存檔」）", type(raises(p.has_data10)).__name__, "NoGameContainer")
     check(f"(a) {name}：每次用到都重找", p.lookups - before, 2)
-p.found = "AAA/\n"
+p.found = "AAA/ 1\n"
 check("(a) 恢復後：找到唯一的容器", p.data10, APP + "AAA/Documents/data10.bin")
 n = p.lookups
 _ = p.data10, p.data10
@@ -167,6 +168,21 @@ for mode in ("stop", "keep", "overwrite"):
     check(f"(b) {mode}：帳號記錄還在、沒變", get(p.state), A)
     check(f"(b) {mode}：舊容器的存檔沒被動", get(os.path.join(p.app, "OLD", "Documents", "data10.bin")), f"{B} 存好的")
 
+# 先存回留著的遊戲（saved_first，遊戲已經關了）之後 current_account 讀不到：重新打開遊戲再停，kept 紀錄、帳號記錄都還在
+p = XS()
+p.found = "NEW 1\n"
+p.container("NEW", f"{A} 存好的")
+put(p.state, A)
+put(p.kept_file, json.dumps({"account": A}))
+p._phone_save_changed = lambda acc, keep=False: (_ for _ in ()).throw(M.PhoneSaveChanged("有變動", can_keep=True, short=f"{acc} 在上次存回後有變動"))
+p._save_kept_first = lambda acc, refused: (p.kill_game(), False)[1]       # 先存回成功（會關遊戲），重新核對沒問題
+p.current_account = lambda: (_ for _ in ()).throw(RuntimeError("ssh 斷線"))
+e = raises(lambda: p.switch(B, if_changed="stop"))
+check("(b) saved_first 後讀不到存檔：PhoneSaveChanged、unchecked", (type(e).__name__, kind_of(e) if e else None), ("PhoneSaveChanged", "unchecked"))
+check("(b) saved_first 後讀不到存檔：關掉的遊戲重新打開，沒有寫檔", ([c for c in p.cmds if c in ("KILL", "LAUNCH")], [c for c in writes(p) if c not in ("KILL", "LAUNCH")]),
+      (["KILL", "LAUNCH"], []))
+check("(b) saved_first 後讀不到存檔：kept 紀錄、帳號記錄都還在", (os.path.exists(p.kept_file), get(p.state)), (True, A))
+
 # 走 runner：找不到容器 → fatal，不 kill、帳號記錄不刪
 p = XS()
 put(p.state, A)
@@ -186,7 +202,7 @@ check("(b) runner：沒有關遊戲、沒有寫檔，帳號記錄還在", (write
 # 讀得到容器、讀存檔時斷線（overwrite 不檢查，save_current 的 current_account 讀不到）：一樣停，不關遊戲
 p = XS()
 put(p.state, A)
-p.found = "NEW\n"
+p.found = "NEW 1\n"
 p.container("NEW", f"{A} 存好的")
 real_sha = p.sha
 p.sha = lambda path: (_ for _ in ()).throw(RuntimeError("ssh 斷線")) if path == p.data10 else real_sha(path)
@@ -199,12 +215,12 @@ p = XS()
 put(p.state, A)
 old = p.container("OLD", f"{A} 存好的")
 new = p.container("NEW", f"{A} 存好的")
-p.found = "OLD\n"
+p.found = "OLD 1\n"
 check("(c) 一開始找到 OLD", p.data10, APP + "OLD/Documents/data10.bin")
-p.found = "NEW\n"                                   # 更新後換了 UUID；舊容器的檔案還在（test -f 會過）
+p.found = "NEW 1\n"                                   # 更新後換了 UUID；舊容器的檔案還在（test -f 會過）
 check("(c) recheck：改用 NEW", p.recheck_data10(), APP + "NEW/Documents/data10.bin")
 check("(c) recheck：日誌寫容器換了", any("遊戲容器換了" in x for x in p.logs), True)
-p.found = "OLD\n"
+p.found = "OLD 1\n"
 r = p.switch(B, if_changed="overwrite")             # switch 開頭重新找：寫進現在找到的容器，不是之前記下的
 check("(c) switch 重新找、寫進現在的容器（OLD）", (r, get(old), get(new), get(p.state)), (False, f"{B} 存好的", f"{A} 存好的", B))
 p.found = ""
@@ -213,7 +229,7 @@ check("(c) 重新找失敗：丟 NoGameContainer、清掉記下的路徑", (type
 n = len(p.cmds)
 e = raises(lambda: p.saveback(B))
 check("(c) saveback 找不到容器：不關遊戲、不存回", (type(e).__name__, [c for c in p.cmds[n:] if c != "LOOKUP"]), ("NoGameContainer", []))
-p.found = "NEW\n"
+p.found = "NEW 1\n"
 check("(c) 之後恢復：照樣找得到", p.data10, APP + "NEW/Documents/data10.bin")
 
 # 沿用留著的遊戲（resume）：之後 save_live 才第一次讀存檔，所以沿用前就要確認容器；找不到就不沿用，kept 紀錄留著
@@ -225,7 +241,7 @@ put(p.kept_file, json.dumps({"account": A, "proc": proc, "t": __import__("time")
                              "base": p.sha(os.path.join(M.ACCOUNTS, A, "data10.bin")), "host": "iphonexs"}))
 p.found = RuntimeError("ssh 斷線")
 check("(c) resume 找不到容器：不沿用、不開遊戲、kept 紀錄留著", (p.resume(A), "LAUNCH" in p.cmds, os.path.exists(p.kept_file)), (False, False, True))
-p.found = "NEW\n"
+p.found = "NEW 1\n"
 check("(c) resume 找得到容器：照常沿用", (p.resume(A), p.data10), (True, APP + "NEW/Documents/data10.bin"))
 
 # ---------- (d) 退役手機的待同步 ----------
@@ -261,7 +277,11 @@ M._pending_save(pend)
 check("(d) 讀出來再寫回（rename_accounts 的寫法）：退役的還在", RETIRED[0] in M._pending_raw(), True)
 with open(M.SYNC_PENDING, "w", encoding="utf-8") as f:
     json.dump([{"account": A, "from": "iphone7", "to": "iphone8"}], f, ensure_ascii=False, indent=1)
-check("(d) from 是退役手機：iPhone 8 不當成舊存檔", (p8.stale_here(A), M._pending_load()), (False, []))
+before = raw_bytes()
+check("(d) from 是退役手機（最新存檔在那台）：iPhone 8 照樣當成舊的、擋著", (p8.stale_here(A), [x["from"] for x in M._pending_load()]), (True, ["iphone7"]))
+SLOG = []
+check("(d) from 是退役手機：sync_pending 不連那台、不失敗、留著", (M.sync_pending(log_fn=SLOG.append), [x for x in SLOG if "補同步失敗" in x], no_phone.HITS, raw_bytes() == before),
+      (0, [], [], True))
 check("(d) 測試沒碰正式的 sync_pending.json", os.path.abspath(M.SYNC_PENDING) != os.path.abspath(REAL_PENDING), True)
 
 # ---------- (e) grab 截圖解碼 ----------
