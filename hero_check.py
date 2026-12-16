@@ -8,7 +8,7 @@
 
 用法：
   python3 hero_check.py --phones iphone8 --only "2 羈絆養成/B02 (952624689)"
-  python3 hero_check.py                  兩台一起跑 2 羈絆養成 全部
+  python3 hero_check.py                  小帳手機有接的都用，跑 2 羈絆養成 全部（iPhone XS 座標尚未量測，先跳過）
   python3 hero_check.py --recheck        重看還沒開放的（進度高的先看）；看到開放就自動加進刷羈絆名單
 停止：建立 hero_check.stop 檔。
 手機上有還沒存回的變動（例如你手動換了隊伍）：那一台停下來，不覆蓋、不換下一個帳號。
@@ -39,6 +39,9 @@ OUT = os.path.join(HERE, "recordings", "hero_check")
 ACCOUNTS_JSON = os.path.join(MSCTL_DIR, "accounts.json")
 TW = datetime.timezone(datetime.timedelta(hours=8))
 SMALLS = ("iphone8", "iphonexs")      # 2026-12-16 iPhone XS 取代 iPhone 7
+# iPhone XS（375×812）還沒在這支腳本實測、位置沒量（冒險分類、英雄神殿圖示位置都沒在 XS 上看過）：
+# 開始前就把 XS 拿掉、不 ssh、不點；其他手機照常。TODO(XS): 用 XS 實機截圖量過再拿掉
+NOT_MEASURED = {"iphonexs": "XS 座標尚未量測：英雄神殿檢查只在 iPhone 7／8（375×667）實測過，不能在 iPhone XS 上跑"}
 GROUP = "2 羈絆養成"
 TIMEOUT_S = 180
 AFTER_LOOKS = 4
@@ -260,6 +263,14 @@ def phone_loop(dev, once: bool) -> None:
                          on_ok=on_ok, on_fail=on_fail, log=log, stopped=STOP.is_set, stop_all=STOP.set, once=once, skip_stale=True)
 
 
+def drop_not_measured(want: List[str]) -> List[str]:
+    """拿掉還沒量座標的手機（NOT_MEASURED），每台記一行；回傳剩下的。在連手機（reachable）之前呼叫。"""
+    for n in want:
+        if n in NOT_MEASURED:
+            log(f"[{n}] {NOT_MEASURED[n]}，這次不用這台")
+    return [n for n in want if n not in NOT_MEASURED]
+
+
 def check_args(args: List[str]) -> None:
     CLI.check(args, ("--phones", "--only"), ("--once", "--recheck"))
 
@@ -288,6 +299,10 @@ def main() -> None:
             time.sleep(1)
     threading.Thread(target=watch, daemon=True).start()
     want = sys.argv[sys.argv.index("--phones") + 1].split(",") if "--phones" in sys.argv else list(SMALLS)
+    want = drop_not_measured(want)
+    if not want:                           # 只指定了還沒量的手機（例如 --phones iphonexs）：什麼都不做就結束
+        log(R.end_line("英雄神殿檢查結束：" + "；".join(NOT_MEASURED.values()) + "。請改用 --phones iphone8"))
+        return
     phones = [n for n in SMALLS if n in want and R.phone_reachable(n)]
     log(f"===== 英雄神殿檢查開始：{'、'.join(phones) or '沒有手機'}；待檢查 {len(todo())} 個 =====")
     if not phones:

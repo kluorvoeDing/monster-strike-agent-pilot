@@ -137,6 +137,49 @@ finally:
     R.LEDGER, R.LOG, R.rename_folder_on, R.update_mac_records, msctl.Phone.reachable, msctl.push_status = saved
     shutil.rmtree(tmp)
 
+# --- 開始時補改資料夾：子集合、只看這次用的手機（2026-12-16 審查：帳本 79 筆都是 {iphone8, iphone7}，
+#     原本「folders 要等於 PHONES」每次啟動都對 XS 補 79 次 ssh mv＋push_status，只跑 iPhone 8 也一樣） ---
+_ph = {"iphone8": {}, "iphonexs": {}}
+_rows = [{"新暱稱": n, "舊資料夾": f"g/{n}0", "新資料夾": f"g/{n}"} for n in ("A01", "A02", "A03", "A04", "A05")]
+_led = {"A01": {"game": True, "mac": True, "folders": ["iphone7", "iphone8"]},     # 舊帳本（XS 還沒加入時改好的）
+        "A02": {"game": True, "mac": None, "folders": ["iphone8"]},                # Mac 記錄還沒改：照舊全部手機一起改
+        "A03": {"game": True, "mac": True, "folders": []},                         # 資料夾一台都沒改
+        "A04": {"game": None},                                                     # 遊戲內還沒改：不補
+        "A05": {"game": True, "mac": True, "folders": ["iphonexs", "iphone8"]}}
+_pick = lambda want: [r["新暱稱"] for r in R.folder_topup_rows(_led, _rows, want, _ph)]
+check("補資料夾（只用 iPhone 8）：舊帳本 {8,7} 不補（不碰 XS）；Mac 沒改的、一台都沒改的照補；遊戲沒改的不補",
+      _pick(["iphone8"]) == ["A02", "A03"], _pick(["iphone8"]))
+check("補資料夾：沒有要用的手機 -> 只補 Mac 還沒改的", _pick([]) == ["A02"], _pick([]))
+check("補資料夾（之後 XS 量好、兩台都用）：舊帳本缺 XS 的才補，多出退役的 iphone7 不算缺",
+      _pick(["iphone8", "iphonexs"]) == ["A01", "A02", "A03"], _pick(["iphone8", "iphonexs"]))
+# main() 一路跑：預設（XS 被 NOT_MEASURED 擋掉）和 --folders-only 都不會對舊帳本呼叫 apply_folder（不 ssh XS）
+import types  # noqa: E402
+tmp = tempfile.mkdtemp()
+try:
+    saved = (R.LEDGER, R.LOG, R.STOPFILE, R.load_plan, R.apply_folder, R.subprocess, msctl.push_status, sys.argv)
+    R.LEDGER, R.LOG, R.STOPFILE = os.path.join(tmp, "l.json"), os.path.join(tmp, "r.log"), os.path.join(tmp, "rename.stop")
+    json.dump({"A01": _led["A01"], "A02": _led["A02"]}, open(R.LEDGER, "w"), ensure_ascii=False)
+    R.load_plan = lambda: _rows[:2]
+    applied, pushed = [], []
+    R.apply_folder = lambda row: applied.append(row["新暱稱"]) or True
+    msctl.push_status = lambda *a, **k: pushed.append(1)
+    R.subprocess = types.SimpleNamespace(run=lambda *a, **k: types.SimpleNamespace(returncode=1, stdout="", stderr=""))   # pgrep：沒有別的腳本在跑
+    sys.argv = ["rename_accounts.py", "--folders-only"]
+    R.main()
+    check("--folders-only：舊帳本 {8,7}（Mac 已改）不補、Mac 沒改的照補；結尾 push_status 一次",
+          applied == ["A02"] and pushed == [1], f"{applied} {pushed}")
+    applied.clear()
+    sys.argv = ["rename_accounts.py", "--folders-only", "--phones", "iphonexs"]
+    try:
+        R.main()
+        ex = ""
+    except SystemExit as e:
+        ex = str(e)
+    check("明確指定 --phones iphonexs：什麼都沒補就停（XS 座標尚未量測）", ex.startswith("XS 座標尚未量測") and applied == [], f"{ex!r} {applied}")
+finally:
+    R.LEDGER, R.LOG, R.STOPFILE, R.load_plan, R.apply_folder, R.subprocess, msctl.push_status, sys.argv = saved
+    shutil.rmtree(tmp)
+
 # --- 名字打好但鍵盤還開著：先收鍵盤，再按 OK（2026-11-07 17:45 實測按 OK 只收了鍵盤） ---
 kb_up = [i for i in fx("173507") if not (0.465 <= i["y"] <= 0.515 and i["x"] < 0.8)] + [{"text": "B10", "x": 0.22, "y": 0.49, "w": 0.08, "h": 0.03}]
 m = {}

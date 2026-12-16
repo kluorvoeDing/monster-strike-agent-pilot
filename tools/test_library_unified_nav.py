@@ -122,8 +122,8 @@ for sid, trap in (("lib_dw", "傷害壁"), ("lib_mine", "地雷")):
           st.get("filter_traps") == [trap] and st.get("check_traps") is False and st.get("reward_any") is False
           and st.get("team") == "" and st.get("aim") == "smart" and st.get("source") == "library_sweep"
           and list(st.get("allow_traps") or []) == list(L.TRAP_NAMES) and L.validate(st) == "", st)
-check("書庫掃蕩開放有位置設定的主手機、iPhone XS（2026-12-16 取代 iPhone 7、位置複製自主手機）、iPhone 8（沿用 iPhone 7）、iPad（2026-12-08）",
-      L.DEVICES == ("main16pm", "iphonexs", "iphone8", "ipad")
+check("書庫掃蕩開放有位置設定的主手機、iPhone 8（沿用 iPhone 7）、iPad（2026-12-08）；iPhone XS（2026-12-16 取代 iPhone 7）位置還沒量、不開",
+      L.DEVICES == ("main16pm", "iphone8", "ipad") and "iphonexs" not in L.DEVICES
       and __import__("web_console").LIB_DEVICES == L.DEVICES and all(PROFILES[d].get("library") for d in L.DEVICES))
 check("iPad 書庫位置表 14 個鍵齊全、沒有換隊（team_swipe）", set(PROFILES["ipad"]["library"]) == set(L.LAYOUT_KEYS)
       and "team_swipe" not in PROFILES["ipad"]["library"], sorted(PROFILES["ipad"]["library"]))

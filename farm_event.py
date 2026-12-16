@@ -16,7 +16,7 @@
   不知道手機上是哪個帳號（沒有帳號記錄）時也可以用：以 --account 指定的為準，暱稱核對無誤才寫帳號記錄。
 - 隊伍用遊戲裡「上次使用的隊伍」（請先在遊戲裡換好對應陷阱能力的角色），不點道具。例外：書庫在 iPhone 7／8、關卡檔寫了 team 時，
   隊伍頁會橫向滑到指定的「隊伍N」（2026-12-05，event_screens.team_check + PROFILES[...]["library"]["team_swipe"]）；
-  2026-12-09 起活動關卡在 iPhone 7／8 用 --account 換進 A28 時也一樣（TEAM_SWIPE_DEVICES、TEAM_SWIPE_ACCOUNTS）；其他情況腳本不換隊伍（寫了 team 但不符就停）。
+  2026-12-09 起活動關卡在 iPhone 8（原本還有已退役的 iPhone 7；XS 還沒量）用 --account 換進 A28 時也一樣（TEAM_SWIPE_DEVICES、TEAM_SWIPE_ACCOUNTS）；其他情況腳本不換隊伍（寫了 team 但不符就停）。
 - 打輸（出現接關）：不點，關遊戲，停止。體力不夠只用帳上已有的體力罐（所有裝置含 iPad；每場最多點 3 次），指揮艙「體力罐」關、持有數讀不到或 0、有寶珠字樣就停（common.stamina_step）。
 - iPad 點擊前先查前景 App（guard_device）：不是怪物彈珠就不送。
 - 規則：AGENTS.md（不花寶珠、不點獎勵關卡、每次點擊寫日誌、認不出就停）。
@@ -150,8 +150,8 @@ def best_account() -> str:
     return max(cand)[1]
 
 
-TEAM_SWIPE_DEVICES = ("iphonexs", "iphone8")    # 活動隊伍頁可以自動換隊的裝置（和書庫同一組滑動位置）；
-                                                # XS 的 PROFILES 還沒有 team_swipe（TODO(XS)）→ 拿到 None，隊伍不符就停、不滑
+TEAM_SWIPE_DEVICES = ("iphone8",)    # 活動隊伍頁可以自動換隊的裝置（和書庫同一組滑動位置）；
+                                     # iPhone XS 的書庫位置表沒有 team_swipe、還沒量（TODO(XS)）：不列進來，隊伍不符就停（2026-12-16 iPhone 7 退役）
 # 活動隊伍頁自動換隊只限這些帳號（--account 換進來的帳號路徑，完全相同才算）。2026-12-09 使用者只同意 A28 的聖誕兩關用隊伍4
 # （12-13 改：聖誕女王用隊伍5，聖夜之王照舊隊伍4）；
 # 沒給 --account（key 是 device:...）判斷不出帳號，不換隊、隊伍不符就停
@@ -188,7 +188,7 @@ def play_plan(dev, plan: List[Tuple[str, int]], key: str, my_name: str, name_fir
                 mem_acc["pixel"] = dev.pixel      # 出擊道具的橘框只在主手機量過；其他台沒有 pixel 就不動道具
             if not is_lib and dev.name in TEAM_SWIPE_DEVICES and key in TEAM_SWIPE_ACCOUNTS:
                 # 活動關卡檔寫了 team：隊伍頁照書庫那套橫向滑到指定隊伍（2026-12-09 使用者指定 A28 的聖誕兩關用隊伍4）。
-                # 只有量過滑動位置的 iPhone 7／8、而且是同意過的帳號；其他情況沒有 team_swipe，隊伍不符就停（event_screens.team_check）
+                # 只有量過滑動位置的 iPhone 8（XS 還沒量）、而且是同意過的帳號；其他情況沒有 team_swipe，隊伍不符就停（event_screens.team_check）
                 mem_acc["team_swipe"] = (PROFILES[dev.name].get("library") or {}).get("team_swipe")
             if is_lib:
                 mem_acc["lib"] = lib_state

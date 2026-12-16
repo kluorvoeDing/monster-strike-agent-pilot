@@ -122,7 +122,7 @@ ROUTE_CORE = {"route_planner.py", "terrain.py", "ball_tracker.py", "battle_eyes.
 
 # 模組（相對專案根）→ 直接 import 它的測試（AST 掃描，2026-12-06）。--fast 用。
 TEST_MAP = {
-    'account_runner.py': ['test_account_runner.py', 'test_devlock.py', 'test_keep_open.py', 'test_phone_save_guard.py', 'test_phone_save_guard_all.py', 'test_kept_saveback.py'],
+    'account_runner.py': ['test_account_runner.py', 'test_devlock.py', 'test_keep_open.py', 'test_phone_save_guard.py', 'test_phone_save_guard_all.py', 'test_kept_saveback.py', 'test_xs_phone.py'],
     'ball_tracker.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_route.py'],
     'battle_eyes.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_bond_nav.py', 'test_event_nav.py',
                        'test_route.py'],
@@ -140,8 +140,8 @@ TEST_MAP = {
                          'test_library_unified_nav.py', 'test_route.py'],
     'farm_373.py': ['test_373_nav.py', 'test_bond_nav.py', 'test_fujin_nav.py', 'test_library_nav.py',
                     'test_reizetsu_nav.py', 'test_training_nav.py', 'test_zen_nav.py', 'test_phone_save_guard_all.py'],
-    'farm_bond.py': ['test_battle_flow.py', 'test_bond_nav.py', 'test_ss_all.py', 'test_phone_save_guard_all.py', 'test_kept_saveback.py'],
-    'farm_coop.py': ['test_gauge.py', 'test_battle_flow.py', 'test_coop_nav.py', 'test_coop_think.py', 'test_event_nav.py', 'test_route.py', 'test_ss_all.py', 'test_hud_integration.py', 'test_dw_budget.py', 'test_phone_save_guard_all.py', 'test_unattended_edges.py', 'test_kept_saveback.py'],
+    'farm_bond.py': ['test_battle_flow.py', 'test_bond_nav.py', 'test_ss_all.py', 'test_phone_save_guard_all.py', 'test_kept_saveback.py', 'test_xs_phone.py'],
+    'farm_coop.py': ['test_gauge.py', 'test_battle_flow.py', 'test_coop_nav.py', 'test_coop_think.py', 'test_event_nav.py', 'test_route.py', 'test_ss_all.py', 'test_hud_integration.py', 'test_dw_budget.py', 'test_phone_save_guard_all.py', 'test_unattended_edges.py', 'test_kept_saveback.py', 'test_xs_phone.py'],
     'farm_event.py': ['test_gauge.py', 'test_coop_nav.py', 'test_event_nav.py', 'test_phone_save_guard.py', 'test_phone_save_guard_all.py', 'test_unattended_edges.py'],
     'farm_fujin.py': ['test_fujin_nav.py', 'test_phone_save_guard_all.py'],
     'farm_library.py': ['test_console_server.py', 'test_library_nav.py', 'test_phone_save_guard_all.py'],
@@ -244,7 +244,7 @@ TEST_MAP = {
     'ms/core/orbs.py': ['test_orbs_nav.py'],
     'ms/core/cli.py': ['test_phone_save_guard_all.py', 'test_phone_save_guard.py'],      # 參數防呆（每支會動手機的腳本共用）
     'tools/no_phone.py': ['test_phone_save_guard_all.py', 'test_phone_save_guard.py', 'test_unattended_edges.py'],
-    'ms/core/runner.py': ['test_account_runner.py', 'test_devlock.py', 'test_keep_open.py', 'test_phone_save_guard.py', 'test_phone_save_guard_all.py', 'test_unattended_edges.py', 'test_kept_saveback.py'],
+    'ms/core/runner.py': ['test_account_runner.py', 'test_devlock.py', 'test_keep_open.py', 'test_phone_save_guard.py', 'test_phone_save_guard_all.py', 'test_unattended_edges.py', 'test_kept_saveback.py', 'test_xs_phone.py'],
     'ms/core/capture_retention.py': ['test_capture_retention.py', 'test_purge_captures.py'],
     'ms/core/team_snap.py': ['test_team_snap_nav.py'],
     'ms/screens/common.py': ['test_battle_view.py', 'test_bond_nav.py', 'test_coop_nav.py', 'test_ios_home_nav.py', 'test_rewards_nav.py',
@@ -269,7 +269,8 @@ TEST_MAP = {
     'assets/vision/hud_v1.json': ['test_hud_classifier.py', 'test_hud_integration.py', 'test_ss_all.py', 'test_battle_rules.py',
                                   'test_battle_flow.py', 'test_coop_think.py', 'test_ally_elim.py'],
     'web_console.py': ['test_assist_console.py', 'test_console_logbar.py', 'test_console_server.py', 'test_create_stage.py',
-                       'test_event_nav.py', 'test_library_unified_nav.py', 'test_route.py', 'test_smart_tactics.py', 'test_capture_retention.py', 'test_purge_captures.py'],
+                       'test_event_nav.py', 'test_library_unified_nav.py', 'test_route.py', 'test_smart_tactics.py', 'test_capture_retention.py', 'test_purge_captures.py',
+                       'test_xs_phone.py'],      # STOP_KINDS：XS 找不到遊戲容器要判成 unchecked
 }
 
 

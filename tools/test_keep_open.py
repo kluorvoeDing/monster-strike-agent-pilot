@@ -15,7 +15,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TMP = tempfile.mkdtemp()
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(ROOT)), "msctl"))
 import msctl as M  # noqa: E402
-# 2026-12-16 iPhone XS 取代 iPhone 7：msctl.PHONES 現在多一台 iphone7（保留舊設定、已退役），這支測「兩台小帳互相同步」的邏輯，所以只留現役的兩台；
+# 2026-12-16 iPhone XS 取代 iPhone 7：msctl.PHONES 只有現役的 iphone8、iphonexs（iphone7 在 RETIRED_PHONES），下面的篩選只是保險；
 # iphonexs 的 find_data10 關掉（不然建立 Phone("iphonexs") 會真的 ssh 去手機找容器；測試不連手機）
 M.PHONES = {_h: dict(_p, find_data10=False) for _h, _p in M.PHONES.items() if _h in ("iphone8", "iphonexs")}
 

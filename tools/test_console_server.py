@@ -251,6 +251,9 @@ def test_event_args():
                 {"device": "iphone8", "plan": {"roa": "a"}}, {"device": "iphone8", "plan": {"roa": 0, "maou": 0}}):
         a, err = W.event_args(bad)
         assert a is None and err, (bad, a, err)
+    with patch.object(W, "battle_accounts", lambda: [{"path": "1 羈絆主力/A01", "name": "A01", "rank": 117, "busy": ""}]):
+        a, err = W.event_args({"device": "iphonexs", "plan": {"lib_sweep": 1}})
+    assert a is None and "追憶書庫掃蕩目前只能用" in err and "iphonexs" not in err, (a, err)     # XS 書庫位置還沒量
 
 
 def test_event_state_counts_today_and_run():
@@ -458,6 +461,8 @@ def test_battle_stage_registry():
     st = {x["id"]: x for x in W.list_stages()}
     assert st["event:roa"]["engine"] == "event" and st["event:roa"]["scenario"] == "farm"
     assert set(st["event:roa"]["devices"]) == {"iphone8", "iphonexs", "main16pm", "ipad"}
+    # 書庫掃蕩只開放量過位置的裝置：iPhone XS（2026-12-16）書庫位置還沒量，不在名單
+    assert st["event:lib_sweep"]["devices"] == ["main16pm", "iphone8", "ipad"], st["event:lib_sweep"]["devices"]
     assert st["373"]["scenario"] == "farm" and st["373"]["devices"] == ["main16pm"]
     assert st["library"]["scenario"] == "sweep"
     assert st["reizetsu_agitator"]["scenario"] == "hard" and st["reizetsu_agitator"]["guide"]["gimmicks"]
@@ -960,7 +965,8 @@ def _msctl_stops():
         def __init__(self, host="iphone8", **k):
             super().__init__(host)
             self.k = dict(cur="", left={}, owner=None, old=set(), every=set(), synced=False, stale=False, both=False, err=None, late=None, werr=None, relerr=None, stuck=False,
-                          kept="", saveerr=None)          # kept＝遊戲留著不關、同程序同帳號（先存回再換）；saveerr＝那次存回失敗
+                          kept="", saveerr=None, nocont=None, curerr=None)          # kept＝遊戲留著不關、同程序同帳號（先存回再換）；saveerr＝那次存回失敗；
+            # nocont＝XS 找不到遊戲容器（recheck_data10）；curerr＝換之前讀遊戲存檔（current_account）斷線
             self.k.update(k)
             self.n = 0
             self.kept_file = "/nonexistent/kept_iphone8.json"
@@ -988,7 +994,14 @@ def _msctl_stops():
 
         def sha(self, p): return "H"
         def account_hashes(self): return {"H": self.k["owner"]} if self.k["owner"] else {}
-        def current_account(self): return self.k["cur"], ""
+        def current_account(self):
+            if self.k["curerr"]:
+                raise RuntimeError(self.k["curerr"])
+            return self.k["cur"], ""
+
+        def recheck_data10(self):
+            if self.k["nocont"]:
+                raise M.NoGameContainer(self.k["nocont"])
         def _state_account(self): return self.k["cur"]
         def _left(self): return self.k["left"]
         def _replaced_saves(self, a): return self.k["old"], self.k["every"], self.k["synced"]
@@ -1025,7 +1038,9 @@ def _msctl_stops():
         ("沿用：標記寫不進去", dict(cur=A28, werr=ssh), A28, "keep", "unchecked", A28), ("沿用：備份或重開失敗", dict(cur=A28, relerr=ssh), A28, "keep", "unchecked", A28),
         ("遊戲沒關過，先存回時失敗", dict(cur=A01, kept=A01, saveerr=ssh), A28, "stop", "unchecked", A01),
         ("遊戲沒關過，先存回時失敗（短錯誤）", dict(cur=A01, kept=A01, saveerr="disk full"), A28, "stop", "unchecked", A01),
-        ("遊戲沒關過，先存回之後查不出", dict(cur=A01, kept=A01, late=ssh), A28, "stop", "unchecked", A28)]
+        ("遊戲沒關過，先存回之後查不出", dict(cur=A01, kept=A01, late=ssh), A28, "stop", "unchecked", A28),
+        ("XS 找不到遊戲容器", dict(nocont="iphonexs 找不到遊戲容器（沒有、或不只一個有存檔的），不知道遊戲存檔在哪，不換帳號也不存回"), A28, "overwrite", "unchecked", A28),
+        ("換之前讀不到遊戲存檔", dict(owner=A28, curerr=ssh), A28, "stop", "unchecked", A28)]
     out = []
 
     def again(k, a, m):

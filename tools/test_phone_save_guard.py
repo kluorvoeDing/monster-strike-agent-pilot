@@ -213,7 +213,7 @@ p = after_saveback()
 put(p.data10, "使用者換了隊伍")
 os.remove(p.state)
 check("帳號記錄不明、沒有離開紀錄（keep，2026-12-14 A28 的情況；待同步是這台→另一台）：沿用、先備份，身分還沒確認所以不寫帳號記錄",
-      (M._pending_save([{"account": A, "from": "iphone8", "to": "iphone7"}]), switch(p, A, if_changed="keep"), get(p.data10), get(p.folder(A)), os.path.exists(p.state),
+      (M._pending_save([{"account": A, "from": "iphone8", "to": "iphonexs"}]), switch(p, A, if_changed="keep"), get(p.data10), get(p.folder(A)), os.path.exists(p.state),
        [get(os.path.join(M.UNSURE, f)) for f in os.listdir(M.UNSURE)], CMDS.count("LAUNCH")), (None, True, "使用者換了隊伍", "腳本打完", False, ["使用者換了隊伍"], 1))
 check("　之後被強制結束、沒加參數再跑：停，不覆蓋", (switch(p, A, if_changed="stop"), get(p.data10)), ("可沿用", "使用者換了隊伍"))
 check("　帳號指定錯了、改指定另一個再沿用：可以", switch(p, B, if_changed="keep"), True)
@@ -252,8 +252,18 @@ before = snap(p)
 check("兩邊都有新的：停，而且不能沿用", (switch(p, A, if_changed="stop"), switch(p, A, if_changed="keep"), writes(), snap(p) == before), ("停", "停", [], True))
 p = after_saveback()
 put(p.data10, "使用者換了隊伍")
-M._pending_save([{"account": A, "from": "iphone7", "to": "iphone8"}])
+M._pending_save([{"account": A, "from": "iphonexs", "to": "iphone8"}])
 check("另一台的新存檔還沒同步過來：停，不能沿用", (switch(p, A, if_changed="stop"), switch(p, A, if_changed="keep"), writes()), ("停", "停", []))
+# 2026-12-16 iPhone 7 退役：待同步裡退役手機的那筆送不到，不算「這台是舊的」（和沒有待同步一樣），檔案裡照樣留著、不自動刪
+p = after_saveback()
+put(p.data10, "使用者換了隊伍")
+RETIRED = [{"account": A, "from": "iphone7", "to": "iphone8"}, {"account": A, "from": "iphone8", "to": "iphone7"}]
+with open(M.SYNC_PENDING, "w", encoding="utf-8") as f:
+    json.dump(RETIRED, f, ensure_ascii=False)
+check("待同步只有退役手機的：不擋（和沒有待同步一樣，可沿用），檔案裡還在",
+      (switch(p, A, if_changed="stop"), p.stale_here(A), p.unsynced(A), M._pending_load(), M._pending_raw() == RETIRED), ("可沿用", False, False, [], True))
+with open(M.SYNC_PENDING, "w", encoding="utf-8") as f:      # _pending_save 會保留退役的那幾筆，後面的案例要真的清空
+    json.dump([], f)
 
 p = after_saveback()
 put(p.data10, "使用者換了隊伍")

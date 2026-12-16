@@ -29,7 +29,7 @@ no_phone.install()
 import subprocess  # noqa: E402
 import time  # noqa: E402
 import msctl as M  # noqa: E402
-# 2026-12-16 iPhone XS 取代 iPhone 7：msctl.PHONES 現在多一台已退役的 iphone7（保留舊設定）。這支測「兩台小帳」的同步／換帳號保護，所以只留現役的 iphone8、iphonexs；
+# 2026-12-16 iPhone XS 取代 iPhone 7：msctl.PHONES 只有現役的 iphone8、iphonexs（iphone7 在 RETIRED_PHONES），下面的篩選只是保險；
 # iphonexs 的 find_data10 關掉（建立 Phone("iphonexs") 才不會 ssh 去找遊戲容器；測試不連手機）
 M.PHONES = {_h: dict(_p, find_data10=False) for _h, _p in M.PHONES.items() if _h in ("iphone8", "iphonexs")}
 import crawl as CR  # noqa: E402

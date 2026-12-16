@@ -375,7 +375,7 @@ SCEN_BY_SCRIPT = {"farm_373.py": "farm", "farm_library.py": "sweep", "farm_zen.p
 SRC_GROUP = {"farm_373.py": "活動冒險（主手機）", "farm_library.py": "追憶書庫", "farm_zen.py": "追憶書庫（專用腳本）",
              "farm_fujin.py": "專用腳本", "farm_reizetsu.py": "專用腳本"}
 BATTLE_DEVICES = ("iphone8", "iphonexs", "main16pm", "ipad")    # 2026-12-16 iPhone XS 取代 iPhone 7
-LIB_DEVICES = ("main16pm", "iphonexs", "iphone8", "ipad")        # 和 library_screens.DEVICES 一樣（tools/test_library_unified_nav.py 核對）
+LIB_DEVICES = ("main16pm", "iphone8", "ipad")        # 和 library_screens.DEVICES 一樣（tools/test_library_unified_nav.py 核對）；iPhone XS 書庫位置還沒量，先不開
 
 
 def stage_scenario(script: Optional[str], preset: Dict[str, Any]) -> str:

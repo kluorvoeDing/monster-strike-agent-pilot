@@ -26,7 +26,7 @@ sys.path[:0] = [os.path.join(ROOT, "tools"), ROOT, MSCTL_DIR]
 import no_phone  # noqa: E402
 no_phone.install()
 import msctl as M  # noqa: E402
-# 2026-12-16 iPhone XS 取代 iPhone 7：msctl.PHONES 現在多一台已退役的 iphone7，這支測「兩台小帳」的存回／同步邏輯，所以只留現役的兩台；
+# 2026-12-16 iPhone XS 取代 iPhone 7：msctl.PHONES 只有現役的 iphone8、iphonexs（iphone7 在 RETIRED_PHONES），下面的篩選只是保險；
 # iphonexs 的 find_data10 關掉（建立 Phone("iphonexs") 才不會真的 ssh 去找遊戲容器；測試不連手機）
 M.PHONES = {_h: dict(_p, find_data10=False) for _h, _p in M.PHONES.items() if _h in ("iphone8", "iphonexs")}
 import devlock  # noqa: E402

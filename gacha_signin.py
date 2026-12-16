@@ -7,7 +7,7 @@
 市場頁上的「選擇／詳情／領取狀況」一律不點；出現寶珠、購買、接關等字樣就整個停。
 
 用法：
-  python3 gacha_signin.py                 接上幾台小帳就用幾台，同時領（帳號不重複）
+  python3 gacha_signin.py                 接上幾台小帳就用幾台，同時領（帳號不重複；iPhone XS 座標尚未量測，先跳過）
   python3 gacha_signin.py --phones iphone8   只用指定的手機（例如 iPhone 7 會發燙時）
   python3 gacha_signin.py --once          每台只領 1 個帳號（實測用）
   python3 gacha_signin.py --no-draw       不抽保證★6限定轉蛋（徽章留著）
@@ -42,6 +42,9 @@ STOPFILE = os.path.join(DATA, "gacha_signin.stop")
 ACCOUNTS_JSON = os.path.join(MSCTL_DIR, "accounts.json")
 TW = datetime.timezone(datetime.timedelta(hours=8))
 SMALLS = ("iphone8", "iphonexs")      # 2026-12-16 iPhone XS 取代 iPhone 7
+# iPhone XS（375×812）還沒在這支腳本實測、位置沒量（底部分頁 TAB_Y＝0.95，XS 的分頁標籤在 y≈0.943（tools/fixtures/xs_1216/main_menu）找不到就退回 TAB_X 點錯）：
+# 開始前就把 XS 拿掉、不 ssh、不點；其他手機照常。TODO(XS): 用 XS 實機截圖量過再拿掉
+NOT_MEASURED = {"iphonexs": "XS 座標尚未量測：任選徽章簽到只在 iPhone 7／8（375×667）實測過，不能在 iPhone XS 上跑"}
 DEFAULT_GROUPS = ("1 羈絆主力", "2 羈絆養成")
 ROUND_TIMEOUT_S = 180       # 只領徽章
 DRAW_TIMEOUT_S = 150        # 每抽一次轉蛋多給的時間（B22／B23 示範一抽約 1 分鐘）
@@ -466,6 +469,14 @@ def phone_loop(dev, groups: List[str], once: bool) -> None:
 reachable = R.phone_reachable
 
 
+def drop_not_measured(want: List[str]) -> List[str]:
+    """拿掉還沒量座標的手機（NOT_MEASURED），每台記一行；回傳剩下的。在連手機（reachable）之前呼叫。"""
+    for n in want:
+        if n in NOT_MEASURED:
+            log(f"[{n}] {NOT_MEASURED[n]}，這次不用這台")
+    return [n for n in want if n not in NOT_MEASURED]
+
+
 def check_args(args: List[str]) -> None:
     CLI.check(args, ("--phones", "--groups", "--only"), ("--once", "--no-draw", "--no-rewards", "--spend-all"))
 
@@ -500,6 +511,10 @@ def main() -> None:
     threading.Thread(target=watch, daemon=True).start()
 
     want = sys.argv[sys.argv.index("--phones") + 1].split(",") if "--phones" in sys.argv else list(SMALLS)
+    want = drop_not_measured(want)
+    if not want:                           # 只指定了還沒量的手機（例如 --phones iphonexs）：什麼都不做就結束
+        log(R.end_line("任選徽章結束：" + "；".join(NOT_MEASURED.values()) + "。請改用 --phones iphone8"))
+        return
     phones = [n for n in SMALLS if n in want and reachable(n)]
     log(f"===== 任選徽章開始：{'、'.join(phones) or '沒有手機'}；分類 {'、'.join(groups)}；"
         f"待領 {len(todo(groups))} 個（遊戲日 {game_day()}）=====")

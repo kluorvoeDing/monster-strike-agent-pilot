@@ -525,6 +525,21 @@ def check_args(args: List[str]) -> None:
     CLI.check(args, ("--phones", "--only"), ("--once", "--folders-only"))
 
 
+def folder_topup_rows(led: Dict[str, Any], plan: List[Dict[str, str]], want: List[str], phones: Any) -> List[Dict[str, str]]:
+    """開始時要補改資料夾的列：遊戲內已改好，而且
+    - Mac 記錄還沒改（mac 不是 True）：照舊 apply_folder 全部手機一起改（只改一台，之後同步會建出重複帳號）；
+    - Mac 記錄改好了：只看這次要用的手機（want ∩ phones）有沒有都在 folders 裡（子集合，不是相等）。
+      2026-12-16 iPhone XS 取代 iPhone 7：帳本裡 79 筆都是 {iphone8, iphone7}，XS 是換好名字之後才加入的；
+      用「相等」會每次啟動都對 XS 補 79 次（ssh 檢查、mv、push_status），只跑 iPhone 8 時也一樣。"""
+    use = set(want) & set(phones)
+    out = []
+    for row in plan:
+        r = led.get(row["新暱稱"], {})
+        if r.get("game") and (not r.get("mac") or not use <= set(r.get("folders", []))):
+            out.append(row)
+    return out
+
+
 def main() -> None:
     check_args(sys.argv[1:])
     if MSCTL_DIR not in sys.path:
@@ -548,14 +563,11 @@ def main() -> None:
         os.remove(STOPFILE)
 
     # 先補：遊戲內已改好、但資料夾或帳本還沒改的
-    led = jload(LEDGER, {})
-    for row in load_plan():
-        r = led.get(row["新暱稱"], {})
-        if r.get("game") and (not r.get("mac") or set(r.get("folders", [])) != set(msctl.PHONES)):
-            try:
-                apply_folder(row)
-            except Exception as e:
-                log(f"補改資料夾失敗：{e}")
+    for row in folder_topup_rows(jload(LEDGER, {}), load_plan(), want, msctl.PHONES):
+        try:
+            apply_folder(row)
+        except Exception as e:
+            log(f"補改資料夾失敗：{e}")
     if "--folders-only" in sys.argv:
         log("===== 只補資料夾，結束 =====")
         msctl.push_status(log)

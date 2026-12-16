@@ -3000,7 +3000,7 @@ function bdRender(s) {
   pill.className = 'pill' + (s.running ? (s.paused ? ' pause' : ' run') : '');
   document.querySelectorAll('#bdMode button').forEach(b => { b.classList.toggle('on', b.dataset.mode === s.mode); b.disabled = s.running; });
   document.getElementById('bdMode').title = s.mode === 'auto'
-    ? '全自動：iPad 開房，iPhone 8、iPhone XS 兩台小帳先進房、主手機最後加入，全部由 Mac 操作（只接一台小帳時就是 3 人房）。'
+    ? '全自動：iPad 開房，iPhone 8 小帳先進房、主手機最後加入，全部由 Mac 操作（3 人房；iPhone XS 尚未支援刷羈絆）。'
     : '半自動：你操作 iPad 開房、主手機加入；iPhone 8 由 Mac 輪替小帳、進房、發射、結算。';
   document.getElementById('bdStart').disabled = s.running;
   ssPaint('bdSS', ssModeOf(s), s.running);

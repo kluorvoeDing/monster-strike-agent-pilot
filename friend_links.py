@@ -8,7 +8,7 @@ B 系列小帳（2 羈絆養成）向主帳、副帳送好友申請：用好友�
 只送申請；主帳、副帳那邊要另外按同意。
 
 用法：
-  python3 friend_links.py                    iPhone 8、iPhone 7 有接的都用
+  python3 friend_links.py                    小帳手機有接的都用（iPhone XS 座標尚未量測，先跳過）
   python3 friend_links.py --phones iphone8   只用指定手機
   python3 friend_links.py --once             每台只做 1 個帳號（實測用）
   python3 friend_links.py --only "2 羈絆養成/B01 (640185699)"   只做這一個
@@ -38,6 +38,9 @@ STOPFILE = os.path.join(DATA, "friend_links.stop")
 ACCOUNTS_JSON = os.path.join(MSCTL_DIR, "accounts.json")
 TW = datetime.timezone(datetime.timedelta(hours=8))
 SMALLS = ("iphone8", "iphonexs")      # 2026-12-16 iPhone XS 取代 iPhone 7
+# iPhone XS（375×812）還沒在這支腳本實測、位置沒量（底部分頁 TAB_Y＝0.95 和確認窗位置都沒在 XS 上看過）：
+# 開始前就把 XS 拿掉、不 ssh、不點；其他手機照常。TODO(XS): 用 XS 實機截圖量過再拿掉
+NOT_MEASURED = {"iphonexs": "XS 座標尚未量測：B 系列加好友只在 iPhone 7／8（375×667）實測過，不能在 iPhone XS 上跑"}
 GROUP = "2 羈絆養成"
 ROUND_TIMEOUT_S = 240
 TARGETS = (   # (名稱, ID, 好友連結)
@@ -332,6 +335,14 @@ def phone_loop(dev, once: bool) -> None:
                          on_ok=on_ok, on_fail=on_fail, log=log, stopped=STOP.is_set, stop_all=STOP.set, once=once, skip_stale=True)
 
 
+def drop_not_measured(want: List[str]) -> List[str]:
+    """拿掉還沒量座標的手機（NOT_MEASURED），每台記一行；回傳剩下的。在連手機（reachable）之前呼叫。"""
+    for n in want:
+        if n in NOT_MEASURED:
+            log(f"[{n}] {NOT_MEASURED[n]}，這次不用這台")
+    return [n for n in want if n not in NOT_MEASURED]
+
+
 def check_args(args: List[str]) -> None:
     CLI.check(args, ("--phones", "--only"), ("--once",))
 
@@ -359,6 +370,10 @@ def main() -> None:
     threading.Thread(target=watch, daemon=True).start()
 
     want = sys.argv[sys.argv.index("--phones") + 1].split(",") if "--phones" in sys.argv else list(SMALLS)
+    want = drop_not_measured(want)
+    if not want:                           # 只指定了還沒量的手機（例如 --phones iphonexs）：什麼都不做就結束
+        log(R.end_line("B 系列加好友結束：" + "；".join(NOT_MEASURED.values()) + "。請改用 --phones iphone8"))
+        return
     phones = [n for n in SMALLS if n in want and R.phone_reachable(n)]
     log(f"===== B 系列加好友開始：{'、'.join(phones) or '沒有手機'}；待處理 {len(todo())} 個 =====")
     if not phones:
