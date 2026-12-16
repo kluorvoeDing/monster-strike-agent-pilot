@@ -155,8 +155,20 @@ def helper_kind(items: List[Item], rank: Item) -> str:
     return hit.pop() if len(hit) == 1 else ""
 
 
+# 幫手的點擊 y（階級＋0.035）不能到這條線以下的裝置：XS 底部分頁圖示在 y 0.909（common.TAB_BAR），被分頁蓋住一半的幫手
+# （2026-12-16 xs_1216/event_helper_scrolled「已過關怪物」的「階級：86」y 0.976）點下去會夾到 0.90、點到分頁。其他裝置照舊（不檢查）
+HELPER_TAP_MAX = {"iphonexs": 0.88}
+
+
+def _under_tabs(mem: Dict[str, Any], rank: Item) -> bool:
+    lim = HELPER_TAP_MAX.get(S.mem_dev(mem) or "")
+    return lim is not None and rank["y"] + 0.035 >= lim
+
+
 def _pick_helper(items: List[Item], mem: Dict[str, Any], first: Item, why: str) -> Action:
     """點這位幫手，順便記下他的球型（mem["helper_kind"]，第 4 顆用；單人才有幫手）。"""
+    if _under_tabs(mem, first):
+        return stop(f"選擇幫手：{first['text']} 在底部分頁旁邊（y {first['y']:.3f}），點了可能點到分頁，不點")
     k = helper_kind(items, first)
     mem["helper_kind"] = k
     return tap((0.45, min(first["y"] + 0.035, 0.90)), why + (f"，{'貫通' if k == 'pierce' else '反射'}" if k else ""))
@@ -196,6 +208,9 @@ def helper_step(items: List[Item], mem: Dict[str, Any]) -> Action:
         label = "下方區域"
         if not head:
             rank = [i for i in items if re.match(r"^階級[:：]?\s*\d", norm(i["text"])) and 0.40 < i["y"] < 0.90]
+            if rank and all(_under_tabs(mem, r) for r in rank):
+                return stop("選擇幫手：往下捲後別人的幫手都在底部分頁旁邊，不點")
+            rank = [r for r in rank if not _under_tabs(mem, r)]
             if rank:
                 first = min(rank, key=lambda i: i["y"])
                 return _pick_helper(items, mem, first, f"選擇幫手：往下捲後第一位別人的（{first['text']}）")
@@ -217,10 +232,18 @@ def helper_step(items: List[Item], mem: Dict[str, Any]) -> Action:
         # 「其他」區第一位可能是自己掛的幫手（顯示自己的暱稱、沒有階級）；別人的才有「階級：N」。
         # 再保險：這一列附近出現自己的暱稱就不選
         me = next((norm(i["text"]) for i in items if i["x"] < 0.2 and 0.07 < i["y"] < 0.11), "")
+        fb = S.HEADER_FALLBACK.get(S.mem_dev(mem) or "")
+        if not me and fb:
+            # 暱稱比較低的裝置（XS 在 y 0.1105，tools/fixtures/xs_1216/event_helper_scrolled）：原本的帶一個字都沒有才看後備帶；其他裝置不變
+            me = next((norm(i["text"]) for i in items if i["x"] < 0.2 and fb[0] < i["y"] <= fb[1]), "")
         mine = [i["y"] for i in items if me and norm(i["text"]) == me and i["y"] > head["y"]]
         rank = [r for r in rank if not any(abs(y - (r["y"] + 0.035)) < 0.04 for y in mine)]
         if not rank:
             return stop("選擇幫手：「其他」區只有自己掛的幫手，不選")
+    if rank and all(_under_tabs(mem, r) for r in rank):
+        # XS：剩下的幫手都在底部分頁旁邊（被蓋住一半）：不點、不夾到分頁上，也不往下捲（捲完的「下方區域」不再排除自己）
+        return stop(f"選擇幫手：{label}剩下的幫手都在底部分頁旁邊，不點")
+    rank = [r for r in rank if not _under_tabs(mem, r)]
     if not rank:
         # 改版後（2026-11-17 iPhone 8 A07/A10/A14）「大家的過關怪物」常是空的，畫面上只剩自己掛的幫手，
         # 別人的在下面「對應關卡怪物」「其他」：等兩次還沒有就往下捲，最多 4 次，之後才停（原本一直等到 10 分鐘超時）

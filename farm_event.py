@@ -173,13 +173,16 @@ def play_plan(dev, plan: List[Tuple[str, int]], key: str, my_name: str, name_fir
     for sid, n in plan:
         tgt = E.STAGES[sid]
         is_lib = tgt["source"] == "library_sweep"
-        if is_lib and dev.name not in L.DEVICES:
-            raise RoundFailed(f"{tgt['name']}：這台裝置還沒量過書庫的位置，目前只能用 {'、'.join(L.DEVICES)}")
+        if is_lib and L.refusal(dev.name, tgt):
+            raise RoundFailed(f"{tgt['name']}：{L.refusal(dev.name, tgt)}")
         for k in range(n):
             if stopped():
                 raise RoundFailed("已停止")
             log(f"[{dev.name}] ---- {tgt['name']} 第 {k + 1}/{n} 場 ----")
             tgt = E.load_stage(sid) or tgt   # 每一場重讀關卡檔：指揮艙改了瞄準方式，下一場就生效（檔案讀不到就用上一場的）
+            if is_lib and L.refusal(dev.name, tgt):
+                # 指揮艙書庫卡片的篩選每一場重讀：XS 只准無陷阱掃蕩，中途改成陷阱篩選就停（library.NOTRAP_ONLY_DEVICES）
+                raise RoundFailed(f"{tgt['name']}：{L.refusal(dev.name, tgt)}")
             if tgt.get("aim_note"):
                 log(f"[{dev.name}] {tgt['name']}：{tgt['aim_note']}")
             mem_acc: Dict[str, Any] = {"target": tgt, "key": key, "resume_risk": risky, "aim": tgt["aim"], "aim_slot": tgt["aim_slot"],

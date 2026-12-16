@@ -134,8 +134,11 @@ check("rename_step（XS 主選單、名字還不是新的）-> 彈珠好手 (0.9
 m = {"dev": "iphonexs", "seen_home": True, "other_looks": 0}
 a = FL.link_step(fx("friend_tab"), m)
 check("friend_links.link_step（XS 停在好友頁）-> 主選單 (0.0849, 0.909)", m["screen"] == "menu_other" and at(a, 0.0849, 0.909), a)
-check("XS 的 gacha／friend／hero／rename 還是先擋（整場實跑過才開）",
-      all("iphonexs" in getattr(mod, "NOT_MEASURED", {}) for mod in (G, FL, RN, __import__("hero_check"))))
+check("XS 的 gacha／friend／rename 還是先擋（整場實跑過才開）",
+      all("iphonexs" in getattr(mod, "NOT_MEASURED", {}) for mod in (G, FL, RN)))
+_HC = __import__("hero_check")
+check("hero_check：2026-12-16 XS 實跑通過，不再擋（NOT_MEASURED 機制留著、XS 在 SMALLS）",
+      "iphonexs" not in _HC.NOT_MEASURED and "iphonexs" in _HC.SMALLS and _HC.drop_not_measured(["iphone8", "iphonexs"]) == ["iphone8", "iphonexs"])
 
 # 回主選單的補救點擊（S.home_tab／host_step）：XS 點圖示 y 0.909；其他裝置照舊（標籤字本身、或 host_step 的 0.95）
 F = fx("friend_tab")
@@ -249,13 +252,24 @@ check("詳情點的位置貼著 lib_banner OCR 那一列的「詳情」（±0.01
       (_row["y"], [(i["x"], i["y"]) for i in _det]))
 m = M(tgt=TGT(filter_traps=["重力護罩"]), cur="滿溢的逮捕")
 sc, a = run("lib_detail", m)
-check("XS 關卡詳情（關卡情報不是陷阱）-> 點「?」(0.86, 0.2915)", sc == "lib_detail" and at(a, 0.86, 0.2915) and "?" in a["why"], a)
+check("XS 關卡詳情（關卡情報不是陷阱）-> 「?」還沒實跑過，停、不點（XS 只開無陷阱掃蕩）",
+      sc == "lib_detail" and a["kind"] == "stop" and "還沒實跑過" in a["why"], a)
+_nt = L.NOTRAP_ONLY_DEVICES
+try:
+    L.NOTRAP_ONLY_DEVICES = ()      # 之後 XS 全模式解鎖時：量過的「?」位置照舊點得到
+    m = M(tgt=TGT(filter_traps=["重力護罩"]), cur="滿溢的逮捕")
+    sc, a = run("lib_detail", m)
+    check("（XS 全模式解鎖後）同一張詳情 -> 點「?」(0.86, 0.2915)", sc == "lib_detail" and at(a, 0.86, 0.2915) and "?" in a["why"], a)
+finally:
+    L.NOTRAP_ONLY_DEVICES = _nt
 m = M(tgt=TGT(filter_traps=["重力護罩"]), cur="滿溢的逮捕")
 m["acc"]["dev"] = "iphone8"
 sc, a = run("lib_detail", m)
 check("同一張詳情、iPhone 8 沒量過「?」-> 停", a["kind"] == "stop", a)
-check("library.DEVICES 有 XS 時一定有 DETAIL_HELP 與完整位置表（解鎖只要加一行）",
-      "iphonexs" not in L.DEVICES or ("iphonexs" in L.DETAIL_HELP and L.layout(M()) is not None))
+check("XS 在 NOTRAP_ONLY_DEVICES（只開無陷阱掃蕩）、不在全模式 DEVICES；位置表完整、DETAIL_HELP 留著",
+      "iphonexs" in L.NOTRAP_ONLY_DEVICES and "iphonexs" not in L.DEVICES and "iphonexs" in L.DETAIL_HELP and L.layout(M()) is not None)
+check("XS 無陷阱掃蕩（TGT 預設：無陷阱、獎勵未領取、不換隊）准；陷阱篩選不准",
+      L.refusal("iphonexs", TGT()) == "" and L.refusal("iphonexs", TGT(filter_traps=["重力護罩"])) != "")
 
 # ---------- (d) 隊伍頁換隊 ----------
 SW = LY["team_swipe"]
@@ -362,6 +376,95 @@ _notitle = [i for i in H0 if S.norm(i["text"]) != "選擇幫手"]       # 改過
 m = hm("iphonexs")
 acts = [E.T.helper_step(_notitle, m)["kind"] for _ in range(4)]
 check("改過文字：XS 標題列沒有「選擇幫手」-> 照舊停，不捲", acts == ["wait"] * 3 + ["stop"], acts)
+
+# ---------- (h) 幫手頁「其他」區不選自己掛的幫手：XS 暱稱在 y 0.1105（原本只看 0.07～0.11，XS 讀不到自己的暱稱） ----------
+# 改過文字（手動重建，event_helper_scrolled 為底）：拿掉「大家的過關怪物」那一區（標題＋階級：781 那位），
+# 「其他」區那一位（階級：75）的名字「9 A02」改成自己的暱稱「AO3」（和頁首 OCR 一樣），當成自己掛的幫手；
+# 再拿掉「其他」下面「已過關怪物」那一區（標題＋被底部分頁蓋住一半的「階級：86」），只留「其他」一區
+import training_screens as TRS  # noqa: E402
+_cut0 = next(i["y"] for i in H1 if S.norm(i["text"]) == "大家的過關怪物")
+_oth = next(i["y"] for i in H1 if S.norm(i["text"]) == "其他")
+_cut1 = next(i["y"] for i in H1 if S.norm(i["text"]) == "已過關怪物")
+_H1o = [i for i in H1 if not (_cut0 - 0.005 <= i["y"] < _oth - 0.005) and not (i["y"] >= _cut1 - 0.005 and i["y"] < 0.93 or i["y"] > 0.96)]
+_self = [dict(i, text="AO3") if i["text"] == "9 A02" else i for i in _H1o]
+check("改過文字：頁首暱稱 AO3 在 y 0.1105、「其他」第一位改成 AO3（自己）、沒有大家的過關怪物／對應關卡怪物",
+      any(i["text"] == "AO3" and abs(i["y"] - 0.1105) < 0.001 for i in _self) and any(i["text"] == "AO3" and i["y"] > _oth for i in _self)
+      and not any(S.norm(i["text"]) in ("大家的過關怪物", "對應關卡怪物") for i in _self))
+
+
+def other_acts(items, dev):
+    m = {"acc": {"target": JG("超究極•兵")}, "dev": dev, "helper_fold": 9}     # helper_fold 用完：不走 XS 捲動，直接看「其他」
+    return [TRS.helper_step(items, m) for _ in range(4)]
+
+
+acts = other_acts(_self, "iphonexs")
+check("XS：「其他」只有自己掛的幫手 -> 停、不選（暱稱用後備帶讀到）",
+      [a["kind"] for a in acts][:3] == ["wait"] * 3 and acts[3]["kind"] == "stop" and "只有自己掛的幫手" in acts[3]["why"], [(a["kind"], a["why"]) for a in acts])
+acts = other_acts(_self, "iphone8")
+check("同一張、iPhone 8（沒有後備帶）-> 照舊讀不到暱稱、選「其他」第一位（階級：75），行為不變",
+      acts[3]["kind"] == "tap" and "階級：75" in acts[3]["why"], [(a["kind"], a["why"]) for a in acts])
+acts = other_acts(_H1o, "iphonexs")
+check("XS：「其他」第一位是別人（9 A02）-> 照常選（階級：75）", acts[3]["kind"] == "tap" and "階級：75" in acts[3]["why"],
+      [(a["kind"], a["why"]) for a in acts])
+acts = other_acts(_self, None)
+check("沒給裝置 -> 照舊（選階級：75）", acts[3]["kind"] == "tap" and "階級：75" in acts[3]["why"], [(a["kind"], a["why"]) for a in acts])
+
+# ---------- (i) XS 幫手不能點到底部分頁旁邊（training.HELPER_TAP_MAX：點擊 y＝階級＋0.035 要 < 0.88） ----------
+# 真實畫面 event_helper_scrolled 不改：「已過關怪物」的「階級：86」在 y 0.976（被分頁蓋住一半），以前夾到 0.90 點下去會點到分頁（0.909）
+_r86 = next(i for i in H1 if S.norm(i["text"]) == "階級：86")
+check("真實畫面：階級：86 在 y 0.976、底部分頁圖示 y 0.909", abs(_r86["y"] - 0.9761) < 0.001 and S.tab_bar("iphonexs")[0] == 0.909)
+check("XS：階級：86 算在分頁旁邊、階級：781／75 不算", E.T._under_tabs({"dev": "iphonexs"}, _r86)
+      and not any(E.T._under_tabs({"dev": "iphonexs"}, i) for i in H1 if S.norm(i["text"]) in ("階級：781", "階級：75")))
+check("其他裝置（含沒給）一律不算（照舊）", not any(E.T._under_tabs(({"dev": d} if d else {}), _r86) for d in ("iphone8", "iphone7", "ipad", "main16pm", None)))
+a = E.T._pick_helper(H1, {"dev": "iphonexs"}, _r86, "測試")
+check("XS 直接叫 _pick_helper 點階級：86 -> 停，不點（不夾到 0.90）", a["kind"] == "stop" and "底部分頁" in a["why"], a)
+a = E.T._pick_helper(H1, {"dev": "iphone8"}, _r86, "測試")
+check("同一位、iPhone 8 -> 照舊夾到 (0.45, 0.90)", at(a, 0.45, 0.90, 1e-9), a)
+# 改過文字（手動重建，真實畫面為底、只改兩處）：拿掉「大家的過關怪物」那一區（走「其他」那條路），「其他」那一位「9 A02」改成自己的「AO3」。
+# 「已過關怪物」和被分頁蓋住的「階級：86」、底部分頁都留著：排除自己後只剩階級：86
+_selfb = [dict(i, text="AO3") if i["text"] == "9 A02" else i for i in H1 if not (_cut0 - 0.005 <= i["y"] < _oth - 0.005)]
+acts = other_acts(_selfb, "iphonexs")
+check("XS：「其他」排除自己後只剩分頁旁的階級：86 -> 停，不點任何 y≥0.88 的位置",
+      acts[3]["kind"] == "stop" and "底部分頁" in acts[3]["why"] and not any(a["kind"] == "tap" and a["y"] >= 0.88 for a in acts),
+      [(a["kind"], a["why"]) for a in acts])
+for dev in ("iphone8", None):
+    acts = other_acts(_selfb, dev)
+    check(f"同一張、{dev or '沒給裝置'} -> 照舊選「其他」第一位（階級：75）", acts[3]["kind"] == "tap" and "階級：75" in acts[3]["why"] and at(acts[3], 0.45, 0.7551 + 0.035, 0.001),
+          [(a["kind"], a["why"]) for a in acts])
+acts = other_acts([i for i in H1 if not (_cut0 - 0.005 <= i["y"] < _oth - 0.005)], "iphonexs")
+check("XS：「其他」第一位是別人（9 A02，沒改名）-> 照常點階級：75 (0.45, 0.790)", at(acts[3], 0.45, 0.7551 + 0.035, 0.001), acts[3])
+# 其他裝置：所有既有 fixtures 裡的選擇幫手頁，HELPER_TAP_MAX 有沒有 XS 結果都一模一樣（XS 的限制不影響別台）
+_hfx = []
+for _p in sorted(glob.glob(os.path.join(HERE, "fixtures", "**", "*.vision.json"), recursive=True)):
+    try:
+        with open(_p, encoding="utf-8") as _f:
+            _it = json.load(_f)
+    except (OSError, ValueError):
+        continue
+    if isinstance(_it, list) and _it and isinstance(_it[0], dict) and "y" in _it[0] and any("選擇幫手" in str(i.get("text", "")) for i in _it):
+        _hfx.append(_it)
+
+
+def _helper_run(items, dev):
+    m = {"acc": {"target": JG("超究極•兵")}}
+    if dev:
+        m["dev"] = dev
+    return [E.T.helper_step(items, m) for _ in range(6)]
+
+
+_diff = []
+for _it in _hfx:
+    for d in ("iphone8", "iphone7", "ipad", "main16pm", None):
+        with_lim = _helper_run(_it, d)
+        _old = dict(E.T.HELPER_TAP_MAX)
+        E.T.HELPER_TAP_MAX.clear()
+        try:
+            without = _helper_run(_it, d)
+        finally:
+            E.T.HELPER_TAP_MAX.update(_old)
+        if with_lim != without:
+            _diff.append(d)
+check(f"既有選擇幫手頁 fixtures {len(_hfx)} 張 × 非 XS 裝置：有沒有 HELPER_TAP_MAX 結果完全一樣", len(_hfx) >= 5 and not _diff, (len(_hfx), _diff))
 
 print()
 print("全部通過" if not FAILS else f"{len(FAILS)} 項失敗：{FAILS}")

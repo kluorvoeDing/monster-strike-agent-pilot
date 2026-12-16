@@ -122,9 +122,24 @@ for sid, trap in (("lib_dw", "傷害壁"), ("lib_mine", "地雷")):
           st.get("filter_traps") == [trap] and st.get("check_traps") is False and st.get("reward_any") is False
           and st.get("team") == "" and st.get("aim") == "smart" and st.get("source") == "library_sweep"
           and list(st.get("allow_traps") or []) == list(L.TRAP_NAMES) and L.validate(st) == "", st)
-check("書庫掃蕩開放有位置設定的主手機、iPhone 8（沿用 iPhone 7）、iPad（2026-12-08）；iPhone XS（2026-12-16 取代 iPhone 7）位置還沒量、不開",
+check("書庫掃蕩每種模式都開放：主手機、iPhone 8（沿用 iPhone 7）、iPad（2026-12-08）；iPhone XS 不在全模式名單",
       L.DEVICES == ("main16pm", "iphone8", "ipad") and "iphonexs" not in L.DEVICES
-      and __import__("web_console").LIB_DEVICES == L.DEVICES and all(PROFILES[d].get("library") for d in L.DEVICES))
+      and __import__("web_console").LIB_DEVICES == L.DEVICES and all(PROFILES[d].get("library") for d in L.DEVICES + L.NOTRAP_ONLY_DEVICES))
+# 2026-12-16 iPhone XS（A03）只實跑過「無陷阱＋獎勵未領取、不換隊」：只有這種設定才准（refusal 空字串）
+NT = dict(filter_traps=["無陷阱"], reward_any=False, team="")
+check("NOTRAP_ONLY_DEVICES＝iPhone XS；無陷阱＋獎勵未領取＋不換隊 -> XS 准、其他三台也准",
+      L.NOTRAP_ONLY_DEVICES == ("iphonexs",) and L.notrap_sweep(NT)
+      and all(L.refusal(d, NT) == "" for d in ("main16pm", "iphone8", "ipad", "iphonexs")))
+for why, kw in (("篩陷阱「傷害壁」", dict(filter_traps=["傷害壁"])), ("篩選是空的", dict(filter_traps=[])),
+                ("無陷阱＋其他陷阱", dict(filter_traps=["無陷阱", "地雷"])), ("重打模式（reward any）", dict(reward_any=True)),
+                ("指定隊伍（書庫換隊沒實跑）", dict(team="隊伍3"))):
+    t = dict(NT, **kw)
+    check(f"{why} -> XS 不准（有原因）、主手機／iPhone 8／iPad 照舊准", not L.notrap_sweep(t) and "只實跑過" in L.refusal("iphonexs", t)
+          and all(L.refusal(d, t) == "" for d in L.DEVICES) and L.devices_for(t) == L.DEVICES, (L.refusal("iphonexs", t), L.devices_for(t)))
+check("沒量過書庫的裝置（iphone7）-> 不管什麼設定都不准", "還沒量過" in L.refusal("iphone7", NT) and "還沒量過" in L.refusal("iphone7", dict(NT, team="隊伍3")))
+for sid in ("lib_notrap", "lib_dw", "lib_mine", "lib_warp"):     # 關卡檔本身寫了陷阱篩選、重打或隊伍：不管 config.json 怎麼設，XS 都不准
+    st = E.load_stage(sid) or {}
+    check(f"{sid}.json -> XS 不准", st and L.refusal("iphonexs", st) != "", L.refusal("iphonexs", st) if st else "讀不到")
 check("iPad 書庫位置表 14 個鍵齊全、沒有換隊（team_swipe）", set(PROFILES["ipad"]["library"]) == set(L.LAYOUT_KEYS)
       and "team_swipe" not in PROFILES["ipad"]["library"], sorted(PROFILES["ipad"]["library"]))
 check("沒有書庫位置表（lib_layout=None）的裝置 -> 照舊不操作", L.step("lib_list", fx("07_list_filtered"),

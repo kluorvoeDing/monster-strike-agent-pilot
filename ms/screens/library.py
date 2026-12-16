@@ -28,7 +28,11 @@ from ms.screens import event as E
 from ms.screens import training as T
 from ms.screens.common import Item, Action, find, has, norm, stop, tap, wait
 
-DEVICES = ("main16pm", "iphone8", "ipad")   # 量過位置的裝置。TODO(XS): iPhone XS 的書庫位置（devices.py library、DETAIL_HELP）values measured 12/16, awaiting live run：整場實跑過再加 "iphonexs"（web_console.LIB_DEVICES 同步加；離線測試 tools/test_xs_layout_nav.py 已涵蓋）；iPhone 8 和 iPhone 7 同尺寸，2026-12-02 先沿用 iPhone 7 的位置（「無陷阱」位置對不上就停）；iPad 2026-12-08
+DEVICES = ("main16pm", "iphone8", "ipad")   # 每種書庫模式都能跑的裝置。iPhone 8 和 iPhone 7 同尺寸，2026-12-02 先沿用 iPhone 7 的位置（「無陷阱」位置對不上就停）；iPad 2026-12-08
+# 只開「無陷阱＋獎勵未領取、不換隊」掃蕩的裝置（notrap_sweep）：2026-12-16 iPhone XS（A03）整場實跑過的只有這一種
+# （篩選無陷阱→極→獎勵未領取→第一格→橫幅 NEW→詳情無關卡情報→OK→單人→幫手→出擊→過關→結算→主選單）。
+# 陷阱詳情的「?」、其他陷阱篩選、書庫換隊（team_swipe）、重打模式在 XS 都沒實跑過：這些模式照舊不准（allowed）
+NOTRAP_ONLY_DEVICES = ("iphonexs",)
 # iPad 截圖縮得小，OCR 常讀錯字（tools/fixtures/library_ipad）：亮橘的「無陷阱」讀成「無降阱」、選單開著讀成「無海阱」，
 # 「決定」讀成「決足」，「選擇遊玩類型」讀成「邋擇遊玩類型」。這些裝置只在該畫面、該位置放寬比對，並多一道「面板變暗就不點」
 OCR_LOOSE = ("ipad",)
@@ -46,6 +50,26 @@ DETAIL_HELP = {"main16pm": (0.86, 0.292),   # 關卡詳情「關卡情報」旁�
 LEGEND_FULL = 3                           # 陷阱詳情一頁約 3 個，滿了可能沒列完
 FIELD_DX = 0.09                           # 初次過關獎勵欄的取色點＝欄位中心左邊 0.09（欄位左邊留白；-0.07 會取到字，混成 (211,153,97)）
 REWARD_OPEN_MAX = 2                       # 同一次篩選最多打開獎勵下拉幾次（2026-12-08 16:36 iPad 開／選交替 6 輪）
+
+
+def notrap_sweep(tgt: Dict[str, Any]) -> bool:
+    """這一場是不是「只篩無陷阱、只打獎勵未領取、不指定隊伍」的掃蕩（tgt＝event.load_stage 讀完、套過 config.json 的設定）。"""
+    return list(tgt.get("filter_traps") or []) == [NO_TRAP] and not tgt.get("reward_any") and not str(tgt.get("team") or "").strip()
+
+
+def devices_for(tgt: Dict[str, Any]) -> Tuple[str, ...]:
+    """這一場（照目前設定）可以用的裝置：DEVICES，是無陷阱掃蕩再加 NOTRAP_ONLY_DEVICES。"""
+    return DEVICES + NOTRAP_ONLY_DEVICES if notrap_sweep(tgt) else DEVICES
+
+
+def refusal(dev: str, tgt: Dict[str, Any]) -> str:
+    """這台不能跑這一場就回原因；可以回空字串（farm_event 每一場重讀設定後都再問一次，web_console 開始前也問）。"""
+    if dev in devices_for(tgt):
+        return ""
+    if dev in NOTRAP_ONLY_DEVICES:
+        return (f"這台只實跑過「無陷阱＋獎勵未領取、不換隊」的書庫掃蕩，這一場的設定不是（篩選 {'、'.join(tgt.get('filter_traps') or []) or '無'}"
+                f"{'、重打模式' if tgt.get('reward_any') else ''}{'、指定' + str(tgt.get('team')) if str(tgt.get('team') or '').strip() else ''}），不跑")
+    return f"這台裝置還沒量過書庫的位置，目前只能用 {'、'.join(DEVICES)}"
 
 
 def validate(tgt: Dict[str, Any]) -> str:
@@ -467,6 +491,8 @@ def detail_step(items: List[Item], mem: Dict[str, Any]) -> Action:
         else:
             if not help_xy:
                 return stop("關卡詳情有陷阱，但這台沒量過「?」的位置，不讀（篩選應該是「無陷阱」）")
+            if (mem["acc"].get("dev") or "") in NOTRAP_ONLY_DEVICES:
+                return stop("關卡詳情有陷阱，但這台的「?」還沒實跑過，不點（只開無陷阱掃蕩）")
             if _count(mem, "help_taps") > 3:
                 return stop("關卡詳情：點了 3 次「?」都沒打開陷阱詳情")
             return tap(help_xy, "關卡詳情：關卡情報的「?」（讀陷阱名稱）")

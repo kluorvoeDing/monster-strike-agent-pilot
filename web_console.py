@@ -375,7 +375,18 @@ SCEN_BY_SCRIPT = {"farm_373.py": "farm", "farm_library.py": "sweep", "farm_zen.p
 SRC_GROUP = {"farm_373.py": "活動冒險（主手機）", "farm_library.py": "追憶書庫", "farm_zen.py": "追憶書庫（專用腳本）",
              "farm_fujin.py": "專用腳本", "farm_reizetsu.py": "專用腳本"}
 BATTLE_DEVICES = ("iphone8", "iphonexs", "main16pm", "ipad")    # 2026-12-16 iPhone XS 取代 iPhone 7
-LIB_DEVICES = ("main16pm", "iphone8", "ipad")        # 和 library_screens.DEVICES 一樣（tools/test_library_unified_nav.py 核對）；iPhone XS 書庫位置還沒量，先不開
+LIB_DEVICES = ("main16pm", "iphone8", "ipad")        # 和 library_screens.DEVICES 一樣（tools/test_library_unified_nav.py 核對）：每種書庫模式都能跑的裝置
+# iPhone XS 只准「無陷阱＋獎勵未領取、不換隊」的書庫掃蕩（library_screens.NOTRAP_ONLY_DEVICES）：照這一關目前的設定算（lib_devices）
+
+
+def lib_devices(sid: str) -> Tuple[str, ...]:
+    """書庫關這一刻可以用的裝置（照關卡檔＋config.json 書庫卡片的設定；讀不到就只給 LIB_DEVICES）。"""
+    try:
+        import event_screens
+        import library_screens
+        return tuple(library_screens.devices_for(event_screens.STAGES[sid]))
+    except Exception:
+        return LIB_DEVICES
 
 
 def stage_scenario(script: Optional[str], preset: Dict[str, Any]) -> str:
@@ -434,7 +445,7 @@ def event_stage_list() -> list:
                     "ended": stage_ended(stage_file(sid)),
                     "caps": {"keys": list(LIBRARY_KEYS) if lib else [], "semi": False, "stats": False, "luck": False, "exists": True},
                     "scenario": "sweep" if lib else "farm", "engine": "event",
-                    "devices": list(LIB_DEVICES) if lib else list(BATTLE_DEVICES),      # 書庫只開放量過位置的裝置（library_screens.DEVICES）
+                    "devices": list(lib_devices(sid)) if lib else list(BATTLE_DEVICES),      # 書庫只開放量過位置的裝置；XS 只在無陷阱掃蕩（lib_devices）
                     "src_group": "追憶書庫" if lib else "活動冒險", "guide": unified_guide(sid), "unified": unified_settings(sid)})
     return out
 
@@ -925,8 +936,8 @@ def event_args(data: Dict[str, Any]) -> Tuple[Optional[List[str]], str]:
             return None, "場數要是數字"
         if sid not in known:
             return None, f"不認得的關卡：{sid}"
-        if unified_source(sid) == "library_sweep" and dev not in LIB_DEVICES:
-            return None, f"追憶書庫掃蕩目前只能用：{'、'.join(LIB_DEVICES)}"
+        if unified_source(sid) == "library_sweep" and dev not in lib_devices(sid):
+            return None, f"追憶書庫掃蕩（照這一關目前的設定）只能用：{'、'.join(lib_devices(sid))}"
         if n < 0 or n > EVENT_MAX:
             return None, f"每關一次最多 {EVENT_MAX} 場"
         if n:

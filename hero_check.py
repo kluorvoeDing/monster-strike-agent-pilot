@@ -8,7 +8,7 @@
 
 用法：
   python3 hero_check.py --phones iphone8 --only "2 羈絆養成/B02 (952624689)"
-  python3 hero_check.py                  小帳手機有接的都用，跑 2 羈絆養成 全部（iPhone XS 座標尚未量測，先跳過）
+  python3 hero_check.py                  小帳手機有接的都用，跑 2 羈絆養成 全部（iPhone 8、iPhone XS）
   python3 hero_check.py --recheck        重看還沒開放的（進度高的先看）；看到開放就自動加進刷羈絆名單
 停止：建立 hero_check.stop 檔。
 手機上有還沒存回的變動（例如你手動換了隊伍）：那一台停下來，不覆蓋、不換下一個帳號。
@@ -39,9 +39,9 @@ OUT = os.path.join(HERE, "recordings", "hero_check")
 ACCOUNTS_JSON = os.path.join(MSCTL_DIR, "accounts.json")
 TW = datetime.timezone(datetime.timedelta(hours=8))
 SMALLS = ("iphone8", "iphonexs")      # 2026-12-16 iPhone XS 取代 iPhone 7
-# iPhone XS（375×812）還沒在這支腳本實測、位置沒量（冒險分類、英雄神殿圖示位置都沒在 XS 上看過）：
-# 開始前就把 XS 拿掉、不 ssh、不點；其他手機照常。TODO(XS): 用 XS 實機截圖量過再拿掉
-NOT_MEASURED = {"iphonexs": "XS 座標尚未量測：英雄神殿檢查只在 iPhone 7／8（375×667）實測過，不能在 iPhone XS 上跑"}
+# 還沒在這支腳本實測、位置沒量的手機：開始前就拿掉、不 ssh、不點（drop_not_measured）；其他手機照常。
+# 2026-12-16 iPhone XS（A03）整場實跑通過，已拿掉；機制留著給之後的新手機用
+NOT_MEASURED: Dict[str, str] = {}
 GROUP = "2 羈絆養成"
 TIMEOUT_S = 180
 AFTER_LOOKS = 4
@@ -147,7 +147,7 @@ def guess(items_list: List[List[S.Item]]) -> str:
 
 
 def run_account(dev, rec: Dict[str, Any]) -> Dict[str, Any]:
-    mem: Dict[str, Any] = {}
+    mem: Dict[str, Any] = {"dev": dev.name}     # 回主選單的補救點擊每台不同（S.home_tab／tab_bar：XS 點圖示 y 0.909；其他裝置照舊）
     t0 = time.time()
     hero_prev = None
     after: List[List[S.Item]] = []
@@ -300,8 +300,8 @@ def main() -> None:
     threading.Thread(target=watch, daemon=True).start()
     want = sys.argv[sys.argv.index("--phones") + 1].split(",") if "--phones" in sys.argv else list(SMALLS)
     want = drop_not_measured(want)
-    if not want:                           # 只指定了還沒量的手機（例如 --phones iphonexs）：什麼都不做就結束
-        log(R.end_line("英雄神殿檢查結束：" + "；".join(NOT_MEASURED.values()) + "。請改用 --phones iphone8"))
+    if not want:                           # 只指定了還沒量的手機（NOT_MEASURED）：什麼都不做就結束
+        log(R.end_line("英雄神殿檢查結束：" + ("；".join(NOT_MEASURED.values()) or "沒有指定手機") + "。請改用 --phones " + ",".join(n for n in SMALLS if n not in NOT_MEASURED)))
         return
     phones = [n for n in SMALLS if n in want and R.phone_reachable(n)]
     log(f"===== 英雄神殿檢查開始：{'、'.join(phones) or '沒有手機'}；待檢查 {len(todo())} 個 =====")
