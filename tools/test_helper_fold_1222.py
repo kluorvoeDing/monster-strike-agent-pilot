@@ -6,6 +6,8 @@ iPhone 8、iPad 幫手頁新版（2026-12-22）：上面多了「小幫手角色
 - <裝置>_first：剛進幫手頁；<裝置>_fold1：捲 (0.5,0.80)->(0.5,0.50) 一次後。iPhone 8 實點 (0.45,0.763) 進了隊伍頁。
 - iPad 是直放截圖用 devices.ipad_landscape 換成橫放規格後存的（腳本實際看到的圖）；.vision.json 是截圖座標，要套 rect。
   ipad_fold1 的 OCR 把「階級：780」讀成「階級：：780」（JPG 才會；原本的 PNG 讀對），留著當測試。
+- ipad_kept／ipad_kept_stop：遊戲記住上次的捲動位置，換一關打開停在清單下面、一個標題都沒有（kept_stop 是實機驗收停下的那張）；
+  ipad_kept_up：ipad_kept 往上拖 (0.5,0.50)->(0.5,0.80) 一次後。
 舊版幫手頁：tools/fixtures 裡其他沒有這顆鈕的真實畫面。
 
 用法：python3 tools/test_helper_fold_1222.py
@@ -160,6 +162,96 @@ for d in YS:
     check(f"{d}：同樣的字在鈕的範圍外（上下、左右）不當成鈕", not far, far)
     check(f"{d}：鈕的字在範圍內上下偏一點照樣認得", all(blocks(d, y=v) for v in (y0 + 0.008, (y0 + y1) / 2, y1 - 0.008)))
 
+# ---------- 遊戲記住上次的捲動位置：打開就停在清單下面，先往上捲回頁首（12/22 iPad 第二次驗收停下） ----------
+K0, KS, KU = (load(f"helper_fold_1222/ipad_{n}.vision.json", "ipad") for n in ("kept", "kept_stop", "kept_up"))
+K8 = load("training/demo/iphone8/121736.vision.json")        # iPhone 8 實機：手動捲到清單下面，一樣沒有標題
+UP = ((0.5, 0.50), (0.5, 0.80))
+is_up = lambda a: a["kind"] == "swipe" and (a["from"], a["to"]) == UP
+is_down = lambda a: a["kind"] == "swipe" and (a["from"], a["to"]) == UP[::-1]
+
+
+def seq(acts):
+    return "".join("U" if is_up(a) else "D" if is_down(a) else {"wait": "w", "tap": "T", "stop": "S"}[a["kind"]] for a in acts)
+
+
+for n, page in (("ipad_kept", K0), ("ipad_kept_stop", KS)):
+    m = mem("ipad")
+    acts = [T.helper_step(page, m) for _ in range(2)] + [T.helper_step(KU, m) for _ in range(2)]
+    check(f"iPad {n}：連看兩張都沒有標題 -> 往上捲一次、等一張、點「大家的過關怪物」第一位（階級 961）(0.45, 0.795)",
+          seq(acts) == "wUwT" and at(acts[3], 0.45, 0.795, 0.0015) and "961" in acts[3]["why"] and "大家的過關怪物" in acts[3]["why"], brief(acts))
+for d, page, first, fold1, who in (("iphone8", K8, PAGE["iphone8", "first"], PAGE["iphone8", "fold1"], "781"),
+                                   ("ipad", K0, PAGE["ipad", "first"], PAGE["ipad", "fold1"], "780"), ("iphonexs", K8, X0, X1, "781")):
+    m = mem(d)
+    acts = [T.helper_step(page, m) for _ in range(2)] + [T.helper_step(first, m) for _ in range(5)] + [T.helper_step(fold1, m) for _ in range(2)]
+    check(f"{d}：捲回頁首後照原流程（等標題 3 張、往下捲、等一張、點第一位 {who}）", seq(acts) == "wUwwwwDwT" and who in acts[-1]["why"], (seq(acts), brief(acts)[-2:]))
+    m = mem(d)
+    acts = [T.helper_step(page, m) for _ in range(20)]
+    check(f"{d}：一直找不回標題 -> 最多往上捲 3 次，照舊停、一次都不點", seq(acts).rstrip("S") == "wUwUwUwwww"[:len(seq(acts).rstrip("S"))]
+          and seq(acts).count("U") == 3 and "T" not in seq(acts) and "D" not in seq(acts) and acts[-1]["kind"] == "stop", seq(acts))
+    # 自己往下捲過之後看到一樣的畫面：不可以再往上拉（會上下來回）
+    m = mem(d)
+    acts = [T.helper_step(first, m) for _ in range(4)] + [T.helper_step(page, m) for _ in range(12)]
+    check(f"{d}：自己往下捲過（helper_fold）-> 不往上拉，照舊等、停", "U" not in seq(acts) and seq(acts)[:4] == "wwwD" and acts[-1]["kind"] == "stop", seq(acts))
+    a = T.helper_step(page, dict(mem(d), helper_scrolls=1))
+    check(f"{d}：自己往下捲過（helper_scrolls）-> 照舊選畫面上第一位別人的，不往上拉", a["kind"] == "tap" and "往下捲後第一位" in a["why"], a)
+    # 最壞情況：上下各捲到上限就停
+    m, acts, page_i = mem(d), [], page
+    for _ in range(40):
+        acts.append(T.helper_step(page_i, m))
+        page_i = first if is_up(acts[-1]) else page if is_down(acts[-1]) else page_i
+    check(f"{d}：往上回到頁首、往下又只剩清單 -> 不會上下來回，捲動總數 ≤ 5 就停", seq(acts).count("U") <= 3 and seq(acts).count("D") <= 2
+          and "UD" not in seq(acts).replace("w", "")[2:] and acts[-1]["kind"] == "stop" and "T" not in seq(acts), seq(acts))
+m = mem("ipad")
+acts = [T.helper_step(K0, m), T.helper_step(KU, m)]
+check("只有一張沒讀到標題、下一張就讀到 -> 不捲，直接點", seq(acts) == "wT", seq(acts))
+m = mem("ipad")
+load_ = [i for i in K0 if not is_rank(i)]
+check("改過文字：沒有「階級」（清單還沒載入）-> 不捲，照舊等 3 張後停", seq([T.helper_step(load_, m) for _ in range(4)]) == "wwwS")
+m = mem("ipad")
+notitle = [i for i in K0 if S.norm(i["text"]) != "選擇幫手"]
+check("改過文字：標題列沒有「選擇幫手」-> 不捲，照舊停", seq([T.helper_step(notitle, m) for _ in range(4)]) == "wwwS")
+# 記住的位置剛好看得到下面幾區的標題，但「大家的過關怪物」在更上面：只從「大家的過關怪物」挑，所以也要先往上捲
+# 改過文字（ipad_kept／iPhone 8 清單圖為底）：在第二位上面加一個下面分區的標題
+def with_head(page, word):
+    ys = sorted(i["y"] for i in page if is_rank(i))
+    return page + [{"text": word, "x": 0.495, "y": round(ys[1] - 0.04, 3)}]
+
+
+for d, page, top, y in (("ipad", K0, KU, 0.795), ("iphone8", K8, PAGE["iphone8", "fold1"], 0.763), ("iphonexs", K8, X1, 0.644)):
+    for word in ("對應關卡怪物", "其他"):
+        low = with_head(page, word)
+        m = mem(d)
+        acts = [T.helper_step(low, m) for _ in range(3)] + [T.helper_step(top, m)]
+        check(f"{d}：停在看得到「{word}」的位置 -> 先往上捲，點「大家的過關怪物」第一位", seq(acts) == "wUwT" and "大家的過關怪物" in acts[3]["why"]
+              and at(acts[3], 0.45, y, 0.0015), (seq(acts), brief(acts)[-1:]))
+        # 三次都捲不到頁首：和之前一樣選看得到的那一區第一位
+        m = mem(d)
+        acts = [T.helper_step(low, m) for _ in range(11)]
+        a = T._helper_scroll_up
+        T._helper_scroll_up = lambda items, mem_: None
+        try:
+            m = mem(d)
+            was = [T.helper_step(low, m) for _ in range(4)]
+        finally:
+            T._helper_scroll_up = a
+        check(f"{d}：往上捲 3 次還是這樣 -> 照舊處理「{word}」（動作和沒有往上捲時相同）", seq(acts) == "wUwUwUwwwwT" and acts[-1] == was[-1], (seq(acts), acts[-1], was[-1]))
+        m = mem(d)
+        acts = [T.helper_step(PAGE["iphone8", "first"] if d != "ipad" else PAGE["ipad", "first"], m) for _ in range(4)] + [T.helper_step(low, m) for _ in range(5)]
+        check(f"{d}：自己往下捲過才看到「{word}」-> 不往上拉", "U" not in seq(acts) and seq(acts)[3] == "D" and acts[-1]["kind"] == "tap", seq(acts))
+        # 回到頁首，頁首標記看得到、真的沒有「大家的過關怪物」-> 照原規則退到下一區，不再捲
+        mark = [i for i in low if i["y"] > 0.40] + [i for i in PAGE["ipad", "first"] if i["y"] < 0.30] + [{"text": "現在的好友幫手角色", "x": 0.185, "y": 0.405}]
+        m = mem(d)
+        acts = [T.helper_step(low, m) for _ in range(3)] + [T.helper_step(mark, m) for _ in range(4)]
+        check(f"{d}：捲回頁首仍沒有「大家的過關怪物」-> 照原規則選「{word}」第一位，沒有再捲", seq(acts) == "wUwwwwT" and word in acts[-1]["why"], (seq(acts), acts[-1]))
+for rel in ("training/live1109/iphone8_helper_no_everyone.vision.json", "training/live1109/iphone8_helper_only_other.vision.json"):
+    page = load(rel)
+    m = mem("iphone8")
+    acts = [T.helper_step(page, m) for _ in range(4)]
+    check(f"真的沒有「大家的過關怪物」的舊頁 {os.path.basename(rel)[:-12]}（頁首標記看得到）-> 不捲，照舊第 4 張選下一區", seq(acts) == "wwwT", brief(acts))
+for d in ("main16pm", "iphone7", None):
+    m = mem(d)
+    check(f"{d or '沒給裝置'}：不往上捲，照舊等 3 張後停", seq([T.helper_step(K0, m) for _ in range(4)]) == "wwwS")
+
 # ---------- 舊版幫手頁（沒有這顆鈕）：完全不變 ----------
 _o, m = load("training/live1109/iphone8_helper_only_other.vision.json"), mem("iphone8")
 a = [T.helper_step(_o, m) for _ in range(4)][-1]
@@ -193,10 +285,17 @@ T.HELPER_FOLD_DEVICES = tuple(d for d in keep[0] if d not in NEW)
 for d in NEW:
     T.HELPER_BTN_MAX.pop(d, None)
 diff = [(rel, d) for rel, it in old for d in NEW if run(it, d) != now[rel, d]]
+# 沒有「大家的過關怪物」、也沒有頁首標記的圖（手動捲過的）現在會先往上捲：原本是等 3 張後停
+_mark = lambda it: any(S.find(it, w) for w in ("大家的過關怪物",) + T.HELPER_TOP_MARKS)
+bare_ = {rel for rel, it in old if not _mark(it)}
+_was = {rel: seq(run(it, d))[:4] for rel, it in old if rel in bare_ for d in NEW}
 T.HELPER_FOLD_DEVICES = keep[0]
 T.HELPER_BTN_MAX.update(keep[1])
-check(f"舊版幫手頁 {len(old)} 張（iPad 的有 {sum('/ipad/' in r for r, _ in old)} 張）× iPhone 8／iPad：動作和加這兩個設定之前完全一樣",
-      len(old) >= 20 and sum("/ipad/" in r for r, _ in old) >= 3 and not diff, (len(old), diff))
+check(f"舊版幫手頁 {len(old)} 張（iPad 的有 {sum('/ipad/' in r for r, _ in old)} 張）× iPhone 8／iPad：看得到「大家的過關怪物」或頁首標記的，動作和加設定之前完全一樣",
+      len(old) >= 20 and sum("/ipad/" in r for r, _ in old) >= 3 and not [x for x in diff if x[0] not in bare_], (len(old), diff))
+check(f"兩種標題都沒有的 {len(bare_)} 張：原本一律等 3 張後停，現在先往上捲（最多 3 次）、都不點",
+      bare_ and set(_was.values()) == {"wwwS"} and all(seq(now[r, d]).startswith("wU") and "T" not in seq(now[r, d]) for r in bare_ for d in NEW),
+      (_was, {k: seq(v) for k, v in now.items() if k[0] in bare_}))
 for d in ("iphone7", "main16pm", None):
     m = mem(d)
     acts = [T.helper_step(PAGE["iphone8", "first"], m) for _ in range(4)]

@@ -213,10 +213,40 @@ def _helper_fold_scroll(items: List[Item], mem: Dict[str, Any]) -> Optional[Acti
     return swipe(0.5, 0.80, 0.5, 0.50, f"選擇幫手：「大家的過關怪物」在畫面下面看不到，往下捲（第 {n + 1}／{HELPER_FOLD_MAX} 次）")
 
 
+HELPER_UP_MAX = 3           # 找回頁首最多往上捲幾次
+
+
+def _helper_scroll_up(items: List[Item], mem: Dict[str, Any]) -> Optional[Action]:
+    """遊戲會記住幫手清單上次捲到哪裡：換一關打開可能停在清單下面，「大家的過關怪物」在更上面（2026-12-22 iPad，helper_fold_1222/ipad_kept）。
+    使用者規則是只從「大家的過關怪物」挑，所以先往上捲回頁首再照原流程選；就算看得到下面的「對應關卡怪物」「其他」也一樣。
+    條件：量過的裝置、標題列是「選擇幫手」、「大家的過關怪物」和頁首標記都沒有（看得到頁首標記＝真的沒有這一區，照原規則退到下一區）、
+    清單已經出來（看得到「階級」或下面分區的標題）、而且這一場還沒自己往下捲過（捲過的照原本的規則，不拉回來，免得上下來回）。
+    第一次要連續兩張都這樣才捲（一張可能只是標題沒讀到）；不等滿原本的 4 張：清單已經出來了，再等標題也不會出現。"""
+    listed = (any(RANK.match(norm(i["text"])) and 0.40 < i["y"] < 0.90 for i in items) or find(items, "對應關卡怪物") is not None
+              or any(norm(i["text"]) == "其他" and 0.3 < i["x"] < 0.7 and 0.3 < i["y"] < 0.90 for i in items))
+    kept = (listed and (S.mem_dev(mem) or "") in HELPER_FOLD_DEVICES and not mem.get("helper_fold") and not mem.get("helper_scrolls")
+            and find(items, "選擇幫手", y1=0.25) is not None
+            and not any(find(items, w) for w in ("大家的過關怪物",) + HELPER_TOP_MARKS))
+    n = mem.get("helper_up", 0)
+    if not kept or n >= HELPER_UP_MAX:
+        mem.pop("helper_kept", None)
+        return None
+    mem["helper_kept"] = mem.get("helper_kept", 0) + 1
+    if not n and mem["helper_kept"] < 2:
+        return wait("選擇幫手：看不到「大家的過關怪物」也不在頁首（可能停在上次捲到的位置），再看一張")
+    mem["helper_up"] = n + 1
+    mem["helper_nohead"] = 0            # 捲完重新等標題出現
+    mem["helper_fold_settle"] = True    # 捲完的下一張先等
+    return swipe(0.5, 0.50, 0.5, 0.80, f"選擇幫手：停在清單下面、看不到「大家的過關怪物」，往上捲回頁首（第 {n + 1}／{HELPER_UP_MAX} 次）")
+
+
 def helper_step(items: List[Item], mem: Dict[str, Any]) -> Action:
     """依序從「大家的過關怪物」「對應關卡怪物」「其他」挑第一位別人的幫手；絕不選使用者自己掛的。"""
     if mem.pop("helper_fold_settle", None):
-        return wait("選擇幫手：剛往下捲，等畫面停穩")
+        return wait("選擇幫手：剛捲動，等畫面停穩")
+    up = _helper_scroll_up(items, mem)
+    if up:
+        return up
     head = find(items, "大家的過關怪物")
     label = "大家的過關怪物"
     scrolled = mem.get("helper_scrolls", 0)
