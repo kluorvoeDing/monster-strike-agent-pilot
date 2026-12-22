@@ -7,7 +7,7 @@
 ## 開始前
 
 - XS 用 USB 直接接 Mac，解鎖，停在主畫面。
-- 刷羈絆或其他腳本先停。
+- 刷羈絆或其他腳本先停。最好**先重簽再開始刷**：整輪要刷好幾小時，中途打開 Dopamine 會把遊戲切到背景。
 - **不要把 XS 重開機，也不要更新 iOS。**
 
 ## 步驟
@@ -15,7 +15,8 @@
 1. 打開 `/Applications/Impactor.app`，裝置選 **iPhone-SEX**（XS 的裝置名稱）。
 2. 選安裝檔：`~/tools/dopamine-xs/dopamine/Dopamine.ipa`。
 3. 用 **12/16 那次的同一個 Apple ID** 登入，密碼和驗證碼自己輸入。
-   換成別的 Apple ID 會變成另裝一個 App，不會更新原本的。
+   它和 Xcode（iPad、主手機）用的不是同一個，別選錯：選錯會另裝一個 App，還可能影響 iPad、主手機的簽署。
+   **Impactor 如果問要不要撤銷（revoke）憑證，先停下來問 Claude。**
 4. 按安裝，等它顯示完成。它會直接蓋掉原本的 Dopamine，不用先刪除。
 5. 在 XS 打開 Dopamine，打得開就好，**不用按 Jailbreak**（越獄還在）。
    若跳出「未受信任的開發者」：設定 → 一般 → VPN 與裝置管理 → 信任。
