@@ -214,6 +214,17 @@ for _k, _g in GAUGE.items():
 JB_STEP_MS = 16
 JB_STEP_EXTRA_MS = 0.35
 
+# 找不到自己的球時「拉弓不放手、看箭頭」（ms/battle/aim_probe.py，2026-12-22）：手機上要有 ~/bin/aimprobe（msctl/src/aimprobe.c）。
+# 「手指移回起點放手＝取消、不發射」2026-12-22 實機驗過：iPhone 8、XS 各 4 次都沒射出去，球心誤差 1～4 u。實機驗過的那一台才能是 True；測試時用環境變數 MS_AIM_PROBE：
+# "1"＝找不到球才探測；"verify"＝看得到球時也探測（一次執行最多 aim_probe.VERIFY_MAX 次），拿球號的位置核對、確認球沒射出去。
+# 主手機、iPad 不在這裡：iphone-use 的拖曳是一個同步呼叫，按住期間不能另外截圖（可能的做法見 docs/BATTLE_SPEC.md §4）。
+AIM_PROBE = {"iphone8": True, "iphonexs": True}
+
+
+def aim_probe_on(name: str) -> bool:
+    return name in AIM_PROBE and (AIM_PROBE[name] or os.environ.get("MS_AIM_PROBE") in ("1", "verify"))
+
+
 _ocr_lock = threading.Semaphore(3)
 GAME_APP = "怪物彈珠"       # iphone-use 元素清單第 1 行的 App 名稱（主手機、iPad 都是這個）
 
@@ -587,6 +598,39 @@ class JailbreakDevice(Device):
         cap, img = decode_grab(raw)
         Image.fromarray(img).save(png)
         return {"png": png, "t0": t0, "t1": t1, "cap": cap}
+
+    def aim_probe(self, g1: Tuple[float, float], g2: Tuple[float, float], why: str) -> Tuple[List[Any], Dict[str, Any]]:
+        """按住 g1 拉到 g2、拍箭頭、移回 g1 才放手（手機上的 ~/bin/aimprobe；中途斷線、逾時也由手機自己回起點放手）。
+        回（[按下前, 按住, 按住, 回起點後] 的 RGB 陣列, 結果）。結果的 mode：ok；capture／signal／watchdog／unknown＝可能碰過螢幕、沒有圖；
+        missing／nodown／badargs＝確定沒碰螢幕。不丟例外。"""
+        import numpy as np
+        pw, ph = getattr(self.m, "points", (375, 667))
+        self.log(f"[{self.name}] -> aimprobe ({g1[0]:.3f},{g1[1]:.3f})->({g2[0]:.3f},{g2[1]:.3f}) {why}")
+        cmd = (f"if [ -x ~/bin/aimprobe ]; then MS_SCREEN={pw}x{ph}@{3 if ph == 812 else 2} ~/bin/aimprobe "
+               f"{self._pt(*self.to_screen(*g1))} {self._pt(*self.to_screen(*g2))}; else echo '{{\"mode\":\"missing\"}}' >&2; fi")
+        try:
+            r = subprocess.run(["ssh", "-o", "BatchMode=yes", self.name, cmd], capture_output=True, timeout=6)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return [], {"mode": "unknown", "err": type(e).__name__}
+        info: Dict[str, Any] = {"mode": "unknown", "err": r.stderr.decode("utf-8", "replace").strip()[-120:]}
+        for line in reversed(r.stderr.decode("utf-8", "replace").splitlines()):
+            if line.startswith("{"):
+                try:
+                    info = json.loads(line)
+                except ValueError:
+                    pass
+                break
+        if info.get("mode") != "ok":
+            return [], info
+        raw = r.stdout
+        try:
+            w, h = (int(v) for v in np.frombuffer(raw[4:12], "<u4"))
+            n = 8 + w * h * 2
+            if raw[:4] != b"MSG1" or (w, h) != (pw, ph) or len(raw) != 12 + 4 * n:
+                raise ValueError(f"{raw[:4]!r} {w}x{h} {len(raw)}")
+            return [decode_grab(raw[:12] + raw[12 + i * n:12 + (i + 1) * n])[1] for i in range(4)], info
+        except ValueError as e:
+            return [], {"mode": "unknown", "err": f"圖讀不懂：{e}"}
 
     def launch_game(self) -> None:
         self.m.launch_game()

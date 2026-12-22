@@ -702,5 +702,103 @@ r = rows()
 check("單人 gauge 沒開（訓練冒險）：照關卡 shot_ms、不截驗證圖、紀錄沒有 gauge", len(r) == 2 and all(x["ms"] == 160 and "gauge" not in x for x in r), r)
 check("單人 gauge 沒開：drag 不帶 gauge（照舊 touch swipe）", d.gauge_kw == [{}] * 2, d.gauge_kw)
 
+# ---------- 看箭頭找球（aim_probe，2026-12-22）：三個流程都要接對；辨識、觸發條件在 test_aim_probe ----------
+from ms.battle import aim_probe as AP  # noqa: E402
+from ms.core import devices as _DV  # noqa: E402
+_sw = _DV.aim_probe_on.__globals__["AIM_PROBE"]
+_sw0 = dict(_sw)
+_find, _env = AP.AR.find, os.environ.get("MS_AIM_PROBE")
+_probe = lambda self, p1, p2, why: (self.__dict__.setdefault("probes", []).append(NOW[0]), ([None] * 4, {"mode": "ok"}))[1]
+hid = {2: B_, 3: C_}                                  # 第 1 顆看不到，別的球看得到、沒動
+for name, run in MODES:
+    if name == "刷羈絆":
+        run = lambda v, _r=run: _r(v, name="iphone8")
+    Dev.can_switch, Dev.aim_probe = True, _probe
+    AP.AR.find = lambda *a: ({"x": 0.4, "y": 0.45, "score": 2000.0}, "測試")
+    guess = AP.step
+    AP.step = lambda d, e, k, have, log, sure=True: guess(d, e, k, have, log, True)      # 刷羈絆「認出自己是第幾顆」由 test_aim_probe 測
+    try:
+        os.environ.pop("MS_AIM_PROBE", None)
+        AP.OFF.clear()
+        _sw.update(iphone8=False)                    # iPhone 8 正式預設是開（12/22 實機驗過）：這裡關掉，測關著時照舊
+        d = run([b(1, hid)] * 8)
+        _sw.update(_sw0)
+        check(f"{name}：找不到自己的球、功能關著 → 不探測、不拉", not d.drags and not hasattr(d, "probes"), (d.drags, d.result))
+        d = run([b(1, hid)] * 8)                     # 正式預設：不用環境變數就會探測
+        check(f"{name}：開著 → 探測一次、拉一次、註明位置來源", len(getattr(d, "probes", [])) == 1 and len(d.drags) == 1 and "（位置：箭頭）" in d.drags[0][1],
+              (getattr(d, "probes", None), d.drags, d.result))
+        d = run([b(1, both)] * 3)
+        check(f"{name}：看得到自己的球 → 不探測、照常拉", not hasattr(d, "probes") and len(d.drags) == 1, (d.drags, d.result))
+        fly = dict(hid)                              # 探測一送出，第 2 顆就被撞開
+        Dev.aim_probe = lambda self, p1, p2, why: (fly.update({2: (0.7, 0.5)}), _probe(self, p1, p2, why))[1]
+        d = run([b(1, fly)] * 10)
+        check(f"{name}：探測後別的球動了 → 不拉、這台不再探測", len(getattr(d, "probes", [])) == 1 and not d.drags and "iphone8" in AP.OFF,
+              (getattr(d, "probes", None), d.drags, AP.OFF))
+    finally:
+        _sw.update(_sw0)
+        Dev.can_switch, AP.AR.find, AP.step = False, _find, guess
+        del Dev.aim_probe
+        AP.OFF.clear()
+        os.environ.pop("MS_AIM_PROBE", None)
+        if _env is not None:
+            os.environ["MS_AIM_PROBE"] = _env
+
+# 2026-12-22 審查：誤判成「可能射出去了」只能關掉探測，不能把整場／整回合停掉（以前 eyes.fired 沒帶位置，單人 90 秒後 RoundFailed）
+for name, run in MODES:
+    if name == "刷羈絆":
+        run = lambda v, _r=run: _r(v, name="iphone8")
+    Dev.can_switch, AP.AR.find = True, lambda *a: (None, "測試")
+    Dev.aim_probe = lambda self, p1, p2, why: (self.views.__setitem__(slice(self.i, self.i + 6), [b(1, hid)] * 6), _probe(self, p1, p2, why))[1]
+    guess = AP.step
+    AP.step = lambda d, e, k, have, log, sure=True: guess(d, e, k, have, log, True)
+    try:
+        os.environ["MS_AIM_PROBE"] = "verify"
+        AP.OFF.clear(), AP.VERIFIED.clear(), AP.PASSED.clear()
+        d = run([b(1, {**both, 3: C_})] * 120)      # 探測後球號被蓋住 6 張（aim_probe 換掉），之後一直停在原位
+        check(f"{name}：探測誤判成射出去 → 這台不再探測；球停在原位就再拉，不停整場", len(getattr(d, "probes", [])) == 1 and "iphone8" in AP.OFF
+              and len(d.drags) >= 1 and not isinstance(d.result, Exception), (getattr(d, "probes", None), d.drags[:3], d.result, AP.OFF))
+    finally:
+        Dev.can_switch, AP.AR.find, AP.step = False, _find, guess
+        del Dev.aim_probe
+        AP.OFF.clear()
+        os.environ.pop("MS_AIM_PROBE", None)
+        if _env is not None:
+            os.environ["MS_AIM_PROBE"] = _env
+
+# 同一件事，一般模式（探測前看不到球）：手指回起點後箭頭還在（STAYED）→ 之後球號露出來、停在原位就再拉（以前單人 90 秒後停整場）
+_loc = AP.AR.locate
+for name, run in MODES:
+    if name == "刷羈絆":
+        run = lambda v, _r=run: _r(v, name="iphone8")
+    Dev.can_switch, AP.AR.find = True, lambda *a: (None, AP.AR.STAYED)
+    AP.AR.locate = lambda *a, **k: {"x": A[0] * 375, "y": A[1] * 667}
+    Dev.aim_probe = lambda self, p1, p2, why: (_probe(self, p1, p2, why), ([type("F", (), {"shape": (667, 375, 3)})()] * 4, {"mode": "ok"}))[1]
+    guess = AP.step
+    AP.step = lambda d, e, k, have, log, sure=True: guess(d, e, k, have, log, True)
+    try:
+        os.environ["MS_AIM_PROBE"] = "1"
+        AP.OFF.clear()
+        d = run([b(1, hid)] * 8 + [b(1, {**both, 3: C_})] * 110)
+        check(f"{name}：箭頭沒消失（一般模式）→ 只關掉探測，球露出來就再拉，不停整場", len(getattr(d, "probes", [])) == 1 and "iphone8" in AP.OFF
+              and len(d.drags) >= 1 and not isinstance(d.result, Exception), (getattr(d, "probes", None), d.drags[:3], d.result, AP.OFF))
+    finally:
+        Dev.can_switch, AP.AR.find, AP.AR.locate, AP.step = False, _find, _loc, guess
+        del Dev.aim_probe
+        AP.OFF.clear()
+        os.environ.pop("MS_AIM_PROBE", None)
+        if _env is not None:
+            os.environ["MS_AIM_PROBE"] = _env
+
+# 刷羈絆房主只認出自己是第 1 顆、第 4 顆是用設定槽位補的：第 4 顆算「還沒認出」，不探測（真的 _play_round 算 slots_guess）
+_ds, _rs, _step, SURE = FB.S.deduce_slots, FB.room_slots, AP.step, {}
+FB.S.deduce_slots, FB.room_slots = lambda *a, **k: {"host": [1]}, lambda role: [1, 4]
+AP.step = lambda d, e, k, have, log, sure=True: (SURE.setdefault(k, sure), "")[1]
+try:
+    for k in (1, 4):
+        bond([b(k, {2: B_, 3: C_})] * 4, slots=(1, 4), players=3)
+    check("刷羈絆：認出來的那顆才算確定是自己的，設定槽位補的不算（不探測）", SURE == {1: True, 4: False}, SURE)
+finally:
+    FB.S.deduce_slots, FB.room_slots, AP.step = _ds, _rs, _step
+
 print("\nALL TESTS PASSED" if not FAILS else f"\n{len(FAILS)} FAILED")
 sys.exit(1 if FAILS else 0)

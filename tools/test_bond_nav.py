@@ -669,25 +669,163 @@ _off_items = json.load(open(os.path.join(_LV, "small_pwlock_off.vision.json"), e
 for fn, want in (("small_pwlock_on.png", True), ("small_pwlock_off_rebuilt.png", False), ("small_pwlock_off.png", False)):
     rgb = _PwDev(os.path.join(_LV, fn)).mean_rgb(_pw["x"] + S.PW_LOCK_DX, _pw["y"])
     check(f"暗語鎖顏色：{fn} -> {'開' if want else '沒開'}", S.lock_is_on(rgb) == want, str(rgb))
-m = {"pw_lock_on": False, "room_list_t": 0, "seen_home": True}
+# 第 1 下等搜尋完才點（彈窗開著時旁邊的暗語「設定」點得動：recordings/pw_setup s04→s05、bond.log）
+_pop = json.load(open(os.path.join(_LV, "small_pwlock_off_popup.vision.json"), encoding="utf-8"))      # 真實灰鎖＋「找不到募集」
+_gray = lambda **k: dict({"pw_lock_on": False, "room_list_t": 0, "seen_home": True}, **k)
+m = _gray()
 r = S.joiner_step("room_list", _off_items, m)
-check("暗語鎖沒開：點鎖（222 右邊）", r["kind"] == "tap" and r["x"] > 0.88 and abs(r["y"] - _pw["y"]) < 0.02, str(r))
-m = {"pw_lock_on": False, "room_list_t": 0, "seen_home": True, "pw_lock_taps": 2}
-check("暗語鎖點 2 次還是灰的：停止", S.joiner_step("room_list", _off_items, m)["kind"] == "stop")
-m = {"pw_lock_on": False, "room_list_t": 0, "seen_home": True}
-k = [S.joiner_step("room_list", _off_items, m)["kind"] for _ in range(3)]
-check("暗語鎖剛點完：3 秒內只等，不算第二次", k == ["tap", "wait", "wait"] and m["pw_lock_taps"] == 1, str(k))
-_pop = json.load(open(os.path.join(_LV, "small_pwlock_off_popup.vision.json"), encoding="utf-8"))
-m = {"pw_lock_on": False, "room_list_t": 0, "seen_home": True}
+check("暗語鎖沒開、還在搜尋（真實「玩家募集搜尋中」）：只等，不點鎖", r["kind"] == "wait" and "搜尋" in r["why"] and not m.get("pw_lock_taps"), str(r))
+m = _gray()
 r = S.joiner_step("room_list", _pop, m)
-check("暗語鎖沒開但「找不到募集」開著：先按重新搜尋，不點鎖", r["kind"] == "tap" and "找不到募集" in r["why"] and r["x"] < 0.7 and not m.get("pw_lock_taps"), str(r))
-_off = json.load(open(os.path.join(_LV, "small_pwlock_off.vision.json"), encoding="utf-8"))
-r = S.joiner_step("room_list", _off, {"pw_lock_on": False, "room_list_t": 0, "seen_home": True})
-check("暗語鎖沒開、沒有彈窗（真實畫面）：點鎖", r["kind"] == "tap" and r["x"] > 0.88, str(r))
+check("暗語鎖沒開、「找不到募集」開著（真實）：直接點鎖（222 右邊），不先按重新搜尋", r["kind"] == "tap" and r["x"] > 0.88 and abs(r["y"] - _pw["y"]) < 0.02, str(r))
+check("暗語鎖點 2 次還是灰的：停止", S.joiner_step("room_list", _pop, _gray(pw_lock_taps=2))["kind"] == "stop")
+m = _gray()
+k = [S.joiner_step("room_list", _pop, m)["kind"] for _ in range(3)]
+check("暗語鎖剛點完：先只等，不算第二次", k == ["tap", "wait", "wait"] and m["pw_lock_taps"] == 1, str(k))
+_t0, _real_time = 9000.0, S.time.time
+try:
+    S.time.time = lambda: _t0
+    m, _acts = _gray(), []
+    for _ in range(100):
+        _acts.append((_t0, S.joiner_step("room_list", _off_items, m)["kind"]))
+        _t0 += 1
+        if _acts[-1][1] == "stop":
+            break
+    _tp = [t for t, k in _acts if k == "tap"]
+    check("「搜尋中」一直不消失：等到上限還是點，2 下之後停（不會一直等）", len(_tp) == 2 and _tp[0] - 9000 == S.PW_SEARCH_MAX_S and _acts[-1][1] == "stop" and _acts[-1][0] - 9000 < 80, str((_tp, _acts[-1])))
+    m = _gray()
+    S.joiner_step("room_list", _off_items, m)
+    S.joiner_step("lobby", [], m)               # 進了房又掉出來
+    _t0 += 300
+    k = []
+    for _ in range(6):
+        k.append(S.joiner_step("room_list", _off_items, m)["kind"])
+        _t0 += 1
+    check("離開募集名單再進來：等畫面穩定、等搜尋都重新算，不會一進來就點", k == ["wait"] * 6, str(k))
+finally:
+    S.time.time = _real_time
 m = {"pw_lock_on": True, "seen_home": True}
 r = S.joiner_step("room_list", _off_items, {"pw_lock_on": False, "seen_home": True})
 check("暗語鎖沒開、剛進募集名單：先等，不馬上點", r["kind"] == "wait", str(r))
 check("暗語鎖已開：照常找房間，不點鎖", "鎖" not in S.joiner_step("room_list", _pw_items, m).get("why", ""))
+
+# --- 主帳也要量鎖色（2026-12-22 20:38 主手機鎖是灰的，一直搜尋不到有暗語的房間；以前只有小帳量） ---
+# live1222/main16pm_pwlock_off（20:39 真圖，灰鎖、搜尋中）、main16pm_pwlock_on（20:43 真圖，金鎖、名單上有 K2 的時之間 壹）
+_L22 = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "bond", "live1222", "main16pm_pwlock_")
+_lk = {n: json.load(open(_L22 + n + ".vision.json", encoding="utf-8")) for n in ("off", "on")}      # 主手機整張就是遊戲範圍
+_lk_pw, _lk_set = S.pw_box(_lk["off"]), next(i for i in _lk["off"] if i["text"] == "設定" and i["x"] > 0.85)
+# 主手機「找不到募集」彈窗沒有真圖：手動重建＝off 真圖拿掉「搜尋中」，加上小帳真圖的彈窗文字，「重新搜尋」放 bond.log 主手機實際點的位置 (0.500, 0.663)
+_lk["popup"] = [i for i in _lk["off"] if i["text"] != "搜尋中"] + [dict(i, **({"x": 0.500, "y": 0.663} if i["text"] == "重新搜尋" else {}))
+                                                               for i in _pop if i["text"] in ("找不到募集", "找不到有效的募集", "重新搜尋")]
+_r = S.joiner_step("room_list", _lk["popup"], {"pw_lock_on": False, "room_list_t": 0, "seen_home": True})
+check("主手機點鎖的位置：鎖頭中央，在上面「設定」的下緣之下", _r["kind"] == "tap" and abs(_r["x"] - 0.924) < 0.005 and abs(_r["y"] - 0.204) < 0.005
+      and _r["y"] - 0.012 > _lk_set["y"] + _lk_set["h"] / 2, f"{_r} {_lk_set}")
+
+
+class LockDev(BD.Device):
+    """募集名單替身：真圖＋真的 mean_rgb，照實機的順序走：搜尋中 search_s 秒 → 有房間就出名單、沒有就跳「找不到募集」→ 按重新搜尋又回到搜尋中。
+    點鎖在哪種畫面有反應，實機還沒有定論，兩種都跑：works="popup"（搜尋完才有）、"search"（彈窗開著沒有、搜尋中才有）、""（都沒有）；金鎖再點會關掉。看一張、點一下各過 look_s、tap_s 秒，看滿 max_looks 張就停。
+    鎖是金的而且小帳進房了（join_at 張）才搜尋得到房間。"""
+    def __init__(self, name="main16pm", works="popup", look_s=1.5, tap_s=0.0, search_s=7.0, max_looks=60, join_at=25):
+        self.look_s, self.tap_s, self.search_s, self.max_looks, self.join_at = look_s, tap_s, search_s, max_looks, join_at
+        self.name, self.rect, self.last_png, self.orbs = name, BD.GAME_RECTS[name], "", None
+        self.works, self.lock, self.looks, self.taps, self.rgbs, self.closed = works, "off", 0, [], [], 0
+        self.small, self.t_search = name == "iphone8", None
+        self.pop = _pop if self.small else _lk["popup"]
+    def state(self):
+        if Clock.t - self.t_search < self.search_s:
+            return "search"
+        return "rooms" if self.lock == "on" and self.looks >= self.join_at else "popup"
+    def look(self):
+        Clock.t += self.look_s
+        self.looks += 1
+        self.t_search = self.t_search or Clock.t
+        if self.looks >= self.max_looks:
+            FB.STOP.set()
+        if self.looks == self.join_at and not self.small:        # 第一個小帳這時才進房
+            FB.ROOM["entered"]["iphone8"] = FB.ROOM["id"]
+        st = self.state()
+        if self.small:
+            self.last_png = os.path.join(_LV, f"small_pwlock_{self.lock}.png")
+            return [dict(i) for i in {"search": _off_items, "popup": _pop, "rooms": _pw_rooms}[st]]
+        self.last_png = _L22 + self.lock + ".png"
+        return [dict(i) for i in {"search": _lk["off"], "popup": _lk["popup"], "rooms": _lk["on"]}[st]]
+    def mean_rgb(self, *a, **k):
+        self.rgbs.append(super().mean_rgb(*a, **k))
+        return self.rgbs[-1]
+    def tap(self, x, y, why):
+        st = self.state()
+        self.taps.append((self.looks, round(x, 3), round(y, 3), why, st))
+        Clock.t += self.tap_s
+        if x > 0.88 and 0.19 < y < 0.23 and (st == "search") == (self.works == "search") and self.works:
+            self.lock = "off" if self.lock == "on" else "on"
+            self.t_search = Clock.t
+        elif 0.45 < x < 0.55 and st == "popup" and y > 0.6:      # 「重新搜尋」（看位置，不看理由文字）
+            self.t_search = Clock.t
+        elif "房間" in why:
+            FB.STOP.set()                       # 點到房間就夠了
+    def locks(self): return [t for t in self.taps if "點鎖打開" in t[3]]
+    def keep(self, tag): return tag
+    def close(self): self.closed += 1
+
+
+_pw_rooms = json.load(open(os.path.join(_LV, "..", "live1122", "small_orbs_222.vision.json"), encoding="utf-8"))    # iPhone 8 真圖：名單上有 K2 的時之間 壹
+
+
+def lock_run(dev, fn):
+    """小帳還沒進房時主帳（或房主）停在募集名單；跑 fn，回傳失敗原因（或 None）。用完還原房間狀態。"""
+    room, flags = dict(FB.ROOM), {e: e.is_set() for e in (FB.STOP, FB.FINISHED, FB.MAIN_ACTIVE, FB.NO_MAIN)}
+    act_, log_, clock_, sleep_ = set(FB.ACTIVE_SMALLS), FB.log, FB.time.time, FB.time.sleep
+    FB.ROOM.update(id=7, entered={}, first_t=0.0, last_t=0.0, main_used=-1, main_rooms=set(), started=-1)
+    FB.ACTIVE_SMALLS.clear(); FB.ACTIVE_SMALLS.add("iphone8")
+    [e.clear() for e in flags]
+    LOCK_LOG.clear()
+    FB.log, Clock.t, FB.time.time = LOCK_LOG.append, 5000.0, lambda: Clock.t
+    FB.time.sleep = lambda s: setattr(Clock, "t", Clock.t + s)
+    try:
+        fn(dev)
+        return None, FB.STOP.is_set(), FB.NO_MAIN.is_set()
+    except FB.RoundFailed as e:
+        return str(e), FB.STOP.is_set(), FB.NO_MAIN.is_set()
+    finally:
+        FB.log, FB.time.time, FB.time.sleep = log_, clock_, sleep_
+        FB.ROOM.clear(); FB.ROOM.update(room)
+        FB.ACTIVE_SMALLS.clear(); FB.ACTIVE_SMALLS.update(act_)
+        FB.CLOSED.discard(dev.name)
+        [e.set() if v else e.clear() for e, v in flags.items()]
+
+
+LOCK_LOG = []
+_d = LockDev()
+lock_run(_d, lambda d: FB.play_round(d, "main", [3]))
+_ph = _d.locks()
+check("主帳看到灰鎖（真圖）：有量顏色，灰、金都判對", bool(_d.rgbs) and not S.lock_is_on(_d.rgbs[0]) and S.lock_is_on(_d.rgbs[-1]), str(_d.rgbs[:1] + _d.rgbs[-1:]))
+check("主帳看到灰鎖：搜尋中不點，搜尋完點一次就打開，小帳還沒進房就先開好", len(_ph) == 1 and _ph[0][1:3] == (0.924, 0.204) and _ph[0][4] == "popup" and _ph[0][0] < _d.join_at, str(_d.taps))
+check("鎖打開後：等小帳進房才點時之間 壹的房間，鎖不再點（不會又關掉）", _d.lock == "on" and "時之間" in _d.taps[-1][3] and _d.taps[-1][0] >= _d.join_at, str(_d.taps))
+_d = LockDev(works="")
+_why, _stop, _nomain = lock_run(_d, lambda d: FB.main_loop(d, [3]))       # 真的 main_loop＋_play_round
+check("主帳點 2 次鎖還是灰的：彈窗開著、搜尋中各點 1 次（中間按 1 次重新搜尋）就退出，不等 180 秒", [t[4] for t in _d.locks()] == ["popup", "search"] and len(_d.taps) == 3 and _d.looks < 25, str((_d.looks, _d.taps)))
+check("　只退主帳：不停整輪、這輪改成沒有主帳、主手機有釋放、日誌寫原因", not _stop and _nomain and _d.closed == 1
+      and any("主帳退出" in x and "還是灰的" in x for x in LOCK_LOG), str((_stop, _nomain, _d.closed, LOCK_LOG)))
+# 第 2 下真的要送出去：_play_round 的連點保護（TAP_RETRY_S，從點完才算）不能把它吞掉。主手機看一張約 0.6 秒，點一下要先查前景，耗時不一定
+for _ts_ in (0.3, 1.0, 1.5, 2.2):
+    _d = LockDev(works="", look_s=0.6, tap_s=_ts_)
+    _why, _stop, _ = lock_run(_d, lambda d: FB.play_round(d, "main", [3]))
+    check(f"點一下要 {_ts_} 秒：鎖還是灰的時實際送出 2 次才退出", len(_d.locks()) == 2 and len(_d.taps) == 3 and "還是灰的" in (_why or "") and not _stop, str((_why, _d.taps)))
+for _ss in (0.5, 3.0, 7.0, 12.0, 19.0):       # 搜尋時間不一：都要能打開、只點一次、點到房間
+    for _dn, _role in (("main16pm", "main"), ("iphone8", "small")):
+        _d = LockDev(_dn, look_s=1.2, search_s=_ss, max_looks=120)
+        _why, _stop, _ = lock_run(_d, lambda d: FB.play_round(d, _role, [3] if _role == "main" else [2]))
+        check(f"{'主帳' if _role == 'main' else '小帳'}搜尋一次 {_ss} 秒：鎖點一次就開，最後點到房間", len(_d.locks()) == 1 and _d.lock == "on" and "時之間" in _d.taps[-1][3], str((_why, _d.looks, _d.taps)))
+# 相反的情況：彈窗開著點鎖沒反應、搜尋中才有（2026-11-05 23:31:30 唯一成功的那次，當時畫面沒有彈窗）：第 2 下要能打開
+for _ss in (7.0, 12.0):
+    for _dn, _role in (("main16pm", "main"), ("iphone8", "small")):
+        _d = LockDev(_dn, works="search", look_s=1.2, search_s=_ss, max_looks=120)
+        _why, _stop, _ = lock_run(_d, lambda d: FB.play_round(d, _role, [3] if _role == "main" else [2]))
+        check(f"{'主帳' if _role == 'main' else '小帳'}：彈窗開著點鎖沒反應時（搜尋一次 {_ss} 秒），按重新搜尋後第 2 下打開，最後點到房間", len(_d.locks()) == 2 and _d.lock == "on" and "時之間" in _d.taps[-1][3], str((_why, _d.looks, _d.taps)))
+_d = LockDev("ipad")
+lock_run(_d, lambda d: FB.play_round(d, "host", [1, 4]))
+check("房主不受影響：不量鎖色、不點鎖", _d.looks > 3 and not _d.rgbs and not any("鎖" in t[3] for t in _d.taps), str((_d.looks, _d.rgbs, _d.taps)))
 
 # --- 2026-11-08 凌晨兩次整輪停掉（都在 iPad 房主） ---
 L8 = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "bond", "live1108")

@@ -279,7 +279,9 @@ m = mem("join")
 m["pw_lock_on"] = False
 m["room_list_t"] = time.time() - 10
 a = go(it, m)
-check("募集名單：暗語鎖沒開（真實）→ 沿用刷羈絆點鎖", a["kind"] == "tap" and "鎖" in a["why"], a)
+check("募集名單：暗語鎖沒開、還在搜尋（真實）→ 等搜尋完，不點鎖", a["kind"] == "wait" and "鎖" in a["why"], a)
+a = go(load("bond/live1105/small_pwlock_off_popup.vision.json"), m)
+check("募集名單：暗語鎖沒開、搜尋完（真實「找不到募集」）→ 沿用刷羈絆點鎖", a["kind"] == "tap" and "點鎖" in a["why"] and a["x"] > 0.88, a)
 
 room = load("coop/main16pm_room_list_roa.vision.json")      # 真實：2026-11-30 演練，主手機只讀到「（道具全開好嗎）」
 FULL = "K2（道具全開好嗎）"

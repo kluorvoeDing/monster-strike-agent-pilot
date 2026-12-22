@@ -20,6 +20,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from ms.core import runner as R
+from ms.battle import aim_probe as AP
 from ms.battle import eyes as BE
 from ms.battle import friend_trial as FT
 from ms.battle import gauge as GA
@@ -172,8 +173,13 @@ def solo_eyes(dev_name: str, log_fn: Any) -> Any:
 
 
 def elim_used(src: Any) -> bool:
-    """這顆球的位置來源是 ONNX消除法（只補空位的最後手段）：出手要在 why 註明，也要再放大辨識一次看能不能蓋過它。"""
-    return src == BE.ELIM_SRC
+    """這顆球的位置是推出來的（ONNX消除法、看箭頭；BE.GUESS_SRC）：出手要在 why 註明（pos_note），也要再放大辨識一次看能不能蓋過它。"""
+    return src in BE.GUESS_SRC
+
+
+def pos_note(src: Any) -> str:
+    """出手的球位置是推出來的：why 後面加的說明；直接看到球號的回空字串。"""
+    return ELIM_NOTE if src == BE.ELIM_SRC else f"（位置：{src}）" if elim_used(src) else ""
 
 
 def real_seen(balls: Dict[Any, Any], srcs: Dict[str, Any]) -> Dict[Any, Any]:
@@ -485,6 +491,16 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
                         balls = eyes.ready(fired_t, AIM_FRESH_S, again)
                 except Exception as e:
                     log_(f"[{dev.name}] 放大辨識失敗：{e}")
+            if not semi_fn and not again:            # 還是找不到自己的球：拉弓看箭頭（ms/battle/aim_probe.py；預設關，關著時什麼都不做）
+                st = AP.step(dev, eyes, slot, slot in balls, log_)
+                if st == "fired":                    # 可能射出去了：當成拉過這一顆
+                    eyes.fired(slot, AP.fired_at(eyes))
+                    fired_slot, fired_t = slot, time.time()
+                if st in ("fired", "wait"):
+                    continue
+                if st == "found":
+                    balls = eyes.ready(fired_t, AIM_FRESH_S, again)
+                balls = AP.apart(slot, balls, balls[slot][3] if slot in balls else "", dev.aspect())
             foes = lambda: V.targets(dev.last_png, GAME_RECTS[dev.name], target.get("id", ""))
             pick: Optional[Dict[str, Any]] = None
             semi_dec = None
@@ -577,8 +593,7 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
             lost_s = stuck_s = 0.0
             mem.pop("no_basis_why", None)
             src = balls[slot][3] if slot in balls else ""
-            if elim_used(src):
-                how += ELIM_NOTE             # 離線檢討找得到這一發（src 也寫 ONNX消除法）
+            how += pos_note(src)             # 離線檢討找得到這一發（src 也寫 ONNX消除法／箭頭）
             # 半自動：只有使用者這一發勾了 SS 才放（不看關卡的自動 SS 設定），OK 亮了才點（ss.lit_tap）；
             # 全自動：關卡開了 ss、BOSS 戰、不是收圖／友情試打（ss.auto，連線、刷羈絆共用同一套）
             # 同一回合重拉、這顆剛才已點過 SS：兩種都不再點（ss.repeat；2026-12-11）

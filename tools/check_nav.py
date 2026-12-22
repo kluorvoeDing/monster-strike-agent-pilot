@@ -96,7 +96,8 @@ REDLINE = {"bond_devices.py", "account_runner.py", "bond_screens.py", "farm_373.
            "ms/core/orbs.py", "ms/battle/collect.py", "ms/battle/friend_trial.py",
            "ms/battle/tap_guard.py",
            "ms/battle/ss.py",       # 全自動 SS 的點擊（2026-12-11 從紅線檔 loop.py 抽出）
-           "ms/battle/gauge.py"}    # 聚能：拉弓總按壓、放手後的驗證截圖（2026-12-11）
+           "ms/battle/gauge.py",    # 聚能：拉弓總按壓、放手後的驗證截圖（2026-12-11）
+           "ms/battle/aim_probe.py"}    # 找不到球時拉弓看箭頭：會碰螢幕（2026-12-22）
 
 # 戰鬥核心 = test_battle_rules.py 直接 import 的模組；--fast 沒改到這些就不跑 test_battle_rules。
 BATTLE_CORE = {"ball_tracker.py", "battle_eyes.py", "battle_review.py", "battle_view.py", "bond_devices.py",
@@ -140,8 +141,8 @@ TEST_MAP = {
                          'test_library_unified_nav.py', 'test_route.py'],
     'farm_373.py': ['test_373_nav.py', 'test_bond_nav.py', 'test_fujin_nav.py', 'test_library_nav.py',
                     'test_reizetsu_nav.py', 'test_training_nav.py', 'test_zen_nav.py', 'test_phone_save_guard_all.py'],
-    'farm_bond.py': ['test_phone_link_gate.py', 'test_msswitch_status.py', 'test_terms_update.py', 'test_bond_nomain.py', 'test_ipad_portrait.py', 'test_battle_flow.py', 'test_bond_nav.py', 'test_ss_all.py', 'test_phone_save_guard_all.py', 'test_kept_saveback.py', 'test_xs_phone.py'],
-    'farm_coop.py': ['test_gauge.py', 'test_battle_flow.py', 'test_coop_nav.py', 'test_coop_think.py', 'test_event_nav.py', 'test_route.py', 'test_ss_all.py', 'test_hud_integration.py', 'test_dw_budget.py', 'test_phone_save_guard_all.py', 'test_unattended_edges.py', 'test_kept_saveback.py', 'test_xs_phone.py'],
+    'farm_bond.py': ['test_aim_probe.py', 'test_phone_link_gate.py', 'test_msswitch_status.py', 'test_terms_update.py', 'test_bond_nomain.py', 'test_ipad_portrait.py', 'test_battle_flow.py', 'test_bond_nav.py', 'test_ss_all.py', 'test_phone_save_guard_all.py', 'test_kept_saveback.py', 'test_xs_phone.py'],
+    'farm_coop.py': ['test_aim_probe.py', 'test_gauge.py', 'test_battle_flow.py', 'test_coop_nav.py', 'test_coop_think.py', 'test_event_nav.py', 'test_route.py', 'test_ss_all.py', 'test_hud_integration.py', 'test_dw_budget.py', 'test_phone_save_guard_all.py', 'test_unattended_edges.py', 'test_kept_saveback.py', 'test_xs_phone.py'],
     'farm_event.py': ['test_gauge.py', 'test_coop_nav.py', 'test_event_nav.py', 'test_phone_save_guard.py', 'test_phone_save_guard_all.py', 'test_unattended_edges.py'],
     'farm_fujin.py': ['test_fujin_nav.py', 'test_phone_save_guard_all.py'],
     'farm_library.py': ['test_console_server.py', 'test_library_nav.py', 'test_phone_save_guard_all.py'],
@@ -154,7 +155,7 @@ TEST_MAP = {
     'gacha_signin.py': ['test_enhance_nav.py', 'test_gacha_signin_nav.py', 'test_rewards_nav.py', 'test_phone_save_guard_all.py', 'test_xs_layout_nav.py'],
     'hero_check.py': ['test_hero_check_nav.py', 'test_phone_save_guard_all.py', 'test_xs_layout_nav.py'],
     'library_screens.py': ['test_library_unified_nav.py'],
-    'ms/battle/loop.py': ['test_gauge.py', 'test_battle_flow.py', 'test_battle_rules.py', 'test_bond_nav.py', 'test_coop_nav.py',
+    'ms/battle/loop.py': ['test_aim_probe.py', 'test_gauge.py', 'test_battle_flow.py', 'test_battle_rules.py', 'test_bond_nav.py', 'test_coop_nav.py',
                           'test_event_nav.py', 'test_route.py', 'test_training_nav.py', 'test_trap_collect.py',
                           'test_friend_trial.py', 'test_tap_guard.py', 'test_wave_step.py', 'test_ally_elim.py', 'test_ss_all.py', 'test_hud_integration.py', 'test_dw_budget.py', 'test_unattended_edges.py', 'test_ss_stage2_timing.py'],
     # 2026-12-11 全自動 SS（loop／farm_coop／farm_bond／farm_training 共用；會點擊，紅線檔）
@@ -193,7 +194,7 @@ TEST_MAP = {
                             'test_ios_home_nav.py', 'test_library_unified_nav.py', 'test_training_nav.py'],
     'turn_view.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_training_nav.py'],
     # Phase 3B：實體檔搬進 ms/ 後的路徑（測試仍是 import 根目錄舊名 shim，所以清單照舊名；舊 key 保留給 shim 被改時用）
-    'ms/battle/eyes.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_bond_nav.py', 'test_event_nav.py', 'test_route.py',
+    'ms/battle/eyes.py': ['test_aim_probe.py', 'test_battle_flow.py', 'test_battle_rules.py', 'test_bond_nav.py', 'test_event_nav.py', 'test_route.py',
                           'test_device_y.py', 'test_wave_step.py', 'test_friend_trial.py', 'test_ally_elim.py', 'test_hud_integration.py'],
     'ms/battle/planner.py': ['test_battle_rules.py', 'test_route.py', 'test_smart_tactics.py', 'test_smart_live_1207.py', 'test_board_v2.py',
                              'test_trap_collect.py', 'test_traps_v3.py', 'test_weakpoint_first.py', 'test_terrain_policy.py', 'test_dw_budget.py'],
@@ -239,7 +240,7 @@ TEST_MAP = {
                                     'test_traps_v3.py', 'test_battle_rules.py', 'test_battle_flow.py'],
     'assets/vision/board_v3.json': ['test_vision_detector.py', 'test_smart_live_1207.py', 'test_board_v2.py', 'test_ally_elim.py',
                                     'test_traps_v3.py', 'test_battle_rules.py', 'test_battle_flow.py'],
-    'ms/core/devices.py': ['test_phone_link_gate.py', 'test_keep_ipad.py', 'test_bond_nomain.py', 'test_ipad_portrait.py', 'test_gauge.py', 'test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_bond_nav.py', 'test_coop_nav.py', 'test_devlock.py', 'test_ios_home_nav.py', 'test_library_unified_nav.py', 'test_route.py', 'test_team_snap_nav.py', 'test_training_nav.py', 'test_device_y.py', 'test_boss_hp.py',
+    'ms/core/devices.py': ['test_aim_probe.py', 'test_phone_link_gate.py', 'test_keep_ipad.py', 'test_bond_nomain.py', 'test_ipad_portrait.py', 'test_gauge.py', 'test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_bond_nav.py', 'test_coop_nav.py', 'test_devlock.py', 'test_ios_home_nav.py', 'test_library_unified_nav.py', 'test_route.py', 'test_team_snap_nav.py', 'test_training_nav.py', 'test_device_y.py', 'test_boss_hp.py',
                           'test_friend_trial.py', 'test_ally_elim.py', 'test_hud_integration.py', 'test_unattended_edges.py', 'test_capture_retention.py', 'test_purge_captures.py',
                           'test_xs_layout_nav.py'],          # 2026-12-16 XS 書庫位置、team_swipe
     'ms/core/orbs.py': ['test_orbs_nav.py'],
@@ -265,6 +266,10 @@ TEST_MAP = {
     'assets/terrain/heart_panel_w750.npz': ['test_heart_panel.py'],
     'tools/build_heart_panel_template.py': ['test_heart_panel.py'],
     'tools/eval_ally_elim.py': ['test_ally_elim.py'],
+    # 2026-12-22 找不到自己的球：拉弓看箭頭（會碰螢幕；裝置控制，紅線檔）
+    'ms/battle/aim_probe.py': ['test_aim_probe.py', 'test_bond_nav.py', 'test_coop_nav.py', 'test_battle_flow.py'],
+    'ms/battle/arrow.py': ['test_aim_probe.py'],
+    'tools/eval_aim_arrow.py': ['test_aim_probe.py'],
     'console.html': ['test_console_logbar.py', 'test_console_server.py'],
     # 2026-12-13 戰鬥隊伍列 hud（hud.py＋hud_v1 模型）：輪到誰（eyes）、思考中（farm_coop）、SS 三段（ss）、省 OCR（eyes.HudGate）都用
     'ms/battle/hud.py': ['test_hud_classifier.py', 'test_hud_integration.py', 'test_ss_all.py', 'test_battle_rules.py', 'test_battle_flow.py',

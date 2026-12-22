@@ -51,10 +51,12 @@ NEVER = float("inf")
 # 起因：12/10 一晚 13 次「找不到自己的球」，多半是球號被最上排的 BOSS 血條蓋住，另外三顆都看得到。
 # 做法：只有「另外三顆這一回合都用看得到編號的方法（ELIM_KNOWN_SRC，球圖不算）確認過」時，把 ONNX 的 ally（我方球本體）框扣掉三顆已知的，剩剛好一個才是輪到的那顆。
 # 用的是 detector 的 ally 類別（board_v3 起才有；v1／v2 沒有就完全不做）。位置只給這一回合出手用，不餵給球的樣子（ball_tracker）。
+ARROW_SRC = "箭頭"         # pos 的來源：拉弓不放手、看遊戲畫的箭頭算出來的（ms/battle/aim_probe.py，2026-12-22；箭頭以球心為中心，不補偏差）
 ELIM_SRC = "ONNX消除法"   # pos 的來源（不在 view.DX_SRC：框中心就是球心，不補左右偏差）
 # 「另外三顆這一回合確認過」只收看得到編號的來源（白名單：以後新增的來源預設不算）。球圖／部分球圖（ball_tracker）不算：
 # tracker 把第 j 顆誤配到第 k 顆半被蓋住的球身上時，消除法會把 k 的框當成 j 扣掉、再把 j 的球身挑給 k（2026-12-10 審查 M1）
 ELIM_KNOWN_SRC = frozenset({"球號", "文字", "放大文字", "玩家編號", "編號樣板"})
+GUESS_SRC = frozenset({ELIM_SRC, ARROW_SRC})     # 不是直接看到球號、另外推出來的位置：不寫進 seen、不分享給別台、不能拿來重拉
 ALLY = "ally"
 ALLY_MIN = 0.70           # 採用的那一個框最低信心。2026-12-10 用 tools/eval_ally_elim.py 在 board_v3 掃：0.60 時留一法單張有 1 次挑錯
                           # （main16pm 20261209-211142_001_after 第 4 顆，信心 0.674，球被爆炸特效蓋住，選到 69u 外的框）；
@@ -449,6 +451,7 @@ class Eyes:
         self.elim: Any = None                    # 上一張消除法剛好剩一個框：(截圖時間, turn_id, 第幾顆, x, y, 信心)
         self.elim_why = ""                       # 最近一次消除法沒用／用了的原因（查問題用）
         self.elim_said: Any = None               # 這一回合（turn_id）已經寫過「不用」的日誌
+        self.prober: Any = None                  # 看箭頭找球（aim_probe.Prober；開著的裝置第一次用到才建）
         self.log: Any = None                     # 呼叫端可以給日誌函式（log(str)）；沒給就 print
         self.hud: Any = None                     # 這一張的隊伍列 hud（HudFrame 或 None）
         self.hud_how = ""                        # hud 對輪到誰的意見（同意／自己認出；日誌用）
@@ -691,6 +694,8 @@ class Eyes:
                 for d in (self.pos, self.prev):      # 這一張沒有再確認：之前採用的消除法位置也收回
                     for n in [n for n, p in d.items() if p[3] == ELIM_SRC]:
                         d.pop(n)
+        if self.prober:
+            self.prober.observe(self)
         try:
             SSM.note(self.dev, t, png, fr, self.turn_id, self.round, self.log)   # SS 連續兩張確認（同一回合＝同一個 turn_id；hold 上限看 round）
         except Exception:

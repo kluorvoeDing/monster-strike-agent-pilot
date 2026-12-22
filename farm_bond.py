@@ -44,7 +44,8 @@ import orb_ledger  # noqa: E402
 import account_runner as R  # noqa: E402   結束註記、離開紀錄（和其他小帳腳本同一套）
 from ms.core import cli as CLI  # noqa: E402
 from bond_devices import open_device, Device, MSCTL_DIR, TEAM_NAME_Y  # noqa: E402
-from ms.battle.loop import AIM_FRESH_S, ELIM_NOTE, deck_slot, elim_used, real_seen  # noqa: E402
+from ms.battle.loop import AIM_FRESH_S, deck_slot, elim_used, pos_note, real_seen  # noqa: E402
+from ms.battle import aim_probe as AP  # noqa: E402   找不到自己的球：拉弓看箭頭（預設關）
 from ms.battle import gauge as GA  # noqa: E402
 from ms.battle import smart as SM  # noqa: E402   智慧戰術（單人、連線、刷羈絆共用）
 from ms.battle import ss as SSM  # noqa: E402   全自動 Strike Shot（所有戰鬥腳本共用）
@@ -637,6 +638,17 @@ def shoot(dev: Device, items: List[Dict[str, Any]], mem: Dict[str, Any], slots: 
         own = lambda guess: {n: b for n, b in balls.items() if elim_used(b[3]) is guess}
         balls = {**own(True), **shared_balls(dev.name, eyes.turn_t), **own(False)}
     asp = dev.aspect()
+    if not again:
+        # 還是找不到自己的球：拉弓看箭頭（預設關）。還沒認出自己是第幾顆（用設定槽位、候選）時不探測，不能在別人的回合拉
+        st = AP.step(dev, eyes, me, me in balls, log, sure=not mem.get("slots_guess", True))
+        if st == "fired":                # 可能射出去了：當成拉過這一顆，不重拉
+            eyes.fired(me, AP.fired_at(eyes))
+            mem["shot_slot"], mem["shot_t"] = me, time.time()
+        if st in ("fired", "wait"):
+            return False
+        if st == "found":
+            balls = eyes.ready(shot_t, AIM_FRESH_S, again)
+        balls = AP.apart(me, balls, balls[me][3] if me in balls else "", asp)
     t_aim, aim = time.time(), "nearest" if c.get("aim") == "nearest" else "smart"        # 不認得的值當成預設
     if (mem.get("aim_turn") or (None,))[0] != eyes.turn_id:
         mem["aim_turn"] = (eyes.turn_id, t_aim)
@@ -669,7 +681,7 @@ def shoot(dev: Device, items: List[Dict[str, Any]], mem: Dict[str, Any], slots: 
             text += f"（{pick['fallback'][:120]}）"
     else:
         text = f"{me}P -> " + (f"第 {'、'.join(map(str, pick['route']['hit']))} 顆隊友；" if pick["kind"] == "smart" else "") + pick["why"]
-    text += (ELIM_NOTE if me in balls and elim_used(balls[me][3]) else "")
+    text += pos_note(balls[me][3]) if me in balls else ""
     # 全自動 SS（和單人、連線同一套 ms/battle/ss.py）：刷羈絆沒有關卡檔，預設開（設定 ss: false 可關）；
     # 仍要 BOSS 戰、這一格（me＝戰鬥隊伍列第幾張卡）的 OK 亮了、這台量過 SS 位置才點，點完再拉弓
     # 同一回合重拉（again）、這顆剛才已點過 SS（mem["ss_slot"]）：不再點；不是重拉就清掉（ss.repeat）
@@ -773,7 +785,7 @@ def _play_round(dev: Device, role: str, slots: List[int], expected_joiners: int,
             if bad:
                 dev.keep("wrong_account")
                 raise RoundFailed(f"登入的帳號不是 {my_name}（畫面是 {bad}）")
-        if screen == "room_list" and role == "small":   # 只在小帳量過顏色；友情暗語的鎖：金色＝開，灰色＝沒開（2026-11-05 新好友04 沒開，找不到房間）
+        if screen == "room_list" and role != "host":    # 加入者（小帳、主帳）都量；友情暗語的鎖：金色＝開，灰色＝沒開，找不到有暗語的房間
             pw = S.pw_box(items)
             rgb = dev.mean_rgb(pw["x"] + S.PW_LOCK_DX, pw["y"]) if pw else None
             mem["pw_lock_on"] = None if rgb is None else S.lock_is_on(rgb)
@@ -833,6 +845,7 @@ def _play_round(dev: Device, role: str, slots: List[int], expected_joiners: int,
             mine = roles.get(rk, [])
             slots = room_slots(role)
             fallback = False
+            mem["slots_guess"] = eyes.slot not in mine      # 輪到的這顆是不是自己的還是用猜的（下面的候選、設定槽位補上的都算猜）
             if not mine:
                 # 還推不出來：先用候選位置（別人確定的、自己看過「思考中」的都排除）。
                 # 猜錯也沒關係：不是自己的回合時拉彈弓不會射出去。

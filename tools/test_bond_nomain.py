@@ -641,6 +641,7 @@ FB.STOP.clear()
 class MainDev(Dev):
     rect, last_png, orbs = (0, 0, 1, 1), "", None
     profile = D.PROFILES["main16pm"]
+    mean_rgb = D.Device.mean_rgb        # 主帳在募集名單也量暗語鎖的顏色；沒有截圖（last_png 空的）回 None＝不判斷
     def __init__(self, items, game=True):
         super().__init__("main16pm"); self.items, self.game, self.looks, self.taps, self.guard_app = items, game, 0, [], True
     def in_game(self):

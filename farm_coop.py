@@ -45,6 +45,7 @@ from ms.core import cli as CLI  # noqa: E402
 from ms.battle import loop as F  # noqa: E402   共用戰鬥 helper（RoundFailed、deck_slot、AIM_FRESH_S、pull_deg；原本借 farm_training）
 import shot_log  # noqa: E402
 import tactics as TC  # noqa: E402
+from ms.battle import aim_probe as AP  # noqa: E402   找不到自己的球：拉弓看箭頭（預設關）
 from ms.battle import smart as SM  # noqa: E402
 from ms.battle import ss as SSM  # noqa: E402   全自動 Strike Shot（所有戰鬥腳本共用）
 from ms.battle import gauge as GA  # noqa: E402   聚能：每台的總按壓、放手後驗證 FANTASTIC
@@ -527,7 +528,7 @@ def turn_balls(dev_name: str, eyes: Any, seen_now: Dict[int, Any], t_cap: float,
     board = board_balls(dev_name, seen_now, t_cap, eyes.turn_t if since is None else since)
     mine = eyes.balls() if since is None else {n: b for n, b in eyes.pos.items() if b[2] >= since}
     own = {n: (b[0], b[1], b[2], dev_name) for n, b in mine.items()
-           if not (n in board and len(b) > 3 and b[3] == BE.ELIM_SRC)}
+           if not (n in board and len(b) > 3 and b[3] in BE.GUESS_SRC)}
     return {**board, **own}
 
 
@@ -539,7 +540,7 @@ def ball_srcs(dev_name: str, eyes: Any, balls: Dict[int, Any]) -> Dict[str, str]
         p = eyes.pos.get(n)
         if b[3] != dev_name:
             out[str(n)] = f"另一台（{b[3]}）"
-        elif p and (p[2] == b[2] or p[3] != BE.ELIM_SRC):   # 消除法只有真的是這一筆才寫（防萬一被共用位置蓋掉時誤記）
+        elif p and (p[2] == b[2] or p[3] not in BE.GUESS_SRC):   # 消除法只有真的是這一筆才寫（防萬一被共用位置蓋掉時誤記）
             out[str(n)] = p[3]
     return out
 
@@ -959,7 +960,7 @@ def _play_round(dev: Any, acc: Dict[str, Any], key: str, mem: Dict[str, Any], re
                 if not dev.cheap_look:
                     time.sleep(0.4)              # 等球停的時候也要留間隔：主手機、iPad 截圖太密會發燙
                 continue
-            if (turn not in balls or ball_srcs(dev.name, eyes, balls).get(str(turn)) == BE.ELIM_SRC) and now - mem.get("zoom_t", 0.0) > 2.5:
+            if (turn not in balls or ball_srcs(dev.name, eyes, balls).get(str(turn)) in BE.GUESS_SRC) and now - mem.get("zoom_t", 0.0) > 2.5:
                 # 自己的球標籤被特效蓋住：戰場放大 2 倍再辨識一次（同刷羈絆；同一張截圖，不多拍）。
                 # 位置是 ONNX消除法 推的也再放大一次：讀到 1st～4th／1P～4P 就蓋過它（消除法記在這張 − 1 ms）
                 mem["zoom_t"] = now
@@ -971,6 +972,17 @@ def _play_round(dev: Any, acc: Dict[str, Any], key: str, mem: Dict[str, Any], re
                     balls = turn_balls(dev.name, eyes, seen_now, t_cap, since)
                 except Exception as e:
                     log(f"[{dev.name}] 放大辨識失敗：{e}")
+            if not again:                            # 還是找不到自己的球：拉弓看箭頭（預設關）；隊友互報推出來的回合（via）不探測
+                st = AP.step(dev, eyes, turn, turn in balls, log, sure=not via)
+                if st == "fired":                    # 可能射出去了：當成拉過這一顆，不重拉
+                    last_shot, shot_slot = time.time(), turn
+                    note_fire(dev.name, turn, last_shot)
+                    eyes.fired(turn, AP.fired_at(eyes))
+                if st in ("fired", "wait"):
+                    continue
+                if st == "found":
+                    balls = turn_balls(dev.name, eyes, seen_now, t_cap, since)
+                balls = AP.apart(turn, balls, ball_srcs(dev.name, eyes, balls).get(str(turn)), dev.aspect())
             if turn not in balls:
                 mem["noball_t"] = mem.get("noball_t") or now
                 set_status(dev.name, f"找不到球（已等 {now - mem['noball_t']:.0f}s）", code="noball")
@@ -1013,8 +1025,7 @@ def _play_round(dev: Any, acc: Dict[str, Any], key: str, mem: Dict[str, Any], re
                 p_, q_ = F.pull_deg(pick["deg"], dev.aspect())
                 text = pick["why"] + (f" {RP.describe(route)}" if route and pick["kind"] != "smart" else "") + (f"（{pick['fallback']}）" if pick["fallback"] else "")   # smart 的 why 已含說明，它的 route 格式 describe 讀不了
                 srcs = ball_srcs(dev.name, eyes, balls)
-                if F.elim_used(srcs.get(str(turn))):
-                    text += F.ELIM_NOTE          # 這一發的球位置是 ONNX消除法 推的：why、src 都查得到
+                text += F.pos_note(srcs.get(str(turn)))      # 這一發的球位置是推的（ONNX消除法／箭頭）：why、src 都查得到
                 # seen 只放真的看到的球（消除法推的拿掉；出手用的位置照樣在 balls，來源在 src）
                 if via:
                     text += f"（輪到誰：{THINK_SRC}）"

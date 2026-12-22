@@ -674,6 +674,8 @@ def fruit_step(items: List[Item], mem: Dict[str, Any]) -> Action:
 
 # ---------- 加入者（小帳、主帳） ----------
 PW_LOCK_DX = 0.12   # 鎖在「222」右邊這麼遠（遊戲座標）
+PW_LOCK_WAIT_S = 5  # 點完鎖等這麼久才算沒點開：要大於主迴圈的連點保護 2.5 秒＋點一下的耗時，不然第 2 下被吞掉、卻算點過 2 次
+PW_SEARCH_MAX_S = 20  # 灰鎖時最多等搜尋這麼久（實測一次約 7～9 秒）；過了還讀不到「重新搜尋」就照樣點，不會一直等
 PW_BOX_Y = (0.13, 0.28)   # 募集名單右上的暗語框（實測 y 0.185～0.21）
 
 
@@ -803,6 +805,8 @@ def joiner_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Action:
     if screen != "room_list":
         mem.pop("pw_bad_n", None)       # 離開募集名單：暗語連續錯誤、滑入的張數重算
         mem.pop("pw_slide_n", None)
+        mem.pop("room_list_t", None)    # 再進來時重新等畫面穩定、重新算等搜尋的時間
+        mem.pop("pw_search_t", None)
     a = common_step(screen, items, mem)
     if a:
         return a
@@ -871,24 +875,33 @@ def joiner_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Action:
             return tap(btn, f"募集名單：友情暗語是空的，點「設定」（第 {mem['pw_set_taps']} 次）")
         mem.setdefault("room_list_t", time.time())
         if mem.get("pw_lock_on") is False:
-            # 剛進募集名單時還在搜尋，點鎖沒反應（2026-11-05 23:28 新好友06）；手動等畫面穩定後點一次就開了
+            # 剛進募集名單時點右上的按鈕沒反應，等畫面穩定再點（2026-11-05 23:28 新好友06）
             if time.time() - mem["room_list_t"] < 4:
                 return wait("募集名單：暗語鎖沒開，等畫面穩定再點")
-            # 點完鎖要等畫面更新（會跳「找不到募集」），3 秒內看到的還是舊畫面，不算沒點開（2026-11-05 23:25）
-            if time.time() - mem.get("pw_lock_t", 0) < 3:
+            # 點完鎖要等畫面更新（會跳「找不到募集」），剛點完看到的還是舊畫面，不算沒點開（2026-11-05 23:25）
+            if time.time() - mem.get("pw_lock_t", 0) < PW_LOCK_WAIT_S:
                 return wait("募集名單：剛點了暗語鎖，等畫面更新")
-            # 「找不到募集」彈窗開著時點鎖沒反應（2026-11-05 23:27 新好友06 點 2 次都沒開）：先按重新搜尋關掉彈窗
-            if has(items, "找不到募集"):
+            # 鎖在哪種畫面點得動還沒有定論，2 下各試一種：
+            # 第 1 下等搜尋完（讀到「重新搜尋」，彈窗、名單底部都有）：旁邊的暗語「設定」在「找不到募集」開著時點得動（recordings/pw_setup
+            # s04→s05；bond.log 進名單 6～12 秒點 32 次都開，3～4 秒點 15 次都沒開）。不能只等「沒有彈窗又不在搜尋」：沒有房間時沒有這種畫面。
+            # 第 2 下按「重新搜尋」關掉彈窗、等 4 秒就點：2026-11-05 23:31:30 唯一點開鎖的那次，畫面上沒有彈窗
+            if has(items, "找不到募集") and mem.get("pw_lock_taps", 0) == 1 and not mem.get("pw_lock_retry"):
                 b = find(items, "重新搜尋")
                 if b:
-                    mem["pw_lock_t"] = 0
-                    return tap(b, "募集名單：先關掉「找不到募集」，才能點暗語鎖")
+                    mem["pw_lock_retry"], mem["room_list_t"] = True, time.time()
+                    return tap(b, "募集名單：鎖點了還是灰的，按重新搜尋關掉「找不到募集」再點一次")
+            if has(items, "重新搜尋"):
+                mem.pop("pw_search_t", None)
+            elif not mem.get("pw_lock_retry") and time.time() - mem.setdefault("pw_search_t", time.time()) < PW_SEARCH_MAX_S:
+                return wait("募集名單：暗語鎖沒開，還在搜尋，等搜尋完再點")
             if mem.get("pw_lock_taps", 0) >= 2:
                 return stop("友情暗語的鎖點了 2 次還是灰的")
             mem["pw_lock_taps"] = mem.get("pw_lock_taps", 0) + 1
             mem["pw_lock_t"] = time.time()
+            mem.pop("pw_search_t", None)
             pw = pw_box(items)
             return tap((pw["x"] + PW_LOCK_DX, pw["y"]), "募集名單：友情暗語沒開（鎖是灰的），點鎖打開")
+        mem.pop("pw_search_t", None)
         room = next((i for i in items if ROOM_QUEST in norm(i["text"]) and i["y"] < 0.85), None)
         if room and mem.get("hold_join"):
             return wait("募集名單：等小帳先進房（主帳要排在小帳後面）")
