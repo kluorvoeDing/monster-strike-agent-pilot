@@ -6,7 +6,9 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
+sys.path[:0] = [ROOT, os.path.join(ROOT, "tools")]
+import no_phone  # noqa: E402
+no_phone.install()
 import rename_accounts as R  # noqa: E402
 
 DEMO = os.path.join(ROOT, "tools", "fixtures", "rename", "demo")
@@ -85,8 +87,9 @@ check("彈珠好手頁的「製成寶珠」不算危險", R.screen_of(fx("173444
 sys.path.insert(0, R.MSCTL_DIR)
 import msctl  # noqa: E402
 # 2026-12-16 iPhone XS 取代 iPhone 7：msctl.PHONES 現在有三台（iphone7 已退役、保留舊設定）。這支測「兩台都接上才改資料夾」，所以只留現役的 iphone8、iphonexs；
-# iphonexs 的 find_data10 關掉（不然 apply_folder 裡建立 msctl.Phone("iphonexs") 會真的 ssh 去手機找遊戲容器；測試不連手機）
+# 兩台的 find_data10 都關掉（不然用到 data10 會真的 ssh 去手機找遊戲容器；2026-12-22 起 iPhone 8 也是動態找；測試不連手機）
 msctl.PHONES = {_h: dict(_p, find_data10=False) for _h, _p in msctl.PHONES.items() if _h in ("iphone8", "iphonexs")}
+msctl.DEFAULT.data10 = msctl.PHONES[msctl.HOST]["data10"]      # import msctl 時就建好的那台（預設 iPhone 8），上面改 PHONES 影響不到它
 tmp = tempfile.mkdtemp()
 try:
     old, new = "1 羈絆主力/林茲 史塔森 (418615927)", "1 羈絆主力/A01 (418615927)"
@@ -191,5 +194,6 @@ check("鍵盤收起來了、框裡是 B10 -> 按 OK", a["kind"] == "tap" and "OK
 acts = [R.rename_step(na, m, "B10") for _ in range(6)]
 check("按了 OK 名字還是舊的 -> 等幾張後再按一次 OK", [x["kind"] for x in acts[:5]] == ["wait"] * 5 and acts[5]["kind"] == "tap" and "再按一次" in acts[5]["why"], str([x["why"] for x in acts]))
 
+check("絆線：整支測試沒有想碰真的手機", no_phone.HITS == [], str(no_phone.HITS))
 print(f"\n{'ALL TESTS PASSED' if not FAILS else str(len(FAILS)) + ' FAILED'}")
 sys.exit(1 if FAILS else 0)

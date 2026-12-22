@@ -157,6 +157,19 @@ def player_labels(items: List[Item]) -> Dict[int, Item]:
     return out
 
 
+# ---------- 怪物箱的強化頁（自動流程誤入時只停、不點） ----------
+def enhance_page(items: List[Item]) -> bool:
+    """怪物箱的強化頁（標題「育成」，舊版是「強化」）：頁面上有「獲得經驗值」，以前會被當成結算去點 (0.5, 0.80)——那裡靠近「重置／開始強化」，
+    會消耗素材（2026-12-22 新版點「怪物」分頁直接進怪物箱，更容易誤入）。
+    一定要有「素材自動選擇」或「開始強化／開始合成」（兩個都收：iPhone 8 把按鈕讀成「開始強心」、iPad 小圖讀成「素材自動選提」），
+    再加頁面標題；標題漏讀時，兩個都有或有「所需金幣」也算。結算畫面沒有這些字（tools/test_enhance_nav.py 掃全部真實畫面）。"""
+    ts = [(norm(i["text"]), i) for i in items]
+    auto = any("素材自動" in t for t, _ in ts)
+    go = any(re.fullmatch(r"開始(強.|合成)", re.sub(r"[^\w]", "", t)) for t, _ in ts)
+    title = any(re.sub(r"[^\w]", "", t) in ("育成", "強化") and i["x"] < 0.35 and 0.12 <= i["y"] <= 0.21 for t, i in ts)
+    return (auto or go) and (title or (auto and go) or any("所需金幣" in t for t, _ in ts))
+
+
 # ---------- 畫面分類 ----------
 # iOS 主畫面上常見的 App 名稱（遊戲裡不會同時出現 4 個）
 IOS_APP_LABELS = {"AppStore", "照片", "相機", "設定", "Safari", "YouTube", "LINE", "Gmail", "Facebook", "時鐘", "天氣",
@@ -269,6 +282,8 @@ def classify(items: List[Item]) -> str:
     hud = any(norm(i["text"]).upper() == "HP" and i["x"] < 0.2 and 0.70 <= i["y"] <= 0.80 for i in items) and "超速" in txt
     if re.search(r"B\w?A?TT+L?E", txt.upper()) or hud or "思考中" in txt or "換你出招" in txt or len(ball_labels(items)) >= 2:
         return "battle"   # 戰鬥中出現的「OK」是 Strike Shot 可用標記，不是彈窗
+    if enhance_page(items):
+        return "enhance"            # 要比 result 先：這頁也有「獲得經驗值」。疊著「連線中」時上面已經回 loading（只等）
     if has(items, "特別獎勵") and has(items, "過關獎勵"):
         return "result"
     if "面對面獎勵" in txt or "破關情報" in txt or "獲得經驗值" in txt:
@@ -428,6 +443,8 @@ def stamina_step(items: List[Item], mem: Dict[str, Any]) -> Action:
 # ---------- 共通：結算與彈窗 ----------
 def common_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Optional[Action]:
     """所有角色都一樣的畫面。回傳 None 表示交給角色自己處理。"""
+    if screen == "enhance":         # 要最先看：任何狀態（過關後、轉蛋頁返回中…）都只停、不點，連底部分頁也不點
+        return stop("誤入怪物箱的強化頁（素材自動選擇／開始強化）：不點、停止，請先在遊戲裡回主選單")
     if mem.get("gacha_return") and screen not in ("home", "gacha_promo"):
         tab = home_tab(items, mem)
         if tab:   # 在轉蛋頁：只點底部分頁回主選單，其他一律不點

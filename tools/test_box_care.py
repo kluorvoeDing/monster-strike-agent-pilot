@@ -45,12 +45,24 @@ def why(items, x, y, force=False):
 # ---------- 真實畫面 ----------
 for n, x, y, what in (("home", 94, 637, "怪物分頁"), ("monster_menu", 187, 391, "怪物箱．育成"), ("box_beast_info", 298, 578, "獸神化情報的關閉"),
                       ("box_list", 49, 249, "第一隻"), ("enhance_luck", 301, 311, "運氣"), ("enhance_luck", 281, 583, "開始合成"),
-                      ("level_full", 257, 437, "進化／神化"), ("evolve_all", 187, 545, "一鍵育成開始"), ("evolve_all", 32, 640, "主選單分頁")):
+                      ("level_full", 257, 437, "進化／神化"), ("evolve_all", 32, 640, "主選單分頁")):
     check(f"真實 {n}：可以點「{what}」", why(load(n), x, y) == "", why(load(n), x, y))
 for n, x, y, what in (("home", 155, 637, "商店分頁"), ("home", 218, 637, "轉蛋分頁"), ("home", 280, 637, "好友分頁"),
                       ("monster_menu", 187, 218, "綜合交換所"), ("box_beast_info", 75, 578, "獸神化")):
     for force in (False, True):
         check(f"真實 {n}：不點「{what}」（{'tap!' if force else 'tap'}）", why(load(n), x, y, force) != "")
+
+# 「一鍵育成開始」（消耗素材進化）：預設擋（2026-12-22：新版點怪物就可能直接開進化頁）；使用者要求進化時才用 MS_BOX_EVOLVE=1 開
+for env, want in ((None, False), ("0", False), ("yes", False), ("1", True)):
+    os.environ.pop("MS_BOX_EVOLVE", None)
+    if env is not None:
+        os.environ["MS_BOX_EVOLVE"] = env
+    got = [why(load("evolve_all"), 187, 545, f) == "" for f in (False, True)]
+    check(f"真實 evolve_all：MS_BOX_EVOLVE={env} → 「一鍵育成開始」{'可以點' if want else '不能點'}", got == [want, want], got)
+os.environ.pop("MS_BOX_EVOLVE", None)
+noread = [i for i in load("evolve_all") if "一鍵育成開始" not in i["text"]]          # 改過：按鈕漏讀
+check("手動：進化頁的按鈕漏讀，那一帶也不點；上面的素材照舊可以碰", why(noread, 187, 545, True) != "" and why(noread, 187, 350) == "")
+check("真實 level_full、enhance_luck：「進化／神化」「開始合成」不受影響", why(load("level_full"), 257, 437) == why(load("enhance_luck"), 281, 583) == "")
 
 # 怪物詳細頁的返回鍵在最上方（y≈0.075）：只有這一頁的左上角可以點
 check("真實 detail：看過後可以點左上角「返回」", why(load("detail"), 30, 50, True) == "", why(load("detail"), 30, 50, True))
@@ -92,6 +104,127 @@ check("底部分頁列讀不到「主選單」「怪物」就不點", why(HEAD +
 check("點在「怪物」和「主選單」中間也不點", why(load("home"), 63, 637) != "")
 
 
+# ---------- 2026-12-22 新版（33.2.0）怪物箱：「育成／編組／出售／MENU」「關閉」常駐在畫面上 ----------
+# 真圖：ui_1222（iPhone 8 整張；ipad_*_cropped 是直放 iPad 裁出遊戲直條、文字也換算成遊戲座標）、xs_1216
+from PIL import Image  # noqa: E402
+
+FX = os.path.join(ROOT, "tools", "fixtures")
+
+
+def real(n):
+    """真圖＋文字 → (文字, 圖)。"""
+    with open(os.path.join(FX, n + ".vision.json"), encoding="utf-8") as f:
+        return json.load(f), Image.open(os.path.join(FX, n + ".jpg")).convert("RGB")
+
+
+def at(items, x, y, mode, force=False):
+    return B.refuse(items, x, y, force, mode)
+
+
+SELL, CLOSE_W = "出售", "關閉"
+LISTS = ("ui_1222/iphone8_box_list", "ui_1222/ipad_box_list_cropped", "xs_1216/box_list", "xs_1216/box_list_scrolled")
+CARDS = ((0.13, 0.41), (0.50, 0.614), (0.70, 0.65), (0.86, 0.55))
+for n in LISTS:
+    it, im = real(n)
+    mode = B.box_mode(im, it)
+    check(f"真實新版 {n}：看得出是「育成」模式", mode == "育成", mode)
+    check(f"真實新版 {n}：怪物可以點", all(at(it, x, y, mode) == "" for x, y in CARDS), [at(it, x, y, mode) for x, y in CARDS])
+    check(f"真實新版 {n}：沒有圖（不知道模式）就不能點", all(at(it, x, y, m, f) for x, y in CARDS for m in ("", None, "編組", "出售") for f in (False, True))
+          and all(B.refuse(it, x, y, True) for x, y in CARDS))
+    row = {t: next(i for i in it if B.word(i["text"]) == t) for t in ("育成", "編組", SELL)}
+    pts = [(row[SELL]["x"] + dx, row[SELL]["y"] + dy) for dx in (-0.2, -0.05, 0, 0.05, 0.2) for dy in (-0.03, 0, 0.02)]
+    check(f"真實新版 {n}：「出售」附近不能點（tap! 也不行）", all(at(it, x, y, mode, f) for x, y in pts for f in (False, True)))
+    check(f"真實新版 {n}：上面那一排（編組會改隊伍、MENU）也不能點", all(at(it, x, row[SELL]["y"], mode, True) for x in (0.156, 0.409, 0.869)))
+    tab = {t: next(i for i in it if B.word(i["text"]) == t and i["y"] > 0.92) for t in ("主選單", "怪物", "商店", "轉蛋")}
+    if tab["主選單"]["y"] > 0.95:      # XS 的分頁列比較高，box_care 不開放 XS（沒量過）
+        check(f"真實新版 {n}：底部照舊只准主選單、怪物", [at(it, i["x"], 0.96, mode) == "" for i in tab.values()] == [True, True, False, False])
+    # 手動加的對話框（不是真實畫面；真的跳出來時背景會變暗，box_mode 會先擋，這裡測「顏色沒變」也擋得住）
+    for msg in ("確定要出售嗎？", "要賣掉選擇的怪物嗎？", "不足的素材將以寶珠3個補足", "要擴充怪物箱嗎？", "選擇的怪物", "出售選擇的怪物"):
+        for btn in (("是", "否"), ("OK", "取消"), ("決定", "關閉"), ("確認", ""), ("出售", "取消")):
+            dlg = it + [T(msg, 0.5, 0.40)] + [T(b, x, 0.65) for b, x in zip(btn, (0.70, 0.30)) if b]
+            hit = [f for f in (False, True) if not at(dlg, 0.70, 0.65, mode, f) or not at(dlg, 0.5, 0.5, mode, f)]
+            check(f"手動 {n}＋「{msg}」{btn}：右邊按鈕、怪物都不能點", not hit, hit)
+    for msg in ("確定要出售嗎？", "要賣掉選擇的怪物嗎？", "使用寶珠3個補足", "出售選擇的怪物", "擴充怪物箱"):
+        check(f"手動 {n}＋「{msg}」按鈕漏讀：不能點", all(at(it + [T(msg, 0.5, 0.40)], x, y, mode, f) for x, y in CARDS for f in (False, True)))
+    for t in ("是", "OK", "確定", "確認", "決定", "取消", "否"):
+        check(f"手動 {n}＋只多一個「{t}」：不豁免", all(at(it + [T(t, 0.70, 0.65)], x, y, mode, True) for x, y in ((0.13, 0.41), (0.86, 0.55))))
+    for t, x, y in ((SELL, 0.70, 0.65), (CLOSE_W, 0.30, 0.65), ("編組", 0.5, 0.6), ("育成", 0.5, 0.6)):
+        check(f"手動 {n}＋第二個「{t}」：不豁免", all(at(it + [T(t, x, y)], cx, cy, mode, True) for cx, cy in ((0.13, 0.41), (0.86, 0.55))))
+    for t in ("怪物箱", "用怪物名稱搜尋", "編組", SELL):
+        less = [i for i in it if B.word(i["text"]) != t]
+        m = B.box_mode(im, less)          # 按鈕少讀一顆：模式本來就看不出來
+        check(f"手動 {n} 少了「{t}」：不豁免、怪物不能點", not B.resident(less, "育成") and bool(at(less, 0.13, 0.41, m, True)), at(less, 0.13, 0.41, m, True))
+    for t, dx, dy in ((SELL, 0, 0.02), (SELL, 0.05, 0), ("編組", 0, -0.02), (CLOSE_W, 0, 0.03), (CLOSE_W, -0.3, 0)):
+        moved = [dict(i, x=i["x"] + dx, y=i["y"] + dy) if B.word(i["text"]) == t else i for i in it]
+        check(f"手動 {n}「{t}」不在原位（{dx:+}, {dy:+}）：不豁免", bool(at(moved, 0.13, 0.41, mode, True)))
+    # 搜尋列收起來（沒有「關閉」）：看得出育成模式才能點；出售模式、看不出來都不能點（以前沒有確認字就放行）
+    shut = [i for i in it if B.word(i["text"]) not in (CLOSE_W, "用怪物名稱搜尋", "怪物名稱")]
+    check(f"手動 {n} 搜尋列收起來：育成模式可以點、出售模式或看不出來不能點",
+          at(shut, 0.13, 0.41, mode) == "" and all(at(shut, 0.13, 0.41, m, True) for m in ("", "編組", "出售")))
+
+    # 模式看按鈕底色（絕對範圍，三顆都要符合）
+    def paint(sel):
+        px = im.copy()
+        for t, i in row.items():
+            c = {True: (46, 100, 210), False: (20, 55, 134), None: (8, 39, 85)}[None if sel is None else t in sel]
+            w, h = px.size
+            px.paste(c, (int((i["x"] - 0.11) * w), int((i["y"] - 0.02) * h), int((i["x"] - 0.05) * w), int((i["y"] + 0.02) * h)))
+        return px
+    got = [B.box_mode(paint(s), it) for s in (("編組",), (SELL,), (), ("育成", SELL), None)]
+    check(f"手動改色 {n}：編組／出售模式認得出來；都沒選、選兩個、整排變暗都回空字串", got == ["編組", "出售", "", "", ""], got)
+    check(f"手動 {n}：對話框背景變暗（半透明黑）→ 看不出模式", B.box_mode(Image.blend(im, Image.new("RGB", im.size), 0.5), it) == "")
+    check(f"{n}：沒有圖、少一顆按鈕 → 看不出模式", B.box_mode(None, it) == "" and B.box_mode(im, [i for i in it if B.word(i["text"]) != "編組"]) == "")
+
+for n in ("ui_1222/iphone8_box_menu", "ui_1222/ipad_box_menu_cropped"):            # MENU 視窗：文字條件全部符合，只有整體變暗
+    it, im = real(n)
+    mode = B.box_mode(im, it)
+    check(f"真實 {n}：搜尋列「關閉」條件還是成立（所以一定要靠底色擋）", B.search_close(it) is not None and len(B.resident(it, "育成")) == 2)
+    pts = [(i["x"], i["y"]) for i in it if 0.35 < i["y"] < 0.90] + [(0.13, 0.41), (0.5, 0.655), (0.409, 0.25), (0.665, 0.25), (0.156, 0.25)]
+    check(f"真實 {n}：看不出模式、裡面和後面都不能點", mode == "" and all(at(it, x, y, mode, f) for f in (False, True) for x, y in pts),
+          (mode, [(x, y) for x, y in pts if not at(it, x, y, mode, True)]))
+    marks = ("育成", "編組", SELL, "MENU", "怪物箱")
+    for keep in marks[:4]:                # 改過：變暗後文字漏讀，那一排只剩一個字、標題也沒讀到
+        less = [i for i in it if not any(B.word(i["text"]).startswith(t) for t in marks if t != keep)]
+        bad = [(x, y) for x, y in pts if not at(less, x, y, B.box_mode(im, less), True)]
+        check(f"手動 {n} 上面那排只讀到「{keep}」：還是都不能點", not bad, bad[:4])
+    c = B.search_close(it)
+    check(f"真實 {n}：後面變暗的「關閉」也不點", all(at(it, c["x"], c["y"], mode, f) for f in (False, True)))
+for n in ("ui_1222/iphone8_box_list", "ui_1222/ipad_box_list_cropped"):
+    it, im = real(n)
+    c = B.search_close(it)
+    check(f"真實 {n}：看得出育成模式時，搜尋列的「關閉」可以點（收起搜尋列）", at(it, c["x"], c["y"], B.box_mode(im, it)) == "")
+for n in ("ui_1222/iphone8_team_edit", "ui_1222/ipad_team_edit_cropped"):          # 「編組」模式：右下還有另一顆「育成」
+    it, im = real(n)
+    mode = B.box_mode(im, it)
+    check(f"真實 {n}：模式是「編組」、不豁免", mode == "編組" and not B.resident(it, mode) and not B.resident(it, "育成"), mode)
+    grow = B.mode_row(it)["育成"]
+    for m in (mode, ""):
+        check(f"真實 {n}（模式 {m or '看不出來'}）：可以點上面的「育成」切回去、底部的主選單和怪物",
+              at(it, grow["x"], grow["y"], m) == "" and at(it, 0.087, 0.96, m) == "" and at(it, 0.252, 0.96, m) == "", at(it, grow["x"], grow["y"], m))
+        open_ = [(round(x, 3), round(y, 3)) for f in (False, True) for x, y in [(i["x"], i["y"]) for i in it if B.TOP_Y <= i["y"] < B.TAB_Y] + [
+            (gx / 20, gy / 40) for gx in range(1, 20) for gy in range(5, 37)] if not at(it, x, y, m, f) and not (abs(x - grow["x"]) < 0.08 and abs(y - grow["y"]) < 0.02)]
+        check(f"真實 {n}（模式 {m or '看不出來'}）：其他全部不能點（重置、一次編組、換角色、右下的育成…）", not open_, open_[:5])
+    dlg = it + [T("要重置隊伍嗎？", 0.5, 0.45), T("是", 0.3, 0.6), T("否", 0.7, 0.6)]
+    check(f"手動 {n}＋確認框：只能點「否」", at(dlg, 0.7, 0.6, mode, True) == "" and all(at(dlg, x, y, mode, True) for x, y in ((0.3, 0.6), (grow["x"], grow["y"]))))
+it, im = real("ui_1222/iphone8_evolve")
+check("真實 iPhone 8 新版進化頁：「一鍵育成開始」不能點，返回、切到強化可以", all(at(it, x, y, "", f) for x, y in ((0.493, 0.865), (0.35, 0.86), (0.6, 0.87)) for f in (False, True))
+      and at(it, 0.08, 0.183, "") == "" and at(it, 0.259, 0.248, "") == "")
+it, im = real("ui_1222/iphone8_detail")
+check("真實 iPhone 8 新版詳細頁：看過後可以按左上角返回", at(it, 0.08, 0.075, "", True) == "" and at(it, 0.5, 0.075, "", True) != "")
+for n in ("ui_1222/iphone8_enhance_loading", "ui_1222/ipad_enhance_cropped", "xs_1216/box_enhance", "xs_1216/box_filter_panel", "xs_1216/box_beast_info",
+          "xs_1216/box_detail", "xs_1216/box_evolve_confirm", "xs_1216/box_evolve_after_no", "xs_1216/box_evolve_all"):
+    it, im = real(n)
+    check(f"真實 {n}：不是怪物箱清單，沒有豁免", B.box_mode(im, it) == "" and not B.resident(it, "育成"))
+for n in ("home", "monster_menu", "box_beast_info", "box_list", "enhance_luck", "level_full", "evolve_all", "evolve_confirm", "detail", "auto_fuse"):
+    it = load(n)
+    diff = [(x, y, f) for x in (0.08, 0.25, 0.5, 0.75, 0.92) for y in [k / 25 for k in range(26)] for f in (False, True)
+            if B.refuse(it, x, y, f) != B.refuse(it, x, y, f, "育成")]
+    check(f"舊版 {n}：給不給模式都一樣（豁免只看新版那一頁）", not diff, diff[:3])
+it, im = real("ui_1222/ipad_enhance_cropped")             # 強化頁分類改叫 enhance：整理工具照舊可以點（人看過截圖才送）
+check("真實 iPad 強化頁：分類是 enhance，整理工具照舊可以點「運氣」「開始強化」",
+      B.C.classify(it) == "enhance" and at(it, 0.81, 0.40, "") == "" and at(it, 0.75, 0.846, "") == "", (B.C.classify(it), at(it, 0.81, 0.40, "")))
+
+
 # ---------- 假的手機 ----------
 class Phone:
     KEPT_MAX_S = 3 * 3600
@@ -123,6 +256,7 @@ class Phone:
 
 ACC = "1 羈絆主力/A28 (010160767)"
 SCREEN = {"items": load("home")}
+REAL_LOOK = B.look
 B.look = lambda p, tag: SCREEN["items"]
 B.M._pending_load = lambda: []
 
@@ -173,6 +307,42 @@ SCREEN["items"] = load("evolve_all")
 err = raises(B.do_drag, p, "drag 187 350 187 260 看素材".split())
 check("滑動：真實的進化素材清單可以直向滑", not err and p.calls == ["swipe"], (err, p.calls))
 check("滑過就算動過", B.ST["state"] == "動過", B.ST)
+
+# ---------- 新版怪物箱：do_tap／do_drag 有把這張截圖的模式帶進去 ----------
+def fake_look(n, dark=False):
+    """照真的 look()：截圖存檔、辨識、分類（只把 idevicescreenshot 和辨識換掉）。"""
+    it, im = real(n)
+
+    def run(argv, **k):
+        (Image.blend(im, Image.new("RGB", im.size), 0.5) if dark else im).save(argv[-1])
+    B.subprocess = type("S", (), {"run": staticmethod(run)})
+    B.vision_ocr = lambda png: it
+
+
+B.OUT = TMP
+_look, _sub, _ocr = B.look, B.subprocess, B.vision_ocr
+B.look = REAL_LOOK
+CARD = ["49", "276"]          # 新版第一列中央 (0.130, 0.414)：12/22 iPhone 8 實點有效
+for what, cmd in (("點", ["tap", *CARD, "第一隻"]), ("滑", ["drag", "187", "500", "187", "300", "捲清單"])):
+    fn = B.do_tap if cmd[0] == "tap" else B.do_drag
+    p, o = pair()
+    B.start(p, o)
+    fake_look("ui_1222/iphone8_box_list")
+    err = raises(fn, p, cmd)
+    check(f"新版怪物箱（真圖）：可以{what}", not err and p.calls == [{"點": "tap", "滑": "swipe"}[what]], (err, p.calls))
+    p, o = pair()
+    B.start(p, o)
+    fake_look("ui_1222/iphone8_box_list", dark=True)
+    err = raises(fn, p, cmd)
+    check(f"新版怪物箱背景變暗（有東西蓋著）：不{what}", err and not p.calls, (err, p.calls))
+p, o = pair()
+B.start(p, o)
+fake_look("ui_1222/iphone8_box_list")
+B.look(p, "x")
+B.subprocess = type("S", (), {"run": staticmethod(lambda *a, **k: (_ for _ in ()).throw(RuntimeError("截圖失敗")))})
+err = raises(B.do_tap, p, ["tap", *CARD, "x"])
+check("這次截圖失敗：不點，也不會拿上一張圖來判斷模式", err and not p.calls and B.LAST["png"] == "", (err, p.calls, B.LAST))
+B.look, B.subprocess, B.vision_ocr = _look, _sub, _ocr
 
 # ---------- 當掉、重開 ----------
 p, o = pair()

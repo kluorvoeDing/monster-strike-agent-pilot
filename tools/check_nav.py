@@ -149,9 +149,9 @@ TEST_MAP = {
     'farm_training.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_bond_nav.py', 'test_event_nav.py',
                          'test_training_nav.py', 'test_ss_all.py', 'test_phone_save_guard_all.py'],
     'farm_zen.py': ['test_zen_nav.py', 'test_phone_save_guard_all.py'],
-    'friend_links.py': ['test_friend_links_nav.py', 'test_phone_save_guard_all.py', 'test_xs_layout_nav.py'],
+    'friend_links.py': ['test_enhance_nav.py', 'test_friend_links_nav.py', 'test_phone_save_guard_all.py', 'test_xs_layout_nav.py'],
     'gacha_icon.py': ['test_gacha_signin_nav.py', 'test_rewards_nav.py'],
-    'gacha_signin.py': ['test_gacha_signin_nav.py', 'test_rewards_nav.py', 'test_phone_save_guard_all.py', 'test_xs_layout_nav.py'],
+    'gacha_signin.py': ['test_enhance_nav.py', 'test_gacha_signin_nav.py', 'test_rewards_nav.py', 'test_phone_save_guard_all.py', 'test_xs_layout_nav.py'],
     'hero_check.py': ['test_hero_check_nav.py', 'test_phone_save_guard_all.py', 'test_xs_layout_nav.py'],
     'library_screens.py': ['test_library_unified_nav.py'],
     'ms/battle/loop.py': ['test_gauge.py', 'test_battle_flow.py', 'test_battle_rules.py', 'test_bond_nav.py', 'test_coop_nav.py',
@@ -170,9 +170,9 @@ TEST_MAP = {
     'ms_pilot/core/vision.py': ['test_reizetsu_helper_nav.py'],
     'ms_pilot/modes/fast_farm.py': [],
     'orb_ledger.py': ['test_orbs_nav.py'],
-    'rename_accounts.py': ['test_rename_nav.py', 'test_phone_save_guard_all.py', 'test_xs_layout_nav.py', 'test_xs_rename.py'],
+    'rename_accounts.py': ['test_enhance_nav.py', 'test_rename_nav.py', 'test_phone_save_guard_all.py', 'test_xs_layout_nav.py', 'test_xs_rename.py'],
     'reward_screens.py': ['test_rewards_nav.py', 'test_xs_layout_nav.py'],           # 根目錄 shim（實體在 legacy/）
-    'legacy/reward_screens.py': ['test_rewards_nav.py', 'test_xs_layout_nav.py'],    # 2026-12-07 封存後的實體檔（舊名 shim 保留）
+    'legacy/reward_screens.py': ['test_enhance_nav.py', 'test_rewards_nav.py', 'test_xs_layout_nav.py'],    # 2026-12-07 封存後的實體檔（舊名 shim 保留）
     'route_planner.py': ['test_battle_rules.py', 'test_route.py'],
     'shot_log.py': ['test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_bond_nav.py',
                     'test_event_nav.py', 'test_route.py'],
@@ -239,7 +239,7 @@ TEST_MAP = {
                                     'test_traps_v3.py', 'test_battle_rules.py', 'test_battle_flow.py'],
     'assets/vision/board_v3.json': ['test_vision_detector.py', 'test_smart_live_1207.py', 'test_board_v2.py', 'test_ally_elim.py',
                                     'test_traps_v3.py', 'test_battle_rules.py', 'test_battle_flow.py'],
-    'ms/core/devices.py': ['test_gauge.py', 'test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_bond_nav.py', 'test_coop_nav.py', 'test_devlock.py', 'test_ios_home_nav.py', 'test_library_unified_nav.py', 'test_route.py', 'test_team_snap_nav.py', 'test_training_nav.py', 'test_device_y.py', 'test_boss_hp.py',
+    'ms/core/devices.py': ['test_ipad_portrait.py', 'test_gauge.py', 'test_battle_flow.py', 'test_battle_rules.py', 'test_battle_view.py', 'test_bond_nav.py', 'test_coop_nav.py', 'test_devlock.py', 'test_ios_home_nav.py', 'test_library_unified_nav.py', 'test_route.py', 'test_team_snap_nav.py', 'test_training_nav.py', 'test_device_y.py', 'test_boss_hp.py',
                           'test_friend_trial.py', 'test_ally_elim.py', 'test_hud_integration.py', 'test_unattended_edges.py', 'test_capture_retention.py', 'test_purge_captures.py',
                           'test_xs_layout_nav.py'],          # 2026-12-16 XS 書庫位置、team_swipe
     'ms/core/orbs.py': ['test_orbs_nav.py'],
@@ -248,17 +248,17 @@ TEST_MAP = {
     'ms/core/runner.py': ['test_account_runner.py', 'test_devlock.py', 'test_keep_open.py', 'test_phone_save_guard.py', 'test_phone_save_guard_all.py', 'test_unattended_edges.py', 'test_kept_saveback.py', 'test_xs_phone.py'],
     'ms/core/capture_retention.py': ['test_capture_retention.py', 'test_purge_captures.py'],
     'ms/core/team_snap.py': ['test_team_snap_nav.py'],
-    'ms/screens/common.py': ['test_battle_view.py', 'test_bond_nav.py', 'test_coop_nav.py', 'test_ios_home_nav.py', 'test_rewards_nav.py',
+    'ms/screens/common.py': ['test_enhance_nav.py', 'test_box_care.py', 'test_fixed_care.py', 'test_battle_view.py', 'test_bond_nav.py', 'test_coop_nav.py', 'test_ios_home_nav.py', 'test_rewards_nav.py',
                              'test_bond_pw_slide.py', 'test_coop_think.py', 'test_unattended_edges.py',
                              'test_xs_layout_nav.py'],       # 2026-12-16 header_name 後備帶、tab_bar
-    'ms/screens/coop.py': ['test_coop_nav.py', 'test_coop_think.py', 'test_unattended_edges.py'],   # 2026-12-11 狀態短句、戰鬥 why
-    'ms/screens/event.py': ['test_battle_rules.py', 'test_bond_nav.py', 'test_coop_nav.py', 'test_event_nav.py', 'test_library_unified_nav.py', 'test_route.py',
+    'ms/screens/coop.py': ['test_enhance_nav.py', 'test_box_care.py', 'test_fixed_care.py', 'test_coop_nav.py', 'test_coop_think.py', 'test_unattended_edges.py'],   # 2026-12-11 狀態短句、戰鬥 why
+    'ms/screens/event.py': ['test_enhance_nav.py', 'test_battle_rules.py', 'test_bond_nav.py', 'test_coop_nav.py', 'test_event_nav.py', 'test_library_unified_nav.py', 'test_route.py',
                             'test_weakpoint_first.py',      # 2026-12-10 load_stage 帶 smart_rules（多弱點同時打）
                             'test_unattended_edges.py',
                             'test_terrain_policy.py',       # 2026-12-11 load_stage 帶 route.skills
                             'test_xs_layout_nav.py'],       # 2026-12-16 XS 出擊道具、team_check
-    'ms/screens/library.py': ['test_library_unified_nav.py', 'test_unattended_edges.py', 'test_xs_layout_nav.py'],
-    'ms/screens/training.py': ['test_bond_nav.py', 'test_coop_nav.py', 'test_hero_check_nav.py', 'test_ios_home_nav.py', 'test_library_unified_nav.py', 'test_training_nav.py', 'test_unattended_edges.py', 'test_xs_layout_nav.py'],
+    'ms/screens/library.py': ['test_enhance_nav.py', 'test_library_unified_nav.py', 'test_unattended_edges.py', 'test_xs_layout_nav.py'],
+    'ms/screens/training.py': ['test_enhance_nav.py', 'test_helper_fold_1222.py', 'test_bond_nav.py', 'test_coop_nav.py', 'test_hero_check_nav.py', 'test_ios_home_nav.py', 'test_library_unified_nav.py', 'test_training_nav.py', 'test_unattended_edges.py', 'test_xs_layout_nav.py'],
     # 2026-12-10 愛心框樣板偵測（terrain.find_heart_panels）：樣板檔、建樣板工具、ONNX消除法評估工具、指揮艙頁面
     'assets/terrain/heart_panel_w750.npz': ['test_heart_panel.py'],
     'tools/build_heart_panel_template.py': ['test_heart_panel.py'],

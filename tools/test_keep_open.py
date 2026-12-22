@@ -16,8 +16,10 @@ TMP = tempfile.mkdtemp()
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(ROOT)), "msctl"))
 import msctl as M  # noqa: E402
 # 2026-12-16 iPhone XS 取代 iPhone 7：msctl.PHONES 只有現役的 iphone8、iphonexs（iphone7 在 RETIRED_PHONES），下面的篩選只是保險；
-# iphonexs 的 find_data10 關掉（不然建立 Phone("iphonexs") 會真的 ssh 去手機找容器；測試不連手機）
+# 兩台的 find_data10 都關掉（不然用到 data10 會真的 ssh 去手機找容器；2026-12-22 起 iPhone 8 也是動態找；測試不連手機）
 M.PHONES = {_h: dict(_p, find_data10=False) for _h, _p in M.PHONES.items() if _h in ("iphone8", "iphonexs")}
+M.DEFAULT.data10 = M.PHONES[M.HOST]["data10"]      # import msctl 時就建好的那台（預設 iPhone 8），上面改 PHONES 影響不到它
+M.Phone._lookup_data10 = lambda self: (_ for _ in ()).throw(AssertionError("測試不該去手機上找容器"))      # 這支有假的 ssh，不能裝 no_phone
 
 FAILS = []
 CALLS = []

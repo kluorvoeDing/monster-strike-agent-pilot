@@ -988,9 +988,10 @@ def _msctl_stops():
     class P(M.Phone):
         def __init__(self, host="iphone8", **k):
             super().__init__(host)
+            self.data10 = "/nonexistent/data10.bin"      # 關掉動態找容器（2026-12-22 起 iPhone 8 也是）
             self.k = dict(cur="", left={}, owner=None, old=set(), every=set(), synced=False, stale=False, both=False, err=None, late=None, werr=None, relerr=None, stuck=False,
                           kept="", saveerr=None, nocont=None, curerr=None)          # kept＝遊戲留著不關、同程序同帳號（先存回再換）；saveerr＝那次存回失敗；
-            # nocont＝XS 找不到遊戲容器（recheck_data10）；curerr＝換之前讀遊戲存檔（current_account）斷線
+            # nocont＝找不到遊戲容器（recheck_data10）；curerr＝換之前讀遊戲存檔（current_account）斷線
             self.k.update(k)
             self.n = 0
             self.kept_file = "/nonexistent/kept_iphone8.json"

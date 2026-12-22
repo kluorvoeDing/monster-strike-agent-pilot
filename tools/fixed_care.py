@@ -8,7 +8,9 @@
   tap! #編號 X Y 按鈕字 說明      同上，另外放行「認不出」的畫面（其他限制都一樣）
   drag #編號 X1 Y1 X2 Y2 說明     直向滑動（捲清單）
   quit                        只有停在自己帳號的主選單才能結束，並清掉整理標記
-座標都是遊戲座標 0~1。主選單只准點底部「主選單」「怪物」。擋：寶珠、出售、擴充、神化、交換、徽章提醒、怪物箱已滿、底部「主選單」「怪物」以外的分頁、別人的帳號、別的 App。
+座標都是遊戲座標 0~1。主選單只准點底部「主選單」「怪物」。新版（33.2.0）點「怪物」直接進怪物箱：只有看得出是「育成」模式才能點怪物，上面那一排不點。
+擋：寶珠、出售、擴充、神化、交換、徽章提醒、怪物箱已滿、底部「主選單」「怪物」以外的分頁、別人的帳號、別的 App。
+進化頁的「一鍵育成開始」預設不能點；使用者要求進化時，啟動前加 MS_BOX_EVOLVE=1 才開（同 msctl/box_care.py）。
 第一次點擊前會寫整理標記（devlock.care_mark）：這支程式當掉後，別的腳本也拿不到這台；重開這支要先回主選單 quit 才會清掉。
 這支工具不知道角色和素材對不對：素材清單、確認框都要由人看到底。"""
 import os
@@ -61,17 +63,7 @@ def owner_ok(name: str, items: List[Dict[str, Any]]) -> bool:
     return any(NAME[name].fullmatch(word(i["text"])) for i in items if 0 <= i["x"] < 0.35 and y0 <= i["y"] <= y1)
 
 
-def search_close(small: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """怪物箱清單搜尋列的「關閉」（真圖 fixed_care/main16pm_box_list）：標題是「怪物箱」、右下有「數量／上限」、
-    「關閉」和搜尋欄同一排，三樣都剛好一個才算。它只會收起搜尋列，不是確認框的按鈕。"""
-    pick = lambda f: [i for i in small if f(i)]
-    title = pick(lambda i: word(i["text"]) == "怪物箱" and i["x"] < 0.4 and 0.15 < i["y"] < 0.22)
-    box = pick(lambda i: word(i["text"]) == "用怪物名稱搜尋" and i["x"] < 0.4)
-    count = pick(lambda i: re.fullmatch(r"\d{2,4}/\d{3,4}", C.norm(i["text"])) and i["x"] > 0.6 and i["y"] > 0.8)
-    close = pick(lambda i: word(i["text"]) == "關閉")
-    if len(title) == len(box) == len(count) == len(close) == 1 and close[0]["x"] > 0.75 and abs(close[0]["y"] - box[0]["y"]) < 0.012:
-        return close[0]
-    return None
+search_close = B.search_close      # 怪物箱搜尋列的「關閉」（2026-12-22 搬到 box_care，兩支共用）
 
 
 def asking(small: List[Dict[str, Any]]) -> bool:
@@ -119,8 +111,9 @@ def at_point(it: List[Dict[str, Any]], x: float, sy: float, label: str) -> str:
     return f"旁邊的字太近，分不出是不是「{label}」" if other and other[0] - near[0][0] < 0.012 else ""
 
 
-def blocked(name: str, items: List[Dict[str, Any]], x: float, y: float, label: str, force: bool, seen_owner: bool) -> str:
-    """不能點的原因；可以點回空字串。seen_owner：這次啟動後看過自己的帳號名字（怪物詳細頁沒有名字列）。"""
+def blocked(name: str, items: List[Dict[str, Any]], x: float, y: float, label: str, force: bool, seen_owner: bool, mode: str = "") -> str:
+    """不能點的原因；可以點回空字串。seen_owner：這次啟動後看過自己的帳號名字（怪物詳細頁沒有名字列）。
+    mode：這張圖的怪物箱模式（B.box_mode，用原始座標＋裁好的圖判斷）；沒給就當看不出來，新版怪物箱不能點。"""
     it, sy, scr = small_items(name, items), to_small(name, y), C.classify(items)
     if not (0 <= x <= 1 and 0 <= y <= 1) or (label != "-" and not word(label)):
         return "座標或按鈕字不對"
@@ -134,7 +127,7 @@ def blocked(name: str, items: List[Dict[str, Any]], x: float, y: float, label: s
         return "左上角不是自己的帳號名字"
     if scr == "home" and not (sy >= B.TAB_Y and label in B.TABS):
         return "主選單只准點底部的「主選單」「怪物」"
-    why = B.refuse(it, x, sy, force)
+    why = B.refuse(it, x, sy, force, mode)
     if why:
         return why
     if sy < 0.147 and not (B.is_detail(it) and x < 0.14):
@@ -181,7 +174,8 @@ def changed(name: str, old: Dict[str, Any], new: Dict[str, Any], label: str = ""
     body = lambda s: {word(i["text"]) for i in small_items(name, s["items"]) if B.TOP_Y < i["y"] < B.TAB_Y and len(word(i["text"])) >= 2}
     if C.classify(new["items"]) == "home":
         return ""
-    strict = is_ask(name, old) or is_ask(name, new) or (any(w in word(label) for w in SPEND) and word(label) not in NAV)
+    nav = word(label) in NAV or (word(label) == "育成" and B.team_page(small_items(name, new["items"])))      # 編組頁上面的「育成」只是切回怪物箱
+    strict = is_ask(name, old) or is_ask(name, new) or (any(w in word(label) for w in SPEND) and not nav)
     if is_ask(name, old) != is_ask(name, new):
         return "確認框出現或不見了"
     why = text_diff(name, old, new) if strict else ""
@@ -294,7 +288,7 @@ class Care:
         elif w[0] in ("tap", "tap!") and len(w) >= 6:
             x, y, label = float(w[2]), float(w[3]), w[4]
             new = self.check(w[1], label)
-            why = blocked(self.name, new["items"], x, y, label, w[0] == "tap!", self.seen_owner)
+            why = blocked(self.name, new["items"], x, y, label, w[0] == "tap!", self.seen_owner, B.box_mode(new["img"], new["items"]))
             if why:
                 raise RuntimeError(f"不能點：{why}")
             self.send(lambda: self.dev.tap(x, y, f"整理：{label} {' '.join(w[5:])}"))
@@ -308,7 +302,7 @@ class Care:
             it = small_items(self.name, new["items"])
             why = ("左上角不是自己的帳號名字" if not owner_ok(self.name, new["items"]) else "") or (
                 "有確認框" if is_ask(self.name, new) else "") or (
-                "主選單不能滑" if C.classify(new["items"]) == "home" else "") or B.refuse(it, x1, to_small(self.name, y1), False)
+                "主選單不能滑" if C.classify(new["items"]) == "home" else "") or B.refuse(it, x1, to_small(self.name, y1), False, B.box_mode(new["img"], new["items"]))
             if why:
                 raise RuntimeError(f"不能滑：{why}")
             self.send(lambda: self.dev.drag((x1, y1), (x2, y2), 500, f"整理：{' '.join(w[6:])}"))

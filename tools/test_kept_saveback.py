@@ -27,8 +27,9 @@ import no_phone  # noqa: E402
 no_phone.install()
 import msctl as M  # noqa: E402
 # 2026-12-16 iPhone XS 取代 iPhone 7：msctl.PHONES 只有現役的 iphone8、iphonexs（iphone7 在 RETIRED_PHONES），下面的篩選只是保險；
-# iphonexs 的 find_data10 關掉（建立 Phone("iphonexs") 才不會真的 ssh 去找遊戲容器；測試不連手機）
+# 兩台的 find_data10 都關掉（用到 data10 才不會真的 ssh 去找遊戲容器；2026-12-22 起 iPhone 8 也是動態找；測試不連手機）
 M.PHONES = {_h: dict(_p, find_data10=False) for _h, _p in M.PHONES.items() if _h in ("iphone8", "iphonexs")}
+M.DEFAULT.data10 = M.PHONES[M.HOST]["data10"]      # import msctl 時就建好的那台（預設 iPhone 8），上面改 PHONES 影響不到它
 import devlock  # noqa: E402
 
 assert os.path.dirname(os.path.abspath(M.__file__)) == os.path.abspath(MSCTL_DIR), M.__file__

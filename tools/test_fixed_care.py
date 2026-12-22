@@ -137,10 +137,49 @@ for what, it in (("「關閉」不在搜尋欄那一排", [dict(i, y=0.6) if i i
 # xs_1216/box_list、box_list_scrolled 是 iPhone XS 真實怪物箱清單（搜尋列開著，12/16 截圖），本來就該套用；
 # 同資料夾的篩選框、進化確認、詳細頁、強化、守護獸都不能套用（由這個全掃描擋）
 _list = ["box/iphone7_box_list.vision.json", "fixed_care/main16pm_box_list.vision.json", "fixed_care/main16pm_box_list2.vision.json",
+         # 2026-12-22 新版怪物箱（搜尋列常駐）；MENU 視窗那張後面也是同一頁，文字條件一樣成立，靠按鈕底色變暗擋（下面另外測）
+         "ui_1222/ipad_box_list_cropped.vision.json", "ui_1222/ipad_box_list_portrait.vision.json", "ui_1222/ipad_box_menu_cropped.vision.json", "ui_1222/iphone8_box_list.vision.json", "ui_1222/iphone8_box_menu.vision.json",
          "xs_1216/box_list.vision.json", "xs_1216/box_list_scrolled.vision.json"]
 _hit = [os.path.relpath(p, FX) for p in sorted(glob.glob(os.path.join(FX, "**", "*.vision.json"), recursive=True))
         if isinstance(load(os.path.relpath(p, FX)), list) and FC.search_close(FC.small_items(M if "main16pm" in p else "ipad", load(os.path.relpath(p, FX))))]
 check("其他真實畫面都不會套用（只有怪物箱清單）", _hit in (_list[1:], _list), _hit)
+
+# ---------- 2026-12-22 新版（33.2.0）：「怪物」分頁直接進怪物箱（真圖：直放 iPad，已裁出遊戲直條、換算成遊戲座標） ----------
+def real(n):
+    return load(f"ui_1222/{n}.vision.json"), Image.open(os.path.join(FX, "ui_1222", n + ".jpg")).convert("RGB")
+
+
+IP = lambda items, x, y, label="-", mode="", force=False: FC.blocked("ipad", items, x, y, label, force, True, mode)
+i_home, i_box, i_menu, i_team, i_enh = (real(f"ipad_{n}_cropped") for n in ("home", "box_list", "box_menu", "team_edit", "enhance"))
+mode_of = lambda s_: FC.B.box_mode(s_[1], s_[0])
+check("iPad 新版：主選單、怪物箱、強化頁都認得副帳", all(FC.owner_ok("ipad", s_[0]) for s_ in (i_home, i_box, i_menu, i_team, i_enh)))
+tab_ = next(i for i in i_home[0] if i["text"] == "怪物" and i["y"] > 0.9)
+check("iPad 新版主選單：可以點「怪物」分頁", IP(i_home[0], tab_["x"], tab_["y"], "怪物") == "", IP(i_home[0], tab_["x"], tab_["y"], "怪物"))
+IPAD_CARDS = ((0.13, 0.38), (0.5, 0.58), (0.87, 0.48))
+check("iPad 新版怪物箱：搜尋列的「關閉」不算確認框", not FC.is_ask("ipad", {"items": i_box[0]}))
+check("iPad 新版怪物箱：育成模式可以點怪物", mode_of(i_box) == "育成" and all(IP(i_box[0], x, y, "-", mode_of(i_box)) == "" for x, y in IPAD_CARDS),
+      [IP(i_box[0], x, y, "-", mode_of(i_box)) for x, y in IPAD_CARDS])
+check("iPad 新版怪物箱：不知道模式、別的模式都不能點", all(IP(i_box[0], x, y, "-", m_, f_) for x, y in IPAD_CARDS for m_ in ("", "編組", "出售") for f_ in (False, True)))
+for lab, x in (("出售", 0.664), ("編組", 0.409), ("MENU", 0.869), ("育成", 0.155)):
+    check(f"iPad 新版怪物箱：上面那排的「{lab}」不能點", bool(IP(i_box[0], x, 0.2235, lab, "育成", True)) and bool(IP(i_box[0], x, 0.2235, "-", "育成", True)))
+check("iPad 新版怪物箱：底部「商店」「轉蛋」照舊不能點", all(IP(i_box[0], x, 0.985, lab, "育成", True) for lab, x in (("商店", 0.419), ("轉蛋", 0.583))))
+for msg in ("確定要出售嗎？", "要合成嗎？", "使用寶珠3個補足"):
+    it = i_box[0] + [T(msg, 0.5, 0.45), T("是", 0.3, 0.6), T("否", 0.7, 0.6)]
+    check(f"iPad 新版怪物箱跳出「{msg}」（手動加）：怪物不能點、照確認框處理", FC.is_ask("ipad", {"items": it}) and all(IP(it, x, y, "-", "育成", True) for x, y in IPAD_CARDS))
+check("iPad 新版怪物箱跳出出售確認（手動加）：「是」不能點、「否」可以",
+      bool(IP(i_box[0] + [T("確定要出售嗎？", 0.5, 0.45), T("是", 0.3, 0.6), T("否", 0.7, 0.6)], 0.3, 0.6, "是", "育成", True))
+      and IP(i_box[0] + [T("確定要出售嗎？", 0.5, 0.45), T("是", 0.3, 0.6), T("否", 0.7, 0.6)], 0.7, 0.6, "否", "育成", True) == "")
+check("iPad MENU 視窗（真圖）：看不出模式、裡面後面都不能點", mode_of(i_menu) == "" and all(
+    IP(i_menu[0], x, y, "-", mode_of(i_menu), f_) for f_ in (False, True) for x, y in (*IPAD_CARDS, (0.3, 0.38), (0.72, 0.38), (0.25, 0.52), (0.5, 0.63))))
+check("iPad 編組頁（真圖）：模式是「編組」；只准點上面那顆「育成」和底部分頁", mode_of(i_team) == "編組" and IP(i_team[0], 0.1566, 0.222, "育成", "編組") == ""
+      and all(IP(i_team[0], i["x"], i["y"], lab_, "編組", f_) for i in i_team[0] for lab_ in (i["text"], "-") for f_ in (False, True)
+              if FC.B.TOP_Y <= i["y"] < FC.B.TAB_Y and not (FC.word(i["text"]) == "育成" and i["y"] < 0.3)),
+      [(i["text"], i["y"]) for i in i_team[0] if not IP(i_team[0], i["x"], i["y"], i["text"], "編組", True)])
+i_ev = real("iphone8_evolve")
+ev_ = [dict(i, text="K2") if i["text"] == "A28" else i for i in i_ev[0]] + [T("K2", 0.1, 0.062)]        # 改過：iPhone 8 的真圖換成副帳名字
+check("進化頁（iPhone 8 真圖改名字）：「一鍵育成開始」不能點", all(IP(ev_, 0.493, 0.865, lab_, "", f_) for lab_ in ("一鍵育成開始", "-") for f_ in (False, True)))
+r_ = [IP(i_enh[0], i["x"], i["y"], i["text"]) for i in i_enh[0] if i["text"] in ("強化素材", "開始強化")]
+check("iPad 強化頁（真圖）：看過截圖後照舊可以點「強化素材」「開始強化」（圖要細比）", r_ == ["", ""] and "開始強化" not in FC.NAV, r_)
 
 # ---------- 按鈕字、確認框 ----------
 fuse = head + [T("要將這些怪物合成嗎？", 0.5, 0.40), T("取消", 0.3, 0.60), T("OK", 0.7, 0.60)]
@@ -418,6 +457,62 @@ def serve(c, *steps):
     except KeyboardInterrupt:
         return "還在等"
 
+
+# 新版：主選單 →「怪物」分頁直接進怪物箱 → 點怪物（真圖走完 Care.run；圖要帶進去判斷模式）
+def care_ipad(shots):
+    DL.care_clear("ipad")
+    d_ = Dev(shots)
+    d_.tap = lambda x, y, why: d_.sent.append(why)
+    return FC.Care("ipad", tempfile.mkdtemp(dir=TMP), d_, SAY), d_
+
+
+c, d = care_ipad([i_home, i_home, i_box])
+c.run("shot")
+e1 = err(c, f"tap {c.token} {tab_['x']:.3f} {tab_['y']:.3f} 怪物 進怪物箱")
+e2 = err(c, f"tap {c.token} 0.13 0.38 - 第一隻")
+check("iPad 新版：主選單點「怪物」→ 直接在怪物箱點怪物，兩下都送出", (e1, e2, len(d.sent)) == ("", "", 2), (e1, e2, d.sent))
+c, d = care_ipad([i_box])
+c.run("shot")
+check("iPad 新版怪物箱：可以捲清單", err(c, f"drag {c.token} 0.5 0.75 0.5 0.45 捲") == "" and len(d.sent) == 1, LOG[-2:])
+c, d = care_ipad([i_box, i_menu])
+c.run("shot")
+e1 = err(c, f"tap {c.token} 0.13 0.38 - 第一隻")
+check("iPad 新版：送出前跳出 MENU 視窗 → 不點", e1 and not d.sent, e1)
+twinkle = i_team[1].copy()
+twinkle.paste((250, 240, 120), (300, 500, 312, 512))          # 改過：背景有小地方在閃
+c, d = care_ipad([i_team, (i_team[0], twinkle), i_box])
+c.run("shot")
+e1 = err(c, f"tap {c.token} 0.1566 0.222 育成 切回育成")
+check("iPad 編組頁：可以點上面的「育成」切回去（只是分頁，不用細比）", e1 == "" and len(d.sent) == 1, e1)
+c, d = care_ipad([i_team])
+c.run("shot")
+e1 = err(c, f"tap! {c.token} 0.5 0.8 重置 x")
+check("iPad 編組頁：「重置」不點", e1 and not d.sent, e1)
+c, d = care_ipad([i_menu])
+c.run("shot")
+e1, tk2 = err(c, f"tap! {c.token} 0.13 0.38 - 第一隻"), err(c, "shot")
+e2 = err(c, f"drag {c.token} 0.5 0.75 0.5 0.45 捲")
+check("iPad 新版 MENU 視窗開著：不點、不滑", "不能點" in e1 and "不能滑" in e2 and not d.sent, (e1, e2))
+DL.care_clear("ipad")
+
+
+# 直放 iPad 的整張截圖走真的裝置層（換成橫放規格 → 辨識）和 Care.grab（照 dev.rect 裁圖）：裁出來的位置要對得上，才看得出模式
+class Shot:
+    def get_screenshot_image(self):
+        im = Image.open(os.path.join(FX, "ui_1222", "ipad_box_list_portrait.jpg"))
+        im.load()
+        return im
+
+
+import threading  # noqa: E402
+rd = object.__new__(FC.D.IphoneUseDevice)
+FC.D.Device.__init__(rd, "ipad", lambda m: None)
+rd.c, rd.lock = Shot(), threading.Lock()
+c = FC.Care("ipad", tempfile.mkdtemp(dir=TMP), rd, SAY)
+s_ = c.grab()
+check("iPad 直放整張圖：走裝置層和 grab 之後，看得出育成模式、認得副帳、可以點怪物",
+      mode_of((s_["items"], s_["img"])) == "育成" and c.seen_owner and all(IP(s_["items"], x, y, "-", "育成") == "" for x, y in IPAD_CARDS),
+      (s_["img"].size, mode_of((s_["items"], s_["img"])), c.seen_owner, [IP(s_["items"], x, y, "-", "育成") for x, y in IPAD_CARDS]))
 
 c, d = care([(home, P0)])
 r = serve(c, {1: b"shot\xe4\xb8"}, {2: "shot\nshot\n"}, {3: ""}, {4: "fuse\n"}, {5: "tap #1 x y OK z\n"}, {6: "shot\n"}, {7: "quit\n"})
