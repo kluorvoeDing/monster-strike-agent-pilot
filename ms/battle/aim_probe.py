@@ -132,7 +132,9 @@ class Prober:
         if have:
             self.n = 0
             q = eyes.pos.get(k)
-            if (verify and self.tries == 0 and VERIFIED.get(dev.name, 0) < VERIFY_MAX and q and q[2] == eyes.seen_t
+            from ms.core import devices as D
+            again = dev.name not in PASSED or D.aim_probe_test(dev.name)      # iPad、主手機平常也要先驗：過一次就夠，不每場多花時間
+            if (verify and again and self.tries == 0 and VERIFIED.get(dev.name, 0) < VERIFY_MAX and q and q[2] == eyes.seen_t
                     and q[3] not in BE.GUESS_SRC and now - self.start <= late and not self._armed(eyes, k)):
                 others = self._others(eyes, k)
                 if len(others) >= 2:

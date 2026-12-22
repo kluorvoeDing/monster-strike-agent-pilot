@@ -258,6 +258,12 @@ for k in ("MS_AIM_PROBE", "MS_AIM_PROBE_DEV"):
     os.environ.pop(k)
 
 
+d, p1, p2, _ = dev()
+n0 = len([f for f in os.listdir(os.path.join(D.SHOT_DIR, "ipad")) if f.endswith("_probe.mp4")])
+fr, info = d.aim_probe(p1, p2, "")
+check("平常（沒設 MS_AIM_PROBE）讀到箭頭：錄影檔刪掉、不留", info["mode"] == "ok" and not os.path.exists(d.c.out)
+      and len([f for f in os.listdir(os.path.join(D.SHOT_DIR, "ipad")) if f.endswith("_probe.mp4")]) == n0, info)
+
 films = lambda: [f for x in ("ipad", "main16pm") if os.path.isdir(os.path.join(D.SHOT_DIR, x)) for f in os.listdir(os.path.join(D.SHOT_DIR, x)) if f.endswith("_probe.mp4")]
 
 
@@ -327,7 +333,13 @@ fail("錄影期間轉了方向（座標是舊的）", "skip", 0, prep=lambda d: 
 fail("沒有截圖可以對", "skip", 0, stops=0, prep=lambda d: setattr(d, "last_png", os.path.join(TMP, "nope.png")))
 d, info = fail("影片和截圖對不起來（方向不明）：碰過螢幕、只是沒有結果", "capture", 1,
                prep=lambda d: Image.fromarray(np.random.default_rng(1).integers(0, 255, (838, 1200, 3), "u1")).save(d.last_png))
-check("　錄影檔留著查", any(f.endswith("_probe.mp4") for f in os.listdir(os.path.join(D.SHOT_DIR, "ipad"))) and info.get("up_t"))
+check("　平常：看不懂的錄影也刪掉（可能錄到別的 App）", not os.path.exists(d.c.out) and len(films()) == 1 and info.get("up_t"), films())
+os.environ["MS_AIM_PROBE"], os.environ["MS_AIM_PROBE_DEV"] = "verify", "iphone8"
+check("只點名 iPhone 8 驗證：iPad 照平常，不留檔、不驗滿 4 次", not D.aim_probe_test("ipad") and D.aim_probe_test("iphone8") and D.aim_probe_mode("ipad") == "verify")
+os.environ["MS_AIM_PROBE_DEV"] = "ipad"
+d, info = fail("實機驗證時看不懂", "capture", 1, prep=lambda d: Image.fromarray(np.random.default_rng(1).integers(0, 255, (838, 1200, 3), "u1")).save(d.last_png))
+check("　實機驗證：看不懂的錄影留著查", not os.path.exists(d.c.out) and len(films()) == 2, films())
+os.environ.pop("MS_AIM_PROBE"), os.environ.pop("MS_AIM_PROBE_DEV")
 d, p1, p2, _ = dev(stop=True)
 fr, info = d.aim_probe(p1, p2, "")
 check("停錄影失敗 → 保險程式沒有收到 done（管線關掉，它會去停）、沒有圖", info["mode"] == "capture" and d.guards[0].got == b"" and d.guards[0].closed, (info, d.guards[0].got))
@@ -427,7 +439,10 @@ print("— 4. 開關 —")
 modes = lambda **env: (os.environ.update(env), {n: D.aim_probe_mode(n) for n in ("iphone8", "iphonexs", "ipad", "main16pm")},
                        [os.environ.pop(k, None) for k in ("MS_AIM_PROBE", "MS_AIM_PROBE_DEV")])[1]
 DEF = modes()
-check("預設：iPad、主手機關", DEF["ipad"] == DEF["main16pm"] == "" and D.AIM_PROBE["ipad"] is D.AIM_PROBE["main16pm"] is False, DEF)
+check("預設：四台都開；iPad、主手機一律先驗", DEF == {"iphone8": "1", "iphonexs": "1", "ipad": "verify", "main16pm": "verify"}, DEF)
+D.AIM_PROBE.update(ipad=False, main16pm=False)                    # 以下測「關著」的時候
+DEF = modes()
+check("表裡關掉就是關", DEF["ipad"] == DEF["main16pm"] == "", DEF)
 check("只設 MS_AIM_PROBE：越獄機照舊；iPad、主手機不會跟著開", modes(MS_AIM_PROBE="verify") == {"iphone8": "verify", "iphonexs": "verify", "ipad": "", "main16pm": ""})
 check("MS_AIM_PROBE_DEV=ipad：只有 iPad 驗證，其他照預設", modes(MS_AIM_PROBE="verify", MS_AIM_PROBE_DEV="ipad") == dict(DEF, ipad="verify"))
 _on = D.AIM_PROBE["iphone8"]
@@ -523,6 +538,16 @@ d.c.app = "Safari"
 _look = Eyes.look
 Eyes.look = lambda self, t: (_look(self, t), self.pos.__setitem__(1, (0.5, 0.5, t, "球號", 1)))[0]        # 看得到自己的球
 e, out = play(d, looks=4, mode="verify")
+_v = (len(drags(d)), [s for s, _ in out], list(LOG))
+AP.VERIFIED.clear()
+d2, *_r = dev("ipad直放", "134538_006")
+play(d2, looks=4, mode="1")
+check("平常：這次執行驗過一次之後，看得到球就不再探測", not drags(d2) and not d2.c.calls, (d2.c.calls, LOG))
+AP.VERIFIED.clear()
+d3, *_r = dev("ipad直放", "134538_006")
+play(d3, looks=4, mode="1", passed=False)
+check("平常：還沒驗過，看得到球時先探測一次來驗", len(drags(d3)) == 1, (d3.c.calls, LOG))
+LOG[:] = _v[2]
 Eyes.look = _look
 check("verify 沒送出：先看新的一張（wait），下一張才照一般流程發射", not drags(d) and [s for s, _ in out] == ["wait", "wait", "", ""] and any("沒有送出" in m for m in LOG), (out, LOG))
 d, *_r = dev("ipad直放", "134538_006", drag=RuntimeError("x"))

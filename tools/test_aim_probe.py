@@ -214,11 +214,12 @@ quiet("別的球還在動", hook=moving)
 quiet("這一回合開始太久（剩下時間不夠）", hook=lambda i, e, d, m: setattr(e, "turn_t", NOW[0] - 25))
 quiet("SS 已啟動", hook=lambda i, e, d, m: setattr(e, "hud", types.SimpleNamespace(ss=lambda k: "armed", active_slot=lambda: 3)))
 _real = D.AIM_PROBE.copy()
-check("主手機、iPad 預設關（只設環境變數 MS_AIM_PROBE 也一樣；點名才開，見 test_aim_film）", not any((os.environ.__setitem__("MS_AIM_PROBE", "1"), D.aim_probe_on(n))[1] for n in ("main16pm", "ipad")))
+D.AIM_PROBE.update(ipad=False, main16pm=False)
+check("主手機、iPad 在表裡關掉時，只設環境變數 MS_AIM_PROBE 不會打開（點名才開，見 test_aim_film）", not any((os.environ.__setitem__("MS_AIM_PROBE", "1"), D.aim_probe_on(n))[1] for n in ("main16pm", "ipad")))
 os.environ["MS_AIM_PROBE"] = "yes"
 check("環境變數要正好是 1", not D.aim_probe_on("iphone8"))
 os.environ.pop("MS_AIM_PROBE")
-check("預設只開實機驗過的 iPhone 8、XS（2026-12-22 各 4 次）", DEFAULT_ON == {"iphone8", "iphonexs"}, str(DEFAULT_ON))
+check("預設只開實機驗過的（iPhone 8、XS 2026-12-22；iPad、主手機 2026-12-23）", DEFAULT_ON == {"iphone8", "iphonexs", "ipad", "main16pm"}, str(DEFAULT_ON))
 
 
 def after(fn):

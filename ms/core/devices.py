@@ -217,20 +217,30 @@ JB_STEP_EXTRA_MS = 0.35
 # 找不到自己的球時「拉弓不放手、看箭頭」（ms/battle/aim_probe.py，2026-12-22）：手機上要有 ~/bin/aimprobe（msctl/src/aimprobe.c）。
 # 「手指移回起點放手＝取消、不發射」2026-12-22 實機驗過：iPhone 8、XS 各 4 次都沒射出去，球心誤差 1～4 u。實機驗過的那一台才能是 True；測試時用環境變數 MS_AIM_PROBE：
 # "1"＝找不到球才探測；"verify"＝看得到球時也探測（一次執行最多 aim_probe.VERIFY_MAX 次），拿球號的位置核對、確認球沒射出去。
-# iPad、主手機沒有 aimprobe，改用錄影＋一次多點拖曳（IphoneUseDevice.aim_probe、ms/battle/aim_film.py）：**沒有實機驗過**，
-# 只設 MS_AIM_PROBE 不會打開它們，要在 MS_AIM_PROBE_DEV 點名。
+# iPad、主手機沒有 aimprobe，改用錄影＋一次多點拖曳（IphoneUseDevice.aim_probe、ms/battle/aim_film.py）：
+# 2026-12-23 刷羈絆實機驗過（iPad 2 次、主手機 1 次，誤差 1～3 u，都沒射出去）。每次執行仍要先驗過一次（aim_probe_mode）；環境變數要用 MS_AIM_PROBE_DEV 點名才會套到它們。
 # MS_AIM_PROBE_DEV="ipad"（逗號分隔）：環境變數只對點名的裝置生效，其他裝置照 AIM_PROBE 的預設。例：MS_AIM_PROBE=verify MS_AIM_PROBE_DEV=ipad
-AIM_PROBE = {"iphone8": True, "iphonexs": True, "ipad": False, "main16pm": False}
+AIM_PROBE = {"iphone8": True, "iphonexs": True, "ipad": True, "main16pm": True}
 AIM_PROBE_NAMED = ("ipad", "main16pm")
+
+
+def _aim_probe_env(name: str) -> str:
+    """環境變數有沒有指定這台的模式：""＝沒有、"1"、"verify"。"""
+    env = os.environ.get("MS_AIM_PROBE", "")
+    devs = [d.strip() for d in os.environ.get("MS_AIM_PROBE_DEV", "").split(",") if d.strip()]
+    return env if env in ("1", "verify") and (name in devs if devs else name not in AIM_PROBE_NAMED) else ""
+
+
+def aim_probe_test(name: str) -> bool:
+    """這台正在做實機驗證（環境變數指定 verify）：驗滿 VERIFY_MAX 次、錄影留著查。平常用的時候兩樣都不做。"""
+    return _aim_probe_env(name) == "verify"
 
 
 def aim_probe_mode(name: str) -> str:
     """這台的探測模式：""＝關、"1"＝找不到自己的球才探測、"verify"＝看得到也探測來核對。"""
     if name not in AIM_PROBE:
         return ""
-    env = os.environ.get("MS_AIM_PROBE", "")
-    devs = [d.strip() for d in os.environ.get("MS_AIM_PROBE_DEV", "").split(",") if d.strip()]
-    on = env if env in ("1", "verify") and (name in devs if devs else name not in AIM_PROBE_NAMED) else "1" if AIM_PROBE[name] else ""
+    on = _aim_probe_env(name) or ("1" if AIM_PROBE[name] else "")
     # 錄影分不出「回起點才放手」和「在終點就放手」（箭頭都會消失）：iPad、主手機每次執行都要先在看得到自己球時驗過一次，才准拿箭頭的位置發射
     return "verify" if on and name in AIM_PROBE_NAMED else on
 
@@ -1081,7 +1091,7 @@ class IphoneUseDevice(Device):
         self._upright(img).save(png)
         return {"png": png, "t0": t0, "t1": t1, "cap": None}
 
-    # ---- 拉弓看箭頭（ms/battle/aim_probe.py；預設關，見 aim_probe_mode）----
+    # ---- 拉弓看箭頭（ms/battle/aim_probe.py；開關見 aim_probe_mode）----
     aim_probe_late_s = 14.0      # 這一回合開始超過這麼久就不探測：探測約 5 秒＋確認約 3 秒＋選路線、發射約 2 秒，30 秒內要做完（越獄機 18 秒）
 
     def _record(self, action: str) -> str:
@@ -1215,7 +1225,7 @@ class IphoneUseDevice(Device):
             if not judge:                               # 沒拉（可能就是切到別的 App 了）、或腳本要結束：這段一定刪
                 self._drop_film(path, keep=False)
         if sent != "ok":
-            self._drop_film(path, keep=True)
+            self._drop_film(path, keep=aim_probe_test(self.name))
             return no("unknown", text)
         try:
             if not path:
@@ -1225,7 +1235,7 @@ class IphoneUseDevice(Device):
         except Exception as e:
             four, how, say = None, f"{type(e).__name__}", str(e)
         self.log(f"[{self.name}] 錄影 {how}；{say}")
-        self._drop_film(path, keep=not four or aim_probe_mode(self.name) == "verify")
+        self._drop_film(path, keep=aim_probe_test(self.name))      # 平常一律刪：拉弓途中可能切到別的 App（日常用機）
         return (four, {"mode": "ok", "up_t": up, "film": f"{how}；{say}"}) if four else ([], {"mode": "capture", "err": say[-200:], "up_t": up})
 
     @staticmethod
@@ -1240,7 +1250,7 @@ class IphoneUseDevice(Device):
             pass
 
     def _drop_film(self, path: str, keep: bool) -> None:
-        """自己這次錄的檔：驗證模式、沒看懂的留到 .debug_captures/bond/<裝置>/*_probe.mp4，其他刪掉（iPad、主手機是日常用機，不留錄影）。"""
+        """自己這次錄的檔：實機驗證（aim_probe_test）時留到 .debug_captures/bond/<裝置>/*_probe.mp4，其他刪掉（iPad、主手機是日常用機，不留錄影）。"""
         if not path:
             return
         try:

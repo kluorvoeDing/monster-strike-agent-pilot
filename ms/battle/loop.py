@@ -491,7 +491,7 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
                         balls = eyes.ready(fired_t, AIM_FRESH_S, again)
                 except Exception as e:
                     log_(f"[{dev.name}] 放大辨識失敗：{e}")
-            if not semi_fn and not again:            # 還是找不到自己的球：拉弓看箭頭（ms/battle/aim_probe.py；預設關，關著時什麼都不做）
+            if not semi_fn and not again:            # 還是找不到自己的球：拉弓看箭頭（ms/battle/aim_probe.py；關著時什麼都不做）
                 st = AP.step(dev, eyes, slot, slot in balls, log_)
                 if st == "fired":                    # 可能射出去了：當成拉過這一顆
                     eyes.fired(slot, AP.fired_at(eyes))

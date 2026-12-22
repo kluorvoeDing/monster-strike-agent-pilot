@@ -45,7 +45,7 @@ import account_runner as R  # noqa: E402   結束註記、離開紀錄（和其�
 from ms.core import cli as CLI  # noqa: E402
 from bond_devices import open_device, Device, MSCTL_DIR, TEAM_NAME_Y  # noqa: E402
 from ms.battle.loop import AIM_FRESH_S, deck_slot, elim_used, pos_note, real_seen  # noqa: E402
-from ms.battle import aim_probe as AP  # noqa: E402   找不到自己的球：拉弓看箭頭（預設關）
+from ms.battle import aim_probe as AP  # noqa: E402   找不到自己的球：拉弓看箭頭
 from ms.battle import gauge as GA  # noqa: E402
 from ms.battle import smart as SM  # noqa: E402   智慧戰術（單人、連線、刷羈絆共用）
 from ms.battle import ss as SSM  # noqa: E402   全自動 Strike Shot（所有戰鬥腳本共用）
@@ -639,7 +639,7 @@ def shoot(dev: Device, items: List[Dict[str, Any]], mem: Dict[str, Any], slots: 
         balls = {**own(True), **shared_balls(dev.name, eyes.turn_t), **own(False)}
     asp = dev.aspect()
     if not again:
-        # 還是找不到自己的球：拉弓看箭頭（預設關）。還沒認出自己是第幾顆（用設定槽位、候選）時不探測，不能在別人的回合拉
+        # 還是找不到自己的球：拉弓看箭頭。還沒認出自己是第幾顆（用設定槽位、候選）時不探測，不能在別人的回合拉
         st = AP.step(dev, eyes, me, me in balls, log, sure=not mem.get("slots_guess", True))
         if st == "fired":                # 可能射出去了：當成拉過這一顆，不重拉
             eyes.fired(me, AP.fired_at(eyes))

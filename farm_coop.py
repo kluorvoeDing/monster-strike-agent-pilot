@@ -45,7 +45,7 @@ from ms.core import cli as CLI  # noqa: E402
 from ms.battle import loop as F  # noqa: E402   共用戰鬥 helper（RoundFailed、deck_slot、AIM_FRESH_S、pull_deg；原本借 farm_training）
 import shot_log  # noqa: E402
 import tactics as TC  # noqa: E402
-from ms.battle import aim_probe as AP  # noqa: E402   找不到自己的球：拉弓看箭頭（預設關）
+from ms.battle import aim_probe as AP  # noqa: E402   找不到自己的球：拉弓看箭頭
 from ms.battle import smart as SM  # noqa: E402
 from ms.battle import ss as SSM  # noqa: E402   全自動 Strike Shot（所有戰鬥腳本共用）
 from ms.battle import gauge as GA  # noqa: E402   聚能：每台的總按壓、放手後驗證 FANTASTIC
@@ -972,7 +972,7 @@ def _play_round(dev: Any, acc: Dict[str, Any], key: str, mem: Dict[str, Any], re
                     balls = turn_balls(dev.name, eyes, seen_now, t_cap, since)
                 except Exception as e:
                     log(f"[{dev.name}] 放大辨識失敗：{e}")
-            if not again:                            # 還是找不到自己的球：拉弓看箭頭（預設關）；隊友互報推出來的回合（via）不探測
+            if not again:                            # 還是找不到自己的球：拉弓看箭頭；隊友互報推出來的回合（via）不探測
                 st = AP.step(dev, eyes, turn, turn in balls, log, sure=not via)
                 if st == "fired":                    # 可能射出去了：當成拉過這一顆，不重拉
                     last_shot, shot_slot = time.time(), turn
