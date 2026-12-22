@@ -143,12 +143,13 @@ def bonus_subtitle(items: List[Item]) -> Optional[Item]:
 
 
 HELPER_KINDS = {"貫通": "pierce", "反射": "bounce"}
+RANK = re.compile(r"^階級[:：]*\d")     # 別人的幫手那一列的「階級：N」。冒號偶爾讀成兩個（helper_fold_1222/ipad_fold1「階級：：780」）
 
 
 def helper_kind(items: List[Item], rank: Item) -> str:
     """幫手列的球型：同一列「階級：N」下面、下一位的「階級」上面、左半邊的「貫通／反射」（2026-12-05，幫手頁真實畫面）。
     讀不到或同一列有兩個就回 ""（當不知道）。"""
-    below = [i["y"] for i in items if re.match(r"^階級[:：]?\s*\d", norm(i["text"])) and i["y"] > rank["y"] + 0.02]
+    below = [i["y"] for i in items if RANK.match(norm(i["text"])) and i["y"] > rank["y"] + 0.02]
     y1 = min(min(below), rank["y"] + 0.12) if below else rank["y"] + 0.12     # 最多到下面 0.12：自己掛的幫手（沒有階級）在正下方時不算進來
     hit = {HELPER_KINDS[norm(i["text"])] for i in items
            if norm(i["text"]) in HELPER_KINDS and i["x"] < 0.45 and rank["y"] < i["y"] < y1}
@@ -158,25 +159,43 @@ def helper_kind(items: List[Item], rank: Item) -> str:
 # 幫手的點擊 y（階級＋0.035）不能到這條線以下的裝置：XS 底部分頁圖示在 y 0.909（common.TAB_BAR），被分頁蓋住一半的幫手
 # （2026-12-16 xs_1216/event_helper_scrolled「已過關怪物」的「階級：86」y 0.976）點下去會夾到 0.90、點到分頁。其他裝置照舊（不檢查）
 HELPER_TAP_MAX = {"iphonexs": 0.88}
+# 新版幫手頁（2026-12-22，helper_fold_1222、xs_1216）改用這組：下方多了浮動的「已過關怪物」鈕（x 0.245～0.753，點擊的 x 0.45 在裡面；
+# y iPhone 8 0.862～0.905、iPad 0.857～0.900、XS 0.8415～0.876），門檻在鈕的上緣上方約 0.012。舊版頁沒有這顆鈕，照上面那組
+# （11/09 iPhone 8 A02 唯一別人的幫手就在 y 0.855、要點 0.890）
+HELPER_BTN_MAX = {"iphone8": 0.85, "ipad": 0.845, "iphonexs": 0.829}
+HELPER_BTN_Y = {"iphone8": (0.862, 0.905), "ipad": (0.857, 0.900), "iphonexs": (0.8415, 0.876)}     # 鈕的 y 範圍（從圖量）
+HELPER_BTN_TEXT = re.compile(r"^[已己]\w{1,3}怪物$")      # 「已過關怪物」，中間偶爾讀錯（已過閘怪物、已遏關怪物）
 
 
-def _under_tabs(mem: Dict[str, Any], rank: Item) -> bool:
-    lim = HELPER_TAP_MAX.get(S.mem_dev(mem) or "")
+def _cleared_button(items: List[Item], dev: str) -> bool:
+    """畫面下方中間有浮動的「已過關怪物」鈕（新版幫手頁）。字中心要在這台量到的鈕範圍裡（x 實測 0.494～0.497；y 上下多留 0.005）；
+    「大家的過關怪物」「對應關卡怪物」開頭不是「已」，不會算進來。"""
+    y0, y1 = HELPER_BTN_Y.get(dev, (1.0, 0.0))
+    return any(abs(i["x"] - 0.5) <= 0.05 and y0 - 0.005 <= i["y"] <= y1 + 0.005 and HELPER_BTN_TEXT.match(re.sub(r"[^\w]", "", norm(i["text"])))
+               for i in items)
+
+
+def _under_tabs(mem: Dict[str, Any], rank: Item, items: List[Item] = ()) -> bool:
+    """這一位的點擊位置會不會碰到底部分頁（XS）或「已過關怪物」鈕（新版頁）。捲過第一屏的一定是新版頁，那一張沒讀到鈕也算。"""
+    dev = S.mem_dev(mem) or ""
+    new_page = bool(mem.get("helper_fold")) or _cleared_button(items, dev)
+    lim = (HELPER_BTN_MAX if new_page and dev in HELPER_BTN_MAX else HELPER_TAP_MAX).get(dev)
     return lim is not None and rank["y"] + 0.035 >= lim
 
 
 def _pick_helper(items: List[Item], mem: Dict[str, Any], first: Item, why: str) -> Action:
     """點這位幫手，順便記下他的球型（mem["helper_kind"]，第 4 顆用；單人才有幫手）。"""
-    if _under_tabs(mem, first):
-        return stop(f"選擇幫手：{first['text']} 在底部分頁旁邊（y {first['y']:.3f}），點了可能點到分頁，不點")
+    if _under_tabs(mem, first, items):
+        return stop(f"選擇幫手：{first['text']} 在底部分頁或「已過關怪物」鈕旁邊（y {first['y']:.3f}），點了可能點錯，不點")
     k = helper_kind(items, first)
     mem["helper_kind"] = k
     return tap((0.45, min(first["y"] + 0.035, 0.90)), why + (f"，{'貫通' if k == 'pierce' else '反射'}" if k else ""))
 
 
 # 選擇幫手頁「大家的過關怪物」在第一屏下面、要先往下捲的裝置（2026-12-16 XS 活動「咒眼」：上面多了「小幫手角色」「自動編組隊伍」，
-# 標題被推到畫面外；tools/fixtures/xs_1216/event_helper → 手動捲過的 event_helper_scrolled）。其他裝置照舊：等 3 張後停
-HELPER_FOLD_DEVICES = ("iphonexs",)
+# 標題被推到畫面外；tools/fixtures/xs_1216/event_helper → 手動捲過的 event_helper_scrolled）。2026-12-22 改版後 iPhone 8、iPad 也一樣（helper_fold_1222，
+# 同樣的捲動捲一次就看到標題）。其他裝置（含主手機，還沒有新版實機畫面）照舊：等 3 張後停
+HELPER_FOLD_DEVICES = ("iphonexs", "iphone8", "ipad")
 HELPER_FOLD_MAX = 2         # 最多捲幾次
 HELPER_TOP_MARKS = ("好友幫手角色", "現在的好友幫手角色", "小幫手角色")   # 第一屏上面那幾區（看得到才算還在頁首、往下捲有東西可看）
 
@@ -207,10 +226,10 @@ def helper_step(items: List[Item], mem: Dict[str, Any]) -> Action:
             (i for i in items if norm(i["text"]) == "其他" and 0.3 < i["x"] < 0.7 and 0.3 < i["y"] < 0.90), None)
         label = "下方區域"
         if not head:
-            rank = [i for i in items if re.match(r"^階級[:：]?\s*\d", norm(i["text"])) and 0.40 < i["y"] < 0.90]
-            if rank and all(_under_tabs(mem, r) for r in rank):
-                return stop("選擇幫手：往下捲後別人的幫手都在底部分頁旁邊，不點")
-            rank = [r for r in rank if not _under_tabs(mem, r)]
+            rank = [i for i in items if RANK.match(norm(i["text"])) and 0.40 < i["y"] < 0.90]
+            if rank and all(_under_tabs(mem, r, items) for r in rank):
+                return stop("選擇幫手：往下捲後別人的幫手都在底部分頁或「已過關怪物」鈕旁邊，不點")
+            rank = [r for r in rank if not _under_tabs(mem, r, items)]
             if rank:
                 first = min(rank, key=lambda i: i["y"])
                 return _pick_helper(items, mem, first, f"選擇幫手：往下捲後第一位別人的（{first['text']}）")
@@ -227,7 +246,7 @@ def helper_step(items: List[Item], mem: Dict[str, Any]) -> Action:
             label = "其他"
         if not head:
             return _helper_fold_scroll(items, mem) or stop("選擇幫手：找不到「大家的過關怪物」「對應關卡怪物」「其他」，不亂選")
-    rank = [i for i in items if re.match(r"^階級[:：]?\s*\d", norm(i["text"])) and i["y"] > head["y"] + 0.03]
+    rank = [i for i in items if RANK.match(norm(i["text"])) and i["y"] > head["y"] + 0.03]
     if label == "其他":
         # 「其他」區第一位可能是自己掛的幫手（顯示自己的暱稱、沒有階級）；別人的才有「階級：N」。
         # 再保險：這一列附近出現自己的暱稱就不選
@@ -240,10 +259,10 @@ def helper_step(items: List[Item], mem: Dict[str, Any]) -> Action:
         rank = [r for r in rank if not any(abs(y - (r["y"] + 0.035)) < 0.04 for y in mine)]
         if not rank:
             return stop("選擇幫手：「其他」區只有自己掛的幫手，不選")
-    if rank and all(_under_tabs(mem, r) for r in rank):
-        # XS：剩下的幫手都在底部分頁旁邊（被蓋住一半）：不點、不夾到分頁上，也不往下捲（捲完的「下方區域」不再排除自己）
-        return stop(f"選擇幫手：{label}剩下的幫手都在底部分頁旁邊，不點")
-    rank = [r for r in rank if not _under_tabs(mem, r)]
+    if rank and all(_under_tabs(mem, r, items) for r in rank):
+        # 剩下的幫手都在底部分頁或「已過關怪物」鈕旁邊：不點、不夾到分頁上，也不往下捲（捲完的「下方區域」不再排除自己）
+        return stop(f"選擇幫手：{label}剩下的幫手都在底部分頁或「已過關怪物」鈕旁邊，不點")
+    rank = [r for r in rank if not _under_tabs(mem, r, items)]
     if not rank:
         # 改版後（2026-11-17 iPhone 8 A07/A10/A14）「大家的過關怪物」常是空的，畫面上只剩自己掛的幫手，
         # 別人的在下面「對應關卡怪物」「其他」：等兩次還沒有就往下捲，最多 4 次，之後才停（原本一直等到 10 分鐘超時）

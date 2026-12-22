@@ -1826,7 +1826,8 @@ for what, r in (("LINE", APP("LINE")), ("名稱只有部分相同", APP("怪物�
                 ("讀取失敗", RuntimeError("x")), ("第 1 行不是 App", 'snapshot\n#0 [Other] "怪物彈珠"'), ("內文提到怪物彈珠", APP("Safari") + '\n#1 [StaticText] "怪物彈珠"')):
     check(f"前景檢查（{what}）：點擊和拉弓都不送", iu([r]).sent == [], r)
 c = iu(["phone_released", APP("怪物彈珠")], drivable=False)
-check("讀不到而且被釋放：重連一次後照常", c.rec == 1 and c.sent == ["tap", "drag"], (c.rec, c.sent))
+check("讀不到而且被釋放：只重連一次；還沒重新截圖，這時的點擊和拉弓都不送（2026-12-22；重新截圖後照常見 test_ipad_portrait）",
+      c.rec == 1 and c.sent == [], (c.rec, c.sent))
 check("沒開檢查的腳本（刷羈絆等）：行為不變", iu([APP("LINE")], guard=False).sent == ["tap", "drag"])
 
 # ---------- TapGuard 沒有誤殺：上面所有整場重播（加入者、房主、smart、演練、暫停、HALT、兩台、三台、前景檢查…）都經過 guard ----------

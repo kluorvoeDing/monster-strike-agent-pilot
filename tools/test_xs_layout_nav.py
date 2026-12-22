@@ -8,7 +8,7 @@ iPhone XS（2026-12-16 實機量的位置）離線重播：tools/fixtures/xs_121
   (d) 隊伍頁換隊 team_swipe：team_3 → 滑 → team_4_after_swipe（farm_event.TEAM_SWIPE_DEVICES 還沒放 XS）
   (e) 出擊道具 ITEM_LAYOUT["iphonexs"]：event_team_items 的寶箱點擊位置、持有數、橘框讀到「關」
   (f) 難度字的點（event.diff_key）：「超究極•兵／超究極 •兵／超究極．兵」三頁都認得，「超究極」不會認錯
-  (g) 選擇幫手「大家的過關怪物」在第一屏下面（training.HELPER_FOLD_DEVICES）：XS 最多捲 2 次、其他裝置同一張照舊停
+  (g) 選擇幫手「大家的過關怪物」在第一屏下面（training.HELPER_FOLD_DEVICES）：XS 最多捲 2 次、iPhone 7／主手機同一張照舊停
 「改過設定」：書庫列表／橫幅的 XS 截圖難度是「黎絕」（掃蕩只支援「極」），所以 (c) 的列表、橫幅兩步直接呼叫 list_step／banner_step、
 關卡設定的難度寫「黎絕」（畫面文字沒改）。
 """
@@ -361,7 +361,7 @@ m = hm("iphonexs")
 acts = [E.step("helper", H0, m)["kind"] for _ in range(14)]
 check("XS 捲 2 次還是看不到 -> 停（不會一直捲）",
       acts == (["wait"] * 3 + ["swipe", "wait"]) + (["wait"] * 3 + ["swipe", "wait"]) + ["wait"] * 3 + ["stop"], acts)
-for dev in ("iphone8", "iphone7", "main16pm", "ipad", None):
+for dev in ("iphone7", "main16pm", None):      # iPhone 8、iPad 2026-12-22 起也會捲（tools/test_helper_fold_1222.py）
     m = hm(dev)
     acts = [E.step("helper", H0, m)["kind"] for _ in range(4)]
     check(f"{dev or '沒給裝置'}：同一張畫面照舊等 3 張後停（不捲）", acts == ["wait"] * 3 + ["stop"], acts)
@@ -418,8 +418,13 @@ check("XS：階級：86 算在分頁旁邊、階級：781／75 不算", E.T._und
 check("其他裝置（含沒給）一律不算（照舊）", not any(E.T._under_tabs(({"dev": d} if d else {}), _r86) for d in ("iphone8", "iphone7", "ipad", "main16pm", None)))
 a = E.T._pick_helper(H1, {"dev": "iphonexs"}, _r86, "測試")
 check("XS 直接叫 _pick_helper 點階級：86 -> 停，不點（不夾到 0.90）", a["kind"] == "stop" and "底部分頁" in a["why"], a)
+a = E.T._pick_helper(H1, {"dev": "iphone7"}, _r86, "測試")
+check("同一位、iPhone 7 -> 照舊夾到 (0.45, 0.90)", at(a, 0.45, 0.90, 1e-9), a)
+_nobtn = [i for i in H1 if not (S.norm(i["text"]) == "已過關怪物" and i["y"] < 0.92)]      # 改過文字：拿掉浮動鈕＝舊版頁
+a = E.T._pick_helper(_nobtn, {"dev": "iphone8"}, _r86, "測試")
+check("同一位、iPhone 8 舊版頁（沒有「已過關怪物」鈕）-> 照舊夾到 (0.45, 0.90)", at(a, 0.45, 0.90, 1e-9), a)
 a = E.T._pick_helper(H1, {"dev": "iphone8"}, _r86, "測試")
-check("同一位、iPhone 8 -> 照舊夾到 (0.45, 0.90)", at(a, 0.45, 0.90, 1e-9), a)
+check("同一位、iPhone 8 新版頁（有鈕，2026-12-22 起）-> 停，不點", a["kind"] == "stop" and "已過關怪物" in a["why"], a)
 # 改過文字（手動重建，真實畫面為底、只改兩處）：拿掉「大家的過關怪物」那一區（走「其他」那條路），「其他」那一位「9 A02」改成自己的「AO3」。
 # 「已過關怪物」和被分頁蓋住的「階級：86」、底部分頁都留著：排除自己後只剩階級：86
 _selfb = [dict(i, text="AO3") if i["text"] == "9 A02" else i for i in H1 if not (_cut0 - 0.005 <= i["y"] < _oth - 0.005)]

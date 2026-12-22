@@ -242,6 +242,7 @@ def main() -> None:
         got = R.open_devices([n], log)     # 別的腳本正在用這台就略過（裝置鎖）
         if not got:
             continue
+        D.guard_device(got[0])             # iPad：點擊、拉弓前先查前景是不是怪物彈珠
         devs_open.append(got[0])
     if any(d.can_switch for d in devs_open):
         R.sync_before(log)

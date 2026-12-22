@@ -1038,6 +1038,7 @@ def main() -> None:
                 devs[n] = open_device(n, log, "刷羈絆")
             except D.devlock().Busy as e:
                 raise RuntimeError(f"{e}，刷羈絆需要這台（房主／主帳）")
+            D.guard_device(devs[n])        # iPad：點擊、拉弓前先查前景是不是怪物彈珠（主手機不變）
             set_status(n, role=roles[n]["role"], control="auto")
         if auto:
             log(f"實際用的小帳手機：{'、'.join(smalls)}（{len(smalls) + 2} 人房）")

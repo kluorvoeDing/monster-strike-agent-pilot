@@ -144,6 +144,35 @@ PROFILES = {
 }
 GAME_RECTS = {k: v["rect"] for k, v in PROFILES.items()}
 
+# iPad 直放（2026-12-22）：遊戲直條在直放截圖（838／839x1200）裡的範圍。截圖一律換成橫放規格再存（ipad_landscape），
+# 所以只有「送出點擊／拖曳」用得到它，看圖的地方都用 PROFILES["ipad"]["rect"]。
+# 量法：12/22 直放實機圖和 12/08 橫放圖（tools/fixtures/library_ipad）同畫面的小塊配準 7 組 2079 塊；用這組值換成遊戲座標後
+# 中位數差 0.0004、p95 0.0008。60 塊（2.9%）超過 0.004（最大 0.013）：多半是沿著邊線會滑動的小塊（往旁邊移 2～7 px 還是一樣），位置本來就不準；
+# 不會滑動的 1448 塊只有 11 塊超過。寬高比 0.5848～0.5855（橫放 474:810＝0.5852）
+IPAD_PORTRAIT_RECT = (0.0955, 0.0334, 0.9050, 1.0)
+IPAD_CANVAS, IPAD_STRIP = (1200, 838), (363, 28, 837, 838)     # 橫放截圖尺寸、遊戲直條的像素框（＝PROFILES["ipad"]["rect"]）
+
+
+def ipad_portrait(img: Any) -> bool:
+    """這張 iPad 截圖是不是直放。直的但比例不對（不知道遊戲畫面在哪裡）就丟例外。"""
+    W, H = img.size
+    if W < H and abs(W / H - 838 / 1200) > 0.01:
+        raise RuntimeError(f"iPad 直放截圖的比例不對（{W}x{H}），不知道遊戲畫面在哪裡，停止")
+    return W < H
+
+
+def ipad_landscape(img: Any) -> Any:
+    """iPad 直放截圖 → 橫放規格的圖：遊戲直條縮成 474x810 貼在橫放的位置，兩側全黑。橫放的圖原物件回傳（不轉檔）。"""
+    if not ipad_portrait(img):
+        return img
+    from PIL import Image
+    W, H = img.size
+    x0, y0, x1, y1 = IPAD_PORTRAIT_RECT
+    a, b, c, d = IPAD_STRIP
+    out = Image.new("RGB", IPAD_CANVAS)
+    out.paste(img.convert("RGB").resize((c - a, d - b), Image.LANCZOS, box=(x0 * W, y0 * H, x1 * W, y1 * H)), (a, b))
+    return out
+
 # 聚能（2026-12-11，docs/GAUGE_TIMING_GUIDE.md）：聚能條從手指按下開始循環（週期約 0.55 s，填滿要 0.37～0.47 s、滿格約 0.13 s，
 # 按住不放不會鎖在滿格），所以只看「按下到放開」的總時間。每台一個目標 ms（關卡 shot_ms 不再決定聚能，只給不聚能的流程用）。
 #   ms    總按壓目標（安全區約 470～500，中心 485）
@@ -595,6 +624,12 @@ def iphone_use_owner(name: str) -> str:
 
 class IphoneUseDevice(Device):
     """iphone-use 控制（主手機 default、iPad ipad）。"""
+    # iPad 方向（最近一張截圖，含 gauge_snap）：None＝還沒截過，照橫放。遊戲座標和方向無關，只有換成螢幕座標時要看它。
+    # 最後一張截圖之後才轉的方向偵測不到（iphone-use 的狀態、元素清單都沒有方向欄位，不為此多截圖）
+    _portrait: Optional[bool] = None
+    _turned = False      # 最近一張和前一張方向不同：畫面可能還在轉，下一張方向一樣之前不送點擊、拉弓
+    _need_shot = False   # 重連過、還沒有新的截圖：手上的畫面和座標是重連前的（重連可能卡一分鐘），不送
+    _conv = False        # 最近一次 to_screen 用的是不是直放（送出前和 _portrait 對不上＝座標是照舊方向算的）
     drag_hold_ms = 120   # 拖曳前按住多久。刷羈絆、訓練冒險用 120；統一引擎的關卡要聚能，farm_event 改成 30（和舊腳本 gauge_hold_ms 一樣）
 
     def __init__(self, name: str, instance: str, log) -> None:
@@ -621,16 +656,38 @@ class IphoneUseDevice(Device):
     def _shot(self, png: str) -> None:
         with self.lock:
             img = self._retry(self.c.get_screenshot_image)
-        if img is None:
-            raise RuntimeError(f"{self.name} 截圖失敗")
-        if self.name == "ipad" and img.size[0] < img.size[1]:
-            # 座標、頭像參考圖都是照橫放量的；直放會全部點錯（2026-11-05 21:45 iPad 被轉成直放）
-            raise RuntimeError("iPad 是直放的：請轉成橫放並鎖定螢幕方向再開始")
-        img.save(png)
+            if img is None:
+                raise RuntimeError(f"{self.name} 截圖失敗")
+            self._note_shot(img)
+        self._upright(img).save(png)
+
+    def _upright(self, img: Any) -> Any:
+        """每一張截圖存檔前都要經過這裡：iPad 直放的換成橫放規格。其他裝置（主手機本來就是直的）原圖回傳。"""
+        return ipad_landscape(img) if self.name == "ipad" else img
+
+    def _note_shot(self, img: Any) -> None:
+        """拿到新截圖：記下 iPad 的方向。要在 self.lock 裡叫（送出前的最後檢查也在 lock 裡，兩邊才不會交錯）；這裡不拿 lock。"""
+        if self.name != "ipad":
+            self._need_shot = False
+            return
+        p = ipad_portrait(img)             # 比例不對會丟例外：方向不更新、照樣算沒有新截圖
+        self._need_shot = False
+        self._turned = self._portrait is not None and p != self._portrait
+        if self._turned or (p and self._portrait is None):
+            self.log(f"[{self.name}] 螢幕{'轉成' if self._turned else '是'}{'直放' if p else '橫放'}，座標跟著換")
+        self._portrait = p
+
+    def to_screen(self, gx: float, gy: float) -> Tuple[float, float]:
+        self._conv = bool(self._portrait)
+        if not self._conv:
+            return super().to_screen(gx, gy)
+        x0, y0, x1, y1 = IPAD_PORTRAIT_RECT
+        return x0 + gx * (x1 - x0), y0 + gy * (y1 - y0)
 
     def _reconnect(self, why: str) -> None:
         """閒置釋放或連線斷掉：重連並等到可以操作（2026-11-05 iPad 等房間時被釋放）。"""
         self.log(f"[{self.name}] iphone-use 呼叫失敗（{why}），重連")
+        self._need_shot = True             # 重連期間畫面、方向都可能變了：看過新的截圖之前不送點擊、拉弓
         st = wait_drivable(self.c, 20)
         if st.get("drivable"):
             return
@@ -687,23 +744,33 @@ class IphoneUseDevice(Device):
         return not self.guard_app or self.front_app() == GAME_APP       # 讀不到也當成不在遊戲裡
 
     def _can_send(self) -> bool:
-        """點擊、拉弓送出前最後查一次。不在遊戲裡就不送（和「點擊沒送出」一樣，看下一張畫面再決定）。"""
+        """點擊、拉弓送出前查前景（可能要 0.2 秒，讀不到時會重連）。不在遊戲裡就不送（和「點擊沒送出」一樣，看下一張畫面再決定）。
+        查完再看手上的座標還能不能用（_fresh）；真正送出時在 lock 裡還會再看一次。"""
         ok = self.in_game()
         if not ok:
             self.log(f"[{self.name}] 前景不是{GAME_APP}（或讀不到），這一下沒有送出")
-        return ok
+        return ok and self._fresh()
+
+    def _fresh(self) -> bool:
+        """這一下的座標是不是照最近的畫面算的：重連後還沒截圖、螢幕剛轉方向、換算座標之後方向變了 → 不送，等下一張截圖重算。"""
+        why = ("iphone-use 剛重連、還沒重新截圖" if self._need_shot else
+               "螢幕剛轉方向" if self._turned or self._conv != bool(self._portrait) else "")
+        if why:
+            self.log(f"[{self.name}] {why}，這一下沒有送出")
+        return not why
 
     def _tap(self, sx: float, sy: float) -> None:
         if not self._can_send():
             return
         with self.lock:
-            self._input(lambda: self.c.tap(sx, sy))
+            if self._fresh():
+                self._input(lambda: self.c.tap(sx, sy))
 
     def _drag(self, s1, s2, ms: int) -> bool:
         if not self._can_send():
             return False
         with self.lock:
-            return self._input(lambda: self.c.drag(s1[0], s1[1], s2[0], s2[1], hold_ms=self.drag_hold_ms, duration_ms=ms))
+            return self._fresh() and self._input(lambda: self.c.drag(s1[0], s1[1], s2[0], s2[1], hold_ms=self.drag_hold_ms, duration_ms=ms))
 
     def gauge_pull(self, target_ms: int) -> Tuple[int, int]:
         """iphone-use 的拖曳：先按住 drag_hold_ms 再拉 duration_ms，總按壓＝兩個相加（30＋455＝485）。"""
@@ -717,10 +784,11 @@ class IphoneUseDevice(Device):
         t0 = time.time()
         with self.lock:
             img = self.c.get_screenshot_image()
-        t1 = time.time()
-        if img is None:
-            raise RuntimeError(f"{self.name} 截圖是空的")
-        img.save(png)
+            t1 = time.time()
+            if img is None:
+                raise RuntimeError(f"{self.name} 截圖是空的")
+            self._note_shot(img)
+        self._upright(img).save(png)
         return {"png": png, "t0": t0, "t1": t1, "cap": None}
 
     def close(self) -> None:
@@ -733,6 +801,15 @@ class IphoneUseDevice(Device):
             self.c.release_owner()
         finally:
             self.c.close()
+
+
+GUARD_DEVICES = ("ipad",)       # 點擊、拉弓前先查前景 App 是不是怪物彈珠（iPad 是日常用機；和 farm_event.GUARD_DEVICES 一樣）
+
+
+def guard_device(dev: Any) -> None:
+    """iPad 打開前景 App 檢查（_can_send：前景不是怪物彈珠就不送點擊）；其他裝置不動。訓練冒險、刷羈絆用。"""
+    if dev.name in GUARD_DEVICES:
+        dev.guard_app = True
 
 
 def devlock():
