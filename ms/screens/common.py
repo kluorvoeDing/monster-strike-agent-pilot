@@ -202,8 +202,8 @@ def classify(items: List[Item]) -> str:
     # 這種彈窗交給 is_continue_or_purchase 判斷（它只看單獨的按鈕字），其他字不算危險。
     # 活動開辦通知「「霸者之塔」出現中！／…的期間內出現！〔設定〕〔OK〕」蓋在冒險分類上（11/19 iPhone 8 B04、B05：
     # 被當成其他選單頁一直點底部主選單，逾時）。只按 OK，不點「設定」
-    if any("出現中" in norm(i["text"]) for i in items if 0.25 <= i["y"] <= 0.50) and "期間內出現" in "".join(
-            norm(i["text"]) for i in items) and ok_button(items):
+    if any("出現中" in norm(i["text"]) for i in items if 0.25 <= i["y"] <= 0.50) and re.search("期間[內内]出現", "".join(
+            norm(i["text"]) for i in items)) and ok_button(items):
         return "info_popup"
     # 標題「攻略提示」本身就夠（2026-12-04 07:20 iPhone 7「體力值超限回復」：橘色 OK 沒讀到，內文「使用寶珠」被當成危險，
     # 四台整輪停掉，fixtures/bond/live1204/iphone7_tip_no_ok）。真的接關／購買字樣照樣由 is_continue_or_purchase 擋；
@@ -682,19 +682,43 @@ def lock_is_on(rgb) -> bool:
 PW_BOX = (0.499, 0.590)
 PW_KEY_2 = (0.500, 0.718)       # 數字鍵盤的「2」（iPhone 7／8 的系統鍵盤）
 PW_BLANK = (0.500, 0.525)       # 框裡的說明文字：點這裡只會收起鍵盤
+PW_NOTE_Y = 0.512               # 說明文字第一行「請設定3位數號碼」（iPhone 8 真圖 live1120/s05～s08）
+# iPhone XS 沒有這個框的真圖：不用上面的固定座標，照畫面上讀到的字算——框裡的距離用 iPhone 8 的（兩台都是寬 750 u、彈窗同大小，
+# 只差畫面高 1334／1624 u），數字鍵盤的「2」直接點讀到的「ABC」（和 2 是同一顆鍵）。讀不到就等。
+# 這是推算的、沒有真圖對過（紅線 5 不猜座標）：PW_UNSEEN 的裝置碰到這個框先停（只算這個帳號失敗，會存圖），拿到真圖核對後再從 PW_UNSEEN 拿掉
+PW_FROM_TEXT = {"iphonexs": 1334 / 1624}
+PW_UNSEEN = {"iphonexs"}
+
+
+def pw_places(items: List[Item], mem: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """友情暗語框要點哪裡、輸入框的字和「搜尋」在哪一段 y。PW_FROM_TEXT 的裝置讀不到說明文字回 None。"""
+    k = PW_FROM_TEXT.get(mem_dev(mem) or "")
+    if not k:
+        return dict(box=PW_BOX, key=PW_KEY_2, blank=PW_BLANK, box_y=(0.56, 0.62), go_y=(0.64, 0.73))
+    note = find(items, "請設定3位數號碼", exact=False)
+    if not note:
+        return None
+    at = lambda y: note["y"] + (y - PW_NOTE_Y) * k
+    return dict(box=(PW_BOX[0], at(PW_BOX[1])), key=find(items, "ABC", y0=0.62), blank=(PW_BLANK[0], at(PW_BLANK[1])),
+                box_y=(at(0.56), at(0.62)), go_y=(at(0.64), at(0.73)))
 
 
 def pw_dialog_step(items: List[Item], mem: Dict[str, Any]) -> Action:
     mem["pw_dlg_n"] = mem.get("pw_dlg_n", 0) + 1
     if mem["pw_dlg_n"] > 25:
         return stop("友情暗語框一直設不好")
+    if mem_dev(mem) in PW_UNSEEN:
+        return stop("友情暗語框：這台還沒有這個框的真圖，不猜位置、不點；請在手機上手動設 222（這張已存圖，核對後可以改成自動）")
+    pos = pw_places(items, mem)
+    if not pos:
+        return wait("友情暗語框：等說明文字出現")
     kb = has(items, "ABC") and has(items, "DEF", y0=0.65)
-    box = next((norm(i["text"]) for i in items if 0.30 <= i["x"] <= 0.70 and 0.56 <= i["y"] <= 0.62), "")
+    box = next((norm(i["text"]) for i in items if 0.30 <= i["x"] <= 0.70 and pos["box_y"][0] <= i["y"] <= pos["box_y"][1]), "")
     keys = mem.get("pw_keys", 0)
     if box == ROOM_PASSWORD:
         if kb:
-            return tap(PW_BLANK, "友情暗語框：已輸入 222，點說明文字收起鍵盤")
-        b = find(items, "搜尋", y0=0.64, y1=0.73)
+            return tap(pos["blank"], "友情暗語框：已輸入 222，點說明文字收起鍵盤")
+        b = find(items, "搜尋", y0=pos["go_y"][0], y1=pos["go_y"][1])
         if not b:
             return stop("友情暗語框：找不到「搜尋」")
         return tap(b, "友情暗語框：搜尋（暗語 222）")
@@ -715,9 +739,9 @@ def pw_dialog_step(items: List[Item], mem: Dict[str, Any]) -> Action:
         if mem["pw_box_taps"] > 3:
             return stop("友情暗語框：點輸入框 3 次都沒跳出鍵盤")
         mem["pw_box_t"] = time.time()
-        return tap(PW_BOX, f"友情暗語框：點輸入框（第 {mem['pw_box_taps']} 次）")
+        return tap(pos["box"], f"友情暗語框：點輸入框（第 {mem['pw_box_taps']} 次）")
     mem["pw_keys"] = keys + 1
-    return tap(PW_KEY_2, f"數字鍵盤：2（第 {keys + 1} 個）")
+    return tap(pos["key"], f"數字鍵盤：2（第 {keys + 1} 個）")
 
 
 def joiner_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Action:
@@ -877,9 +901,33 @@ def quest_title(items: List[Item]) -> str:
     return ""
 
 
+# 不會經過的關卡頁（左上標題）：看到就是走錯了。冒險分類、英雄神殿、選擇遊玩類型不在這裡
+WRONG_PAGE = re.compile(r"追憶書庫|選擇幫手|活動冒險|訓.{1,2}險|霸者之塔|禁忌之獄|未開之|破界星墓|守護獸之森|絕級淘汰賽|訓練場|遊技場|歷戰遺址|神獸聖域|天魔的孤城")
+WRONG_MAX = 3           # 同一場走錯關回主選單這麼多次還是錯：停
+
+
+def wrong_quest(items: List[Item], mem: Dict[str, Any], why: str) -> Action:
+    """走到不是時之間 壹的地方：回主選單，之後都走「冒險→英雄神殿→光明神殿→時之間 壹」，這一輪不再用 SHORT CUT。只點底部分頁。
+    2026-12-22：改版後 iPad 的 SHORT CUT 多半指向書庫／活動，以前會在錯的關卡點「募集多人」，或每次等 10 張再回主選單無限來回。"""
+    HOST_NAV["shortcut_bad"] = True
+    mem["no_shortcut_n"] = 0
+    mem.pop("quest_ok", None)
+    if time.time() - mem.get("wrong_t", 0) >= 4:        # 剛點過、畫面還沒換的不重複算
+        mem["wrong_n"] = mem.get("wrong_n", 0) + 1
+    mem["wrong_t"] = time.time()
+    if mem["wrong_n"] > WRONG_MAX:
+        return stop(f"{why}：回主選單改走冒險 {WRONG_MAX} 次還是走不到時之間 壹，停止")
+    hm = find(items, "主選單", y0=0.90)
+    # 底部分頁要點標籤上方的圖示（標籤字點了沒反應，AGENTS 第 5 節）；y 每台不同（tab_bar：iPhone 7／8 0.95、XS 0.909）
+    return tap((hm["x"] if hm else 0.09, tab_bar(mem_dev(mem))[0]), f"{why}，回主選單改走冒險")
+
+
 def host_nav_step(items: List[Item], mem: Dict[str, Any]) -> Optional[Action]:
     txt = "".join(norm(i["text"]) for i in items)
-    if "選擇遊玩類型" in txt:
+    if ("遊玩類型" in txt or "選擇募集方法" in txt) and not mem.get("quest_ok"):
+        # 這兩個框上看不到是哪一關：這一趟沒點過「時之間 壹」就不點「多人」（2026-12 以前 21 次都是點完時之間 壹才出現）
+        return wrong_quest(items, mem, "選擇遊玩類型／募集方法：沒有從時之間 壹點進來，不知道是哪一關")
+    if "遊玩類型" in txt:        # 「選」會讀錯（12/08 iPad「邋擇遊玩類型」）
         # 只點「多人」（OCR 讀成「糯多人」「募集多人」），絕對不點「單人」
         b = next((i for i in items if "多人" in norm(i["text"]) and i["x"] > 0.5 and 0.45 <= i["y"] <= 0.70), None)
         return tap(b, "選擇遊玩類型：募集多人") if b else wait("選擇遊玩類型：找不到「多人」")
@@ -897,6 +945,7 @@ def host_nav_step(items: List[Item], mem: Dict[str, Any]) -> Optional[Action]:
         n = mem["one_taps"] = mem.get("one_taps", 0) + 1
         if n > 4:
             return stop("光明神殿：點了 4 次時之間 壹都沒進去")
+        mem["quest_ok"] = True
         return tap(row, f"光明神殿：時之間 壹（第 {n} 次）")
     if has(items, "英雄神殿", y1=0.20):
         # 神殿清單：光明神殿在最下面，點了才展開關卡。已展開（看得到時之間／錢之間）就不要再點（會收起來）
@@ -923,6 +972,9 @@ def host_nav_step(items: List[Item], mem: Dict[str, Any]) -> Optional[Action]:
         if n > 3:
             return stop("冒險分類：找不到英雄神殿")
         return tap(find(items, "全部", y1=0.32), "冒險分類：切到「全部」找英雄神殿")
+    page = next((norm(i["text"]) for i in items if i["x"] < 0.45 and 0.135 <= i["y"] <= 0.205 and WRONG_PAGE.search(norm(i["text"]))), None)
+    if page:
+        return wrong_quest(items, mem, f"走到「{page}」，不是時之間 壹")
     return None
 
 
@@ -934,6 +986,7 @@ def host_step(screen: str, items: List[Item], mem: Dict[str, Any], expected_join
     if screen == "title":
         return tap((0.5, 0.55), "標題畫面：點一下開始")
     if screen == "home":
+        mem.pop("quest_ok", None)
         if mem.get("finished"):
             return {"kind": "done", "why": "打完回到主選單"}
         if mem.get("battled"):
@@ -959,12 +1012,7 @@ def host_step(screen: str, items: List[Item], mem: Dict[str, Any], expected_join
     if screen == "team_select":
         if any(re.search(r"時之間\W?[貳二]", norm(i["text"])) for i in items) or (
                 not has(items, "時之間", exact=False) and quest_title(items) and not re.search(r"時.?間|之間", quest_title(items))):
-            # SHORT CUT 指到別的關卡（訓練冒險會改它）：回主選單改走「冒險」，這一輪都不再用 SHORT CUT
-            HOST_NAV["shortcut_bad"] = True
-            mem["no_shortcut_n"] = 0
-            hm = find(items, "主選單", y0=0.90)
-            # 底部分頁要點標籤上方的圖示（標籤字點了沒反應，AGENTS 第 5 節）；y 每台不同（tab_bar：iPhone 7／8 0.95、XS 0.909）
-            return tap((hm["x"] if hm else 0.09, tab_bar(mem_dev(mem))[0]), f"選擇隊伍：關卡不是時之間 壹（{quest_title(items)}），回主選單改走冒險")
+            return wrong_quest(items, mem, f"選擇隊伍：關卡不是時之間 壹（{quest_title(items)}）")     # SHORT CUT 指到別的關卡（訓練冒險會改它）
         if has(items, "時之間", exact=False) and not quest_is_target(items):
             mem["no_one_n"] = mem.get("no_one_n", 0) + 1
             if mem["no_one_n"] < 5:
@@ -975,6 +1023,8 @@ def host_step(screen: str, items: List[Item], mem: Dict[str, Any], expected_join
             mem["no_quest_n"] = mem.get("no_quest_n", 0) + 1
             if mem["no_quest_n"] < 5:
                 return wait("選擇隊伍：看不到關卡名，先等")
+            if not mem.get("quest_ok"):
+                return wrong_quest(items, mem, "選擇隊伍：看不到關卡名")
             return stop("選擇隊伍的關卡不是時之間")
         mem["no_quest_n"] = 0
         if not has(items, ROOM_PASSWORD):
@@ -1073,8 +1123,13 @@ def deduce_slots(names: Dict[int, str], role_names: Dict[str, str], players: int
     """
     用各台合起來讀到的隊伍列（或房間畫面）名字，推出每個角色的槽位。
     role_names：{"small": 小帳暱稱, "main": "K.L", "host": "K2"}；兩個小帳時是 {"small:iphone8": …, "small:iphone7": …}。
-    3 人時房主有 2 格，4 人時 1 格。其他角色都是 1 格。
+    3 人時房主有 2 格，4 人時 1 格。其他角色都是 1 格。沒有主帳時 role_names 不放 main，規則一樣。
+    2 人（房主＋1 個小帳）：每人 2 格，房主 1、3，加入的 2、4（docs/BATTLE_SPEC.md 兩人房）；讀到的名字對不上時照讀到的。
     """
+    if players == 2 and len(role_names) == 2 and "host" in role_names:
+        base = {r: ([1, 3] if r == "host" else [2, 4]) for r in role_names}
+        got = {r: v for r, v in match_roles(names, role_names).items() if v}
+        return base if all(set(v) <= set(base[r]) for r, v in got.items()) else got
     host_n = 2 if players == 3 else 1
     need = {r: (host_n if r == "host" else 1) for r in role_names}
     out: Dict[str, List[int]] = {r: v for r, v in match_roles(names, role_names).items()}

@@ -929,6 +929,8 @@ W.accounts_busy = W.device_users = lambda: {}
 W.busy_msg = lambda *a, **k: None
 W.gacha_active = lambda *a: True
 W.stage_ended = lambda *a, **k: False
+W.phone_state = lambda instance: {"drivable": True, "locked": False}      # 指揮艙啟動前會查 iPad 狀態：假的，可以操作
+W.usb_ids = lambda: list(W.BOND_DEVICE_UDIDS.values())                    # 刷羈絆啟動前會看小帳手機有沒有接
 W.battle_accounts = lambda: [{"path": A, "name": "A01", "rank": 130, "busy": ""}]
 srv = ThreadingHTTPServer(("127.0.0.1", 0), W.ConsoleHandler)
 threading.Thread(target=srv.serve_forever, daemon=True).start()

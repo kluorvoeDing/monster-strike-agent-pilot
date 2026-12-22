@@ -864,10 +864,10 @@ S.HOST_NAV["shortcut_bad"] = False
 _want = {"134355": "冒險", "134359": "英雄神殿", "134414": "光明神殿", "134416": "時之間 壹", "134422": "募集多人", "134426": "出擊開房"}
 for _f, _w in _want.items():
     _it = _hn(_f)
-    a = S.host_step(S.classify(_it), _it, {"no_shortcut_n": 5}, 2)
+    a = S.host_step(S.classify(_it), _it, {"no_shortcut_n": 5, "quest_ok": _f == "134422"}, 2)
     check(f"冒險路線 {_f} -> 點{_w}", a["kind"] == "tap" and _w in a["why"], f"{S.classify(_it)} {a}")
 _sel = _hn("134422")
-check("選擇遊玩類型：點的是右邊多人，不是單人", S.host_step("menu_other", _sel, {}, 2)["x"] > 0.6)
+check("選擇遊玩類型：點的是右邊多人，不是單人", S.host_step("menu_other", _sel, {"quest_ok": True}, 2)["x"] > 0.6)
 # 選擇隊伍是時之間 貳：回主選單、這一輪不再用 SHORT CUT
 _two = [dict(i, text=i["text"].replace("壹", "貳")) for i in _hn("134426")]
 a = S.host_step("team_select", _two, {}, 2)
@@ -920,7 +920,7 @@ check("account_plan：指揮艙點掉的 A02、B01（bond_skip）不進名單", 
 
 # ---- 房主：募集多人之後的「選擇募集方法」-> 和大家一起（2026-11-22 22:42 iPad 繞圈） ----
 _rm = _hn("ipad_recruit_method")
-_a = S.host_step(S.classify(_rm), _rm, {}, 3)
+_a = S.host_step(S.classify(_rm), _rm, {"quest_ok": True}, 3)      # quest_ok：這一趟點過時之間 壹（沒有就不點，test_bond_nomain）
 check("選擇募集方法 -> 點左邊「和大家一起」，不點 SNS", _a["kind"] == "tap" and "和大家一起" in _a["why"] and _a["x"] < 0.5, f"{S.classify(_rm)} {_a}")
 
 # ---- 2026-12-01 iPad（1P，真實畫面 fixtures/bond/live1201）：「1st」讀不到，第 6 間第一回合整整 30 秒沒拉弓 ----
@@ -941,6 +941,7 @@ class _ShotDev:
     def keep(self, tag):
         self.kept.append(tag)
 _log0, FB.log = FB.log, lambda m: None
+_cfg0, FB.cfg = FB.cfg, lambda: dict(FB.DEFAULT_CONFIG, aim="nearest")      # 這一段測出手條件和舊瞄準（退路）；共用引擎的瞄準在 test_bond_nomain
 import battle_eyes as _BE
 import battle_view as _BV
 import shot_log as _SL
@@ -1009,7 +1010,7 @@ _D.zoom_items, FB.log = _zoom0, _log0
 # ---- 2026-12-01 01:58 iPad「選擇募集方法」：「無接關獎勵」讀成「黑接關獎勵」，被當成危險畫面 ----
 _mr = _l1201("ipad_recruit_no_continue_misread")
 check("樣本裡真的是讀錯的「接關獎勵」", any("接關獎勵" in i["text"] and "無" not in i["text"] for i in _mr))
-_a = S.host_step(S.classify(_mr), _mr, {}, 3)
+_a = S.host_step(S.classify(_mr), _mr, {"quest_ok": True}, 3)
 check("「黑接關獎勵…」不是接關窗：照常點「和大家一起」，不點 SNS", S.classify(_mr) == "menu_other" and _a["kind"] == "tap" and "和大家一起" in _a["why"] and _a["x"] < 0.5, f"{S.classify(_mr)} {_a}")
 for _t in ("接關", "要接關嗎？", "使用寶珠接關", "消耗1個寶珠接關獎勵", "繼續挑戰？", "全員復活！", "目前持有寶珠", "購買"):   # 手動加上
     check(f"同一頁若真的出現「{_t}」仍是危險畫面", S.classify(_mr + [_lb(_t, 0.5, 0.5)]) == "danger", S.classify(_mr + [_lb(_t, 0.5, 0.5)]))
@@ -1021,7 +1022,7 @@ for _t in ("黑接關獎勵 要接關嗎？", "接關 黑接關獎勵中保證�
     _b = [_lb(_t, 0.5, 0.5), _lb("是", 0.3, 0.6), _lb("否", 0.7, 0.6)]
     check(f"同一行的「{_t}」仍是危險畫面（共用函式、分類都擋）", _icp(_b) and S.classify(_b) == "danger" and S.classify(_mr + [_lb(_t, 0.5, 0.5)]) == "danger")
 check("真實誤讀的那一行單獨看也不算接關", not _icp([i for i in _mr if "接關" in i["text"]]))
-_a = S.host_step("menu_other", [_lb("和大家一起連線可獲得獎勵", 0.3, 0.50)] + _mr, {}, 3)
+_a = S.host_step("menu_other", [_lb("和大家一起連線可獲得獎勵", 0.3, 0.50)] + _mr, {"quest_ok": True}, 3)
 check("選擇募集方法：左邊多一行相似說明，還是點按鈕", _a["kind"] == "tap" and abs(_a["y"] - 0.584) < 0.02, str(_a))
 
 # --- 2026-12-04 修：刷羈絆三種卡住／失敗（live1203） ---
@@ -1122,6 +1123,8 @@ class _ShotDev8(_ShotDev):
     name, rect = "iphone8", BD.GAME_RECTS["iphone8"]
     def aspect(self):
         return _P["iphone8"]["aspect"]
+    def ss(self):                        # 這張是 BOSS 戰（2026-12-22 起看上方血條就知道），auto 會問 SS 位置；這裡只測出手，當成沒量過
+        return None
 
 
 FB.ROOM["players"] = 4
@@ -1140,6 +1143,7 @@ FB.my_balls(_e, _itop, _ptop, BD.GAME_RECTS["iphone8"])
 check("三人房：圖形比對到的 1P 一樣不當成第 1 顆（房主兩顆共用）", 1 not in _e.pos and 2 in _e.pos, str(_e.pos.keys()))
 _e = _E(2)
 FB.my_balls(_e, _itop, "/不存在.png", BD.GAME_RECTS["iphone8"])
+FB.cfg = _cfg0
 check("讀圖失敗 -> 照樣用文字辨識（3P、4P）", sorted(_e.pos) == [3, 4] and _e.pos[4][3] == "玩家編號", str(_e.pos))
 _D.zoom_items, FB.log = _zoom0, _log0
 

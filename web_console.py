@@ -578,10 +578,193 @@ def _switch_stage(stage_id: str) -> Dict[str, Any]:
     return cfg
 
 
-# A Python process whose command line ENDS with "farm_<name>.py [runs]" (shell loops that
-# merely mention the file must not count as a running farm).
-# 刷關腳本；排除 farm_bond.py（刷羈絆另外管，否則刷關的「停止」會把羈絆一起殺掉）
-FARM_PATTERN = r"[Pp]ython[0-9.]* .*farm_([^b][a-zA-Z0-9_]*|b[^o][a-zA-Z0-9_]*)\.py( [0-9]+)?$"
+# ---------- 啟動腳本用的環境變數（2026-12-22：使用者不在家時 iPad 不准釋放、不准自動重連） ----------
+IPHONE_USE_CLI = os.path.expanduser("~/.local/bin/iphone-use")      # 寫完整路徑：LaunchAgent 的 PATH 沒有 ~/.local/bin
+IPAD_OWNERS = re.compile(r"mcp-[0-9]+|ms-bond")       # 可以沿用的 iPad 擁有者：Claude 主對話（mcp-<數字>）、我們的腳本
+START_LOCK = threading.Lock()         # 查 iPad 狀態要一點時間：連按兩下「開始」要排隊，第二次才看得到第一次已經在跑
+
+
+def phone_state(instance: str) -> Optional[Dict[str, Any]]:
+    """唯讀查 iphone-use 的狀態（不連線、不重連）。讀不到回 None。手機不能操作時結束碼不是 0，但 JSON 照樣有：只看輸出。"""
+    env = {k: v for k, v in os.environ.items() if k not in ("IPHONE_USE_INSTANCE", "IPHONE_USE_OWNER")}
+    if instance != "default":
+        env["IPHONE_USE_INSTANCE"] = instance
+    try:
+        st = json.loads(subprocess.run([IPHONE_USE_CLI, "status", "--json"], capture_output=True, text=True, timeout=3, env=env).stdout)
+    except Exception:  # noqa: BLE001  沒有這個程式、逾時、輸出不是 JSON：都是查不到
+        return None
+    if not isinstance(st, dict) or not isinstance(st.get("drivable"), bool):
+        return None
+    st["locked"] = bool(st.get("locked") or st.get("runner_locked"))      # 指令列版叫 runner_locked，MCP 版叫 locked
+    return st
+
+
+def phone_offline(st: Dict[str, Any]) -> bool:
+    """確定連不到這台。已釋放是正常狀態（screen_state 也會寫 offline），不算。"""
+    return st.get("setup_blocked_on") == "not_connected" or st.get("device_state") == "offline"
+
+
+def ipad_blocked(st: Optional[Dict[str, Any]]) -> str:
+    """iPad 現在不能操作的原因；可以操作回 ''。能不能操作和腳本用同一個判斷（ms.core.devices.kept_state），另外鎖著也不開始。"""
+    if st is None:
+        return "查不到 iPad 的狀態（iphone-use 沒有回應），這次沒有開始；稍後再按一次"
+    from ms.core.devices import kept_state
+    why = str(st.get("setup_blocked_on") or "")
+    if kept_state(st) == "ok" and not st["locked"]:      # 可以操作時，setup_phase／setup_blocked_on 可能是上次留下的，不看
+        return ""
+    if st["locked"] or st.get("setup_phase") == "lock-wait" or why in ("locked", "locked_after_restart", "needs_passcode_on_phone"):
+        return "iPad 鎖著或要輸入密碼，這次沒有開始；先在 iPad 上解鎖"
+    if phone_offline(st):
+        return "iPad 離線（Mac 連不到），這次沒有開始；先接上線並解鎖"
+    if why:
+        return "iPad 現在不能操作（連線設定有問題，要在 iPad 上處理），這次沒有開始"
+    if st.get("reconnecting") or st.get("warming"):
+        return "iPad 還在連線中，這次沒有開始；等連好再按一次"
+    if kept_state(st) == "stop":
+        return "iPad 已釋放，這次沒有開始；重新連線可能要輸入密碼，所以不自動重連，先在 iPad 旁邊連好"
+    return "iPad 暫時讀不到畫面、不能操作，這次沒有開始；等幾秒再按一次"
+
+
+def launch_env(devs: List[str]) -> Tuple[Optional[Dict[str, str]], str]:
+    """啟動腳本要帶的環境變數 → (env, 不能開始的原因)；devs＝這次會用到的裝置。啟動腳本都要用這個。
+    一律帶 MS_KEEP_IPAD=1（只影響 iPad）。IPHONE_USE_OWNER 只有用到 iPad、而且有人握著（租約還有效）時才帶，讓腳本沿用同一個擁有者；
+    其他任務絕不帶：代打、舊刷關腳本直接用 iPhoneClient()，會拿它當主手機的擁有者。
+    只沿用認得的擁有者（IPAD_OWNERS）；別人握著就不開始。擁有者不是秘密，腳本自己會把它寫進日誌（ms.core.devices）。"""
+    env = {**os.environ, "MS_KEEP_IPAD": "1"}
+    env.pop("IPHONE_USE_OWNER", None)
+    if "ipad" in devs:
+        st = phone_state("ipad")
+        why = ipad_blocked(st)
+        if why:
+            return None, why
+        owner, left = (st or {}).get("owner"), (st or {}).get("owner_lease_remaining_secs")
+        if isinstance(owner, str) and owner.strip() and type(left) in (int, float) and left > 0:
+            if not IPAD_OWNERS.fullmatch(owner):
+                return None, "iPad 正被別的工作階段使用，這次沒有開始；等對方用完再按"
+            env["IPHONE_USE_OWNER"] = owner
+    return env, ""
+
+
+def no_main_note(users: Dict[str, str]) -> str:
+    """刷羈絆沒有主手機也能刷（2026-12-22）：確定用不到主手機時先說一聲，不擋。實際有沒有主帳看 bond_status.json 的 with_main。"""
+    st = None if "main16pm" in users else phone_state("default")
+    why = f"正在跑{users['main16pm']}" if "main16pm" in users else "離線" if st and not st["drivable"] and phone_offline(st) else ""
+    return f"主手機{why}，這輪可能沒有主帳，其他裝置照常刷" if why else ""
+
+
+def smalls_blocked(smalls: List[str], users: Dict[str, str]) -> str:
+    """刷羈絆的小帳手機全部不能用（被佔用、沒接 USB、已退役）才回原因；有一台能用就回 ''。USB 偵測本身失敗時不拿它擋。"""
+    _usb_cache["t"] = 0.0                 # 剛接上線也要看得到，不用 10 秒內的舊結果
+    ids, err = usb_ids(), usb_error()
+    why = []
+    for n in smalls:
+        if n not in BOND_SMALLS:
+            why.append(f"{DEV_LABEL.get(n, n)} 已不能刷羈絆")
+        elif n in users:
+            why.append(f"{DEV_LABEL[n]} 正在跑{users[n]}")
+        elif not err and BOND_DEVICE_UDIDS[n] not in ids:
+            why.append(f"{DEV_LABEL[n]} 沒接上 USB")
+        else:
+            return ""
+    return "小帳手機都不能用（" + "、".join(why) + "），這次沒有開始"
+
+
+# ---------- 啟動、停止、找正在跑的腳本（2026-12-22） ----------
+LAUNCH_LOCK = threading.Lock()        # 只在「看有沒有人按停止＋Popen」和「記下停止」時拿，很短；停止不必等 START_LOCK
+STOPS: Dict[str, int] = {}            # {任務: 按過幾次停止}。開始的請求一進來先記下當時的次數，真的要啟動時次數變了＝中途有人按停止
+STOPPED_MSG = "剛才按了停止，這次沒有開始"
+
+
+def note_stop(*kinds: str, stopfile: str = "") -> None:
+    """按了停止：記下來，並寫停止檔（有的話）。"""
+    with LAUNCH_LOCK:
+        for k in kinds:
+            STOPS[k] = STOPS.get(k, 0) + 1
+        if stopfile:
+            open(stopfile, "w").close()
+
+
+def launch_script(kind: str, seen: Dict[str, int], args: List[str], env: Dict[str, str], log: str,
+                  stopfile: str = "", stdout: bool = False) -> Tuple[Optional[subprocess.Popen], str]:
+    """唯一的啟動點 → (程式, 沒啟動的原因)。seen＝這個請求進來時的 STOPS；之後有人按過停止就不啟動，停止檔也留著。"""
+    with LAUNCH_LOCK:
+        if STOPS.get(kind, 0) != seen.get(kind, 0):
+            return None, STOPPED_MSG
+        if stopfile and os.path.exists(stopfile):
+            os.remove(stopfile)
+        with open(log, "a", encoding="utf-8") as errf:
+            return subprocess.Popen(args, cwd=BASE_DIR, env=env, stdout=errf if stdout else subprocess.DEVNULL, stderr=errf), ""
+
+
+def script_pattern(names: str, tail: str) -> str:
+    """整行命令列要長這樣才算：<python> [-u…] [資料夾/]<腳本>.py [這支腳本的參數]。開頭一定是 Python 本身（zsh -c、grep、編輯器不算），
+    腳本緊接在後面（python3 -、-c、test_*.py、check_nav.py … farm_bond.py 不算）。專案路徑有空格，所以寫死；其他寫法只認沒有空格的相對／絕對路徑。
+    macOS 的命令列是 /Library/Frameworks/…/Python.app/Contents/MacOS/Python。"""
+    return r"[^ ]*[Pp]ython[0-9.]*( -[BEIOPRSsuv]+)* (" + re.escape(BASE_DIR) + r"/|[^ ]*/)?(" + names + r")\.py" + tail
+
+
+def flags_tail(*flags: str) -> str:
+    """可以沒有參數；有的話第一個一定是這支腳本認得的參數（後面的值可以有空格、中文）。"""
+    return "( (" + "|".join(flags) + ")( .*)?)?"
+
+
+def script_procs(pattern: str) -> List[Tuple[int, str]]:
+    """正在跑的腳本 [(pid, 命令列)]。pgrep 只用來縮小範圍（用檔名），真正算不算看 ps 的整行命令列有沒有符合 pattern。
+    在跑沒、裝置佔用、停止、強制結束都用這個。"""
+    pids = subprocess.run(["pgrep", "-f", r"(farm_[a-zA-Z0-9_]+|gacha_signin|hero_check|assist)\.py"], capture_output=True, text=True).stdout.split()
+    if not pids:
+        return []
+    out = subprocess.run(["ps", "-ww", "-o", "pid=,args=", "-p", ",".join(pids)], capture_output=True, text=True, errors="replace").stdout
+    rows = [ln.strip().split(None, 1) for ln in out.splitlines() if ln.strip()]
+    return [(int(r[0]), r[1]) for r in rows if len(r) == 2 and r[0].isdigit() and re.fullmatch(pattern, r[1], re.S)]
+
+
+Proc = Tuple[int, str]                # (pid, 啟動時間)：只看 pid 的話，舊的結束後號碼可能給別的程式用
+
+
+def script_ids(pattern: str) -> List[Proc]:
+    """現在符合的腳本是哪幾個（停止時記住這一份，之後只處理它們）。啟動時間照 ps 給的文字比對，不解讀。"""
+    pids = [str(p) for p, _ in script_procs(pattern)]
+    if not pids:
+        return []
+    out = subprocess.run(["ps", "-o", "pid=,lstart=", "-p", ",".join(pids)], capture_output=True, text=True, errors="replace").stdout
+    rows = [ln.strip().split(None, 1) for ln in out.splitlines() if ln.strip()]
+    return [(int(r[0]), r[1].strip()) for r in rows if len(r) == 2 and r[0] in pids]
+
+
+def signal_scripts(pattern: str, sig: str, targets: List[Proc], children: bool = False) -> None:
+    """只對 targets 裡還在的那幾個送訊號（送之前重查命令列和啟動時間）；停止之後才開始的新一場不會被動到。
+    children：先收它自己開的子程序（iphone-use-mcp），不留下手機的控制鎖。"""
+    for proc in script_ids(pattern):
+        if proc not in targets:
+            continue
+        if children:
+            subprocess.run(["pkill", "-TERM", "-P", str(proc[0])])
+        subprocess.run(["kill", f"-{sig}", str(proc[0])])
+
+
+def wait_gone(pattern: str, targets: List[Proc], secs: float) -> bool:
+    """最多等 secs 秒，targets 全部結束就回 True。"""
+    deadline = time.time() + secs
+    while any(t in targets for t in script_ids(pattern)):
+        if time.time() >= deadline:
+            return False
+        time.sleep(0.2)
+    return True
+
+
+def stop_scripts(pattern: str) -> bool:
+    """送 TERM，6 秒還在才 KILL；只處理按停止當下在跑的那幾個。回有沒有強制結束。"""
+    targets = script_ids(pattern)
+    signal_scripts(pattern, "TERM", targets)
+    if wait_gone(pattern, targets, 6.0):
+        return False
+    signal_scripts(pattern, "KILL", targets)
+    return True
+
+
+# 刷關腳本（只收一個場數）；刷羈絆、活動、連線、訓練另外管，不然刷關的「停止」會把它們一起停掉
+FARM_PATTERN = script_pattern(r"farm_(?!(?:bond|event|coop|training)\.py)[a-zA-Z0-9_]+", r"( [0-9]+)?")
 FARM_PROC: Optional[subprocess.Popen] = None
 FARM_EXIT: Optional[int] = None
 
@@ -594,7 +777,7 @@ def farm_exit_code() -> Optional[int]:
     return FARM_EXIT
 
 
-def start_farm_proc(runs: int) -> Tuple[bool, str]:
+def start_farm_proc(runs: int, seen: Optional[Dict[str, int]] = None) -> Tuple[bool, str]:
     """照 config.json 目前的關卡在主手機開刷（/api/start_farm 與 /api/battle/start 共用）。"""
     global FARM_PROC, FARM_EXIT
     if busy_msg(["main16pm"]):
@@ -609,11 +792,14 @@ def start_farm_proc(runs: int) -> Tuple[bool, str]:
         return False, "這個關卡還沒有腳本，不能開始"
     if blocked_reason(script_file):
         return False, blocked_reason(script_file)
-    FARM_EXIT = None
+    env, err = launch_env(["main16pm"])
+    if err:
+        return False, err
     # stdout is already mirrored into farm.log by log_msg; stderr catches tracebacks the script could not log.
-    with open(FARM_LOG_PATH, "a", encoding="utf-8") as errf:
-        FARM_PROC = subprocess.Popen([sys.executable, target_script, str(runs)], cwd=BASE_DIR,
-                                     stdout=subprocess.DEVNULL, stderr=errf)
+    proc, err = launch_script("farm", dict(STOPS) if seen is None else seen, [sys.executable, target_script, str(runs)], env, FARM_LOG_PATH)
+    if err:
+        return False, err
+    FARM_PROC, FARM_EXIT = proc, None
     return True, ""
 
 
@@ -722,9 +908,7 @@ def farm_running() -> bool:
         return True
     # Also detect a farm started from the terminal
     try:
-        # Match only a Python interpreter running the script, not shells that merely mention it.
-        out = subprocess.run(["pgrep", "-f", FARM_PATTERN], capture_output=True, text=True)
-        return bool(out.stdout.strip())
+        return bool(script_procs(FARM_PATTERN))
     except Exception:
         return False
 
@@ -739,7 +923,7 @@ BOND_STOPFILE = os.path.join(DATA_DIR, "bond.stop")
 BOND_ACCOUNTS = os.environ.get("MS_BOND_ACCOUNTS") or os.path.join(
     os.path.dirname(os.path.dirname(BASE_DIR)), "msctl", "accounts.json")
 BOND_SHOT_DIR = os.path.join(BASE_DIR, ".debug_captures", "bond")   # bond_devices.py 每次辨識前存的截圖
-BOND_PATTERN = r"[Pp]ython[0-9.]* .*farm_bond\.py"
+BOND_PATTERN = script_pattern("farm_bond", "( --once)?")
 BOND_DEVICE_NAMES = {"ipad": "iPad（副帳開房）", "main16pm": "主手機（主帳）", "iphone8": "iPhone 8（小帳）",
                      "iphonexs": "iPhone XS（小帳 2）"}
 BOND_NOT_IN_FARM: set = set()    # 只看畫面、farm_bond 不用的裝置（2026-11-06 起 iPhone 7 也是小帳）
@@ -774,8 +958,7 @@ def device_name_for(dev: str) -> Optional[str]:
 
 
 def bond_running() -> bool:
-    out = subprocess.run(["pgrep", "-f", BOND_PATTERN], capture_output=True, text=True)
-    return bool(out.stdout.strip())
+    return bool(script_procs(BOND_PATTERN))
 
 
 def bond_state() -> Dict[str, Any]:
@@ -787,35 +970,41 @@ def bond_state() -> Dict[str, Any]:
     today = _dt.datetime.now(_dt.timezone(_dt.timedelta(hours=8))).strftime("%Y-%m-%d")
     full_ledger = _read_json(BOND_LEDGER) if os.path.isfile(BOND_LEDGER) else {}
     accounts = _read_json(BOND_ACCOUNTS) if os.path.isfile(BOND_ACCOUNTS) else {}
+    running = bond_running()
+    # 這輪沒有主帳（farm_bond 寫的）。剛啟動、狀態檔還是上一輪的不算：腳本 300 秒沒更新狀態檔就會自己停
+    no_main = running and status.get("with_main") is False and time.time() - os.path.getmtime(BOND_STATUS) < 330
     # 名單、順序（A 系列在前、B 系列在後）、4 小時內刷過的冷卻，全部用 farm_bond 同一個函式算（不再各算各的）
     from farm_bond import account_plan
     extra = [p for p in (cfg.get("extra_accounts") or []) if p in accounts and p.split("/")[0] not in groups]
     rows = []
     skip = set(cfg.get("bond_skip") or [])
-    for r in account_plan(accounts, full_ledger, groups, extra, skip=skip):
+    # 沒有主帳刷完的：正在跑沒有主帳的一輪才算刷過；待機、有主帳時仍是待刷（主帳還要刷）
+    for r in account_plan(accounts, full_ledger, groups, extra, skip=skip, with_main=not no_main):
         rec, path = r["rec"], r["path"]
         label = re.sub(r"\s*\((?:\d+|ID未知)\)$", "", path.rsplit("/", 1)[-1]).strip()   # 資料夾名「暱稱 (ID)」
         rows.append({"path": path, "name": label or rec.get("name"), "id": rec.get("id"), "rank": rec.get("rank"),
                      "status": "todo" if r["status"] == "cool" else r["status"], "time": r["time"],
                      "cool_until": r["until"], "tier": r["tier"], "reason": r["reason"], "secs": r["secs"]})
-    running = bond_running()
     devices = []
+    smalls = list(cfg.get("small_devices") or BOND_SMALLS) if mode == "auto" else ["iphone8"]      # 和 /api/bond/start 一樣
     for name, label in BOND_DEVICE_NAMES.items():
         d = (status.get("devices") or {}).get(name, {})
-        auto = name == "iphone8" or mode == "auto"
+        auto = name in smalls if name in BOND_SMALLS else mode == "auto"
         if name == "iphonexs" and running and not d:
             auto = False                 # 這次沒接上（farm_bond 開始時沒偵測到），不算在跑
+        if name == "main16pm" and no_main:
+            auto = False
         fresh = running and d.get("t") and time.time() - d["t"] < 30
         shot = os.path.join(BOND_SHOT_DIR, name, "now.png") if name not in BOND_NOT_IN_FARM else ""
         shot_t = os.path.getmtime(shot) if shot and os.path.isfile(shot) else None
-        control = "尚未加入" if name in BOND_NOT_IN_FARM else ("Mac" if auto else ("這次沒用" if name in BOND_SMALLS else "你"))
+        control = "尚未加入" if name in BOND_NOT_IN_FARM else ("Mac" if auto else ("這次沒用" if name in BOND_SMALLS or (name == "main16pm" and no_main) else "你"))
         devices.append({"name": name, "label": label, "control": control, "shot_t": shot_t,
                         "connected": BOND_DEVICE_UDIDS.get(name) in usb_ids(), "battery": device_battery(name),
                         "screen": d.get("screen") if fresh else None,
                         "action": d.get("action") if fresh else None,
                         "account": d.get("account") if name in BOND_SMALLS else None})
     log = _tail(BOND_LOG, 60)             # bond.log 快 10 MB：從檔尾讀
-    return {"running": running, "paused": bool(cfg.get("paused")), "mode": mode, "group": "、".join(groups),
+    return {"running": running, "no_main": no_main, "paused": bool(cfg.get("paused")), "mode": mode, "group": "、".join(groups),
             "ss": SSMODE.from_config(cfg) != "off",       # 全自動 SS：沒寫＝開（farm_bond 也是），只有 false 才關
             "ss_mode": SSMODE.from_config(cfg),  # 三段：off／stage1／stage2（bond_config 存 false／true／"stage2"）
             "today": today, "accounts": rows, "limit": int(cfg.get("round_limit") or 0),
@@ -838,13 +1027,13 @@ GACHA_LEDGER = os.path.join(DATA_DIR, "gacha_signin_ledger.json")
 GACHA_LOG = os.path.join(DATA_DIR, "gacha_signin.log")
 GACHA_STOPFILE = os.path.join(DATA_DIR, "gacha_signin.stop")
 GACHA_VOTE = os.path.join(DATA_DIR, "vote_gacha.json")       # 13 週年人氣投票轉蛋抽過沒（gacha_signin 只看不抽）
-GACHA_PATTERN = r"[Pp]ython[0-9.]* .*gacha_signin\.py"
+GACHA_PATTERN = script_pattern("gacha_signin", flags_tail("--phones", "--groups", "--only", "--once", "--no-draw", "--no-rewards", "--spend-all"))
 GACHA_GROUPS = ("1 羈絆主力", "2 羈絆養成")
 GACHA_END = (2026, 12, 1)          # 使用者指示 12/1 移除（徽章發送到 11/30 03:59）
 _usb_cache: Dict[str, Any] = {"t": 0.0, "ids": []}
 
 
-TRAINING_PATTERN = r"[Pp]ython[0-9.]* .*farm_training\.py"
+TRAINING_PATTERN = script_pattern("farm_training", flags_tail("--devices", "--max", "--accounts", "--only", "--ss-mode", "--once", "--recheck", "--no-ss"))
 TRAINING_SCRIPT = os.path.join(BASE_DIR, "farm_training.py")
 TRAINING_LEDGER = os.path.join(BASE_DIR, "training_ledger.json")   # farm_training.py 寫在程式資料夾
 TRAINING_LOG = os.path.join(BASE_DIR, "training.log")
@@ -853,7 +1042,9 @@ TRAINING_DEVICES = ("ipad", "iphone8", "iphonexs", "main16pm")
 TRAINING_GROUPS = ("1 羈絆主力", "2 羈絆養成")
 
 
-EVENT_PATTERN = r"[Pp]ython[0-9.]* .*farm_(event|coop)\.py"     # 四台連線（farm_coop.py）共用日誌、狀態、停止檔，算同一個任務
+# 四台連線（farm_coop.py）共用日誌、狀態、停止檔，算同一個任務
+EVENT_PATTERN = script_pattern("farm_event|farm_coop", flags_tail("--device", "--plan", "--stage", "--count", "--account", "--semi", "--keep-phone-save",
+                                                                  "--host", "--accounts", "--no-main", "--dry", "--smalls-only"))
 EVENT_SCRIPT = os.path.join(BASE_DIR, "farm_event.py")
 COOP_SCRIPT = os.path.join(BASE_DIR, "farm_coop.py")
 COOP_HOSTS = ("ipad", "main16pm", "iphone8", "iphonexs")      # 都可以當房主；小帳體力多，當房主就不用吃主帳、副帳的體力罐
@@ -880,8 +1071,7 @@ def event_stages() -> List[Tuple[str, str]]:
 
 
 def event_running() -> bool:
-    out = subprocess.run(["pgrep", "-f", EVENT_PATTERN], capture_output=True, text=True)
-    return bool(out.stdout.strip())
+    return bool(script_procs(EVENT_PATTERN))
 
 
 def event_state(lines: Optional[List[str]] = None) -> Dict[str, Any]:
@@ -1055,14 +1245,13 @@ def validate_semi_decision(data: Any, status: Any) -> str:
 
 
 ASSIST_SCRIPT = os.path.join(BASE_DIR, "assist.py")
-ASSIST_PATTERN = r"[Pp]ython[0-9.]* .*assist\.py"
+ASSIST_PATTERN = script_pattern("assist", r"( --.*)?")
 ASSIST_LOG = os.path.join(DATA_DIR, "assist.log")
 
 
 def assist_running() -> bool:
     """代打（assist.py）：用主手機，和刷關、每日任務都不能同時跑。"""
-    out = subprocess.run(["pgrep", "-f", ASSIST_PATTERN], capture_output=True, text=True)
-    return bool(out.stdout.strip())
+    return bool(script_procs(ASSIST_PATTERN))
 
 
 def training_args(data: Dict[str, Any]) -> Tuple[Optional[List[str]], str]:
@@ -1080,8 +1269,7 @@ def training_args(data: Dict[str, Any]) -> Tuple[Optional[List[str]], str]:
 
 def training_running() -> bool:
     """訓練冒險（farm_training.py，終端機啟動）也會用小帳手機和 iPad。"""
-    out = subprocess.run(["pgrep", "-f", TRAINING_PATTERN], capture_output=True, text=True)
-    return bool(out.stdout.strip())
+    return bool(script_procs(TRAINING_PATTERN))
 
 
 def training_state() -> Dict[str, Any]:
@@ -1117,8 +1305,7 @@ def training_state() -> Dict[str, Any]:
 
 
 def gacha_running() -> bool:
-    out = subprocess.run(["pgrep", "-f", GACHA_PATTERN], capture_output=True, text=True)
-    return bool(out.stdout.strip())
+    return bool(script_procs(GACHA_PATTERN))
 
 
 def gacha_active(now: Any = None) -> bool:
@@ -1216,18 +1403,14 @@ HERO_SCRIPT = os.path.join(BASE_DIR, "hero_check.py")
 HERO_RESULT = os.path.join(BASE_DIR, "hero_check.json")
 HERO_LOG = os.path.join(BASE_DIR, "hero_check.log")
 HERO_STOPFILE = os.path.join(BASE_DIR, "hero_check.stop")
-HERO_PATTERN = r"[Pp]ython[0-9.]* .*hero_check\.py"
+HERO_PATTERN = script_pattern("hero_check", flags_tail("--phones", "--only", "--once", "--recheck"))
 HERO_GROUP = "2 羈絆養成"
 FAIL_TAGS = ("stop", "stuck", "timeout", "same_tap", "unknown", "lost", "danger", "wrong_account", "error", "home", "fatal")
 _batt_cache: Dict[str, Any] = {}
 
 
-def _pgrep(pat: str) -> bool:
-    return subprocess.run(["pgrep", "-f", pat], capture_output=True).returncode == 0
-
-
 def hero_running() -> bool:
-    return _pgrep(HERO_PATTERN)
+    return bool(script_procs(HERO_PATTERN))
 
 
 def _tail(path: str, n: int = 4000) -> List[str]:
@@ -1831,13 +2014,7 @@ def device_users() -> Dict[str, str]:
 def _running_args(pattern: str) -> List[List[str]]:
     """符合 pattern 的 Python 程式的參數（每個程式一份）。"""
     try:
-        pids = subprocess.run(["pgrep", "-f", pattern], capture_output=True, text=True).stdout.split()
-        out = []
-        for pid in pids:
-            line = subprocess.run(["ps", "-o", "args=", "-p", pid], capture_output=True, text=True).stdout.strip()
-            if line:
-                out.append(line.split())
-        return out
+        return [line.split() for _, line in script_procs(pattern)]
     except Exception:
         return []
 
@@ -2275,6 +2452,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         global FARM_PROC, FARM_EXIT
         p = urlparse(self.path).path
+        seen = dict(STOPS)            # 請求進來時按過幾次停止（排隊、查 iPad 狀態的那幾秒內又按了，就不啟動）
         length = int(self.headers.get("Content-Length", "0") or 0)
         if p == "/api/assist/decision":
             try:
@@ -2297,6 +2475,19 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             if err:
                 self._json({"ok": False, "msg": err})
                 return
+        if p.endswith("/start") or p == "/api/start_farm":
+            with START_LOCK:
+                self._post_action(p, raw, seen)
+        else:
+            self._post_action(p, raw, seen)
+
+    def _launch(self, kind: str, seen: Dict[str, int], args: List[str], env: Dict[str, str], log: str, stopfile: str = "",
+                stdout: bool = False, **extra: Any) -> None:
+        """啟動並回應：{ok: true, …extra} 或 {ok: false, msg}。"""
+        _, err = launch_script(kind, seen, [sys.executable, *args], env, log, stopfile, stdout)
+        self._json({"ok": False, "msg": err} if err else {"ok": True, **extra})
+
+    def _post_action(self, p: str, raw: str, seen: Dict[str, int]) -> None:
         if p == "/api/config":
             data = json.loads(raw)
             cur_cfg = _read_json(CONFIG_PATH) if os.path.isfile(CONFIG_PATH) else {}
@@ -2384,7 +2575,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             if farm_running():
                 self._json({"ok": True})
                 return
-            ok, msg = start_farm_proc(runs)
+            ok, msg = start_farm_proc(runs, seen)
             self._json({"ok": ok, "msg": msg})
         elif p == "/api/battle/start":
             data = json.loads(raw or "{}")
@@ -2393,16 +2584,13 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "msg": err})
             elif plan["kind"] in ("event", "coop"):
                 coop = plan["kind"] == "coop"
-                bm = busy_msg(coop_devices(plan["args"]) if coop else [data["device"]])
-                if bm:
-                    self._json({"ok": False, "msg": bm})
+                devs = coop_devices(plan["args"]) if coop else [data["device"]]
+                bm = busy_msg(devs)
+                env, err = (None, bm) if bm else launch_env(devs)
+                if err:
+                    self._json({"ok": False, "msg": err})
                 else:
-                    if os.path.exists(EVENT_STOPFILE):
-                        os.remove(EVENT_STOPFILE)
-                    with open(EVENT_LOG, "a", encoding="utf-8") as errf:
-                        subprocess.Popen([sys.executable, COOP_SCRIPT if coop else EVENT_SCRIPT, *plan["args"]], cwd=BASE_DIR,
-                                         stdout=subprocess.DEVNULL, stderr=errf)
-                    self._json({"ok": True})
+                    self._launch("event", seen, [COOP_SCRIPT if coop else EVENT_SCRIPT, *plan["args"]], env, EVENT_LOG, EVENT_STOPFILE)
             else:
                 cfg = _read_json(CONFIG_PATH) if os.path.isfile(CONFIG_PATH) else {}
                 if cfg.get("stage") != plan["stage"]:
@@ -2410,7 +2598,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 cfg = _read_json(CONFIG_PATH)
                 cfg["paused"] = False
                 _write_json(CONFIG_PATH, cfg)
-                ok, msg = start_farm_proc(plan["runs"])
+                ok, msg = start_farm_proc(plan["runs"], seen)
                 self._json({"ok": ok, "msg": msg})
         elif p == "/api/semi/decide":
             data = json.loads(raw or "{}")
@@ -2455,17 +2643,12 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                     _write_json(path, preset)
                 self._json({"ok": True, "unified": unified_settings(sid)})   # 腳本每一場開始重讀：正在打的這場不變，下一場生效
         elif p == "/api/battle/stop":
+            note_stop("event", "farm")                 # 正在啟動、還沒跑起來的也算
             if event_running():
-                open(EVENT_STOPFILE, "w").close()      # 腳本每秒檢查；正在打的帳號關遊戲、不存回
+                note_stop("event", stopfile=EVENT_STOPFILE)      # 腳本每秒檢查；正在打的帳號關遊戲、不存回
                 self._json({"ok": True, "kind": "event"})
             else:
-                subprocess.run(["pkill", "-TERM", "-f", FARM_PATTERN])
-                deadline = time.time() + 6.0
-                while time.time() < deadline and farm_running():
-                    time.sleep(0.2)
-                forced = farm_running()
-                if forced:
-                    subprocess.run(["pkill", "-KILL", "-f", FARM_PATTERN])
+                forced = stop_scripts(FARM_PATTERN)
                 farm_exit_code()
                 self._json({"ok": True, "kind": "farm", "forced": forced})
         elif p == "/api/mode":
@@ -2490,14 +2673,9 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             elif all(n in users for n in BOND_SMALLS):
                 self._json({"ok": False, "msg": busy_msg(list(BOND_SMALLS), users)})
             else:
-                if os.path.exists(HERO_STOPFILE):
-                    os.remove(HERO_STOPFILE)
-                with open(HERO_LOG, "a", encoding="utf-8") as errf:
-                    subprocess.Popen([sys.executable, HERO_SCRIPT, "--recheck"], cwd=BASE_DIR,
-                                     stdout=subprocess.DEVNULL, stderr=errf)
-                self._json({"ok": True})
+                self._launch("hero", seen, [HERO_SCRIPT, "--recheck"], launch_env(list(BOND_SMALLS))[0], HERO_LOG, HERO_STOPFILE)
         elif p == "/api/hero/stop":
-            open(HERO_STOPFILE, "w").close()
+            note_stop("hero", stopfile=HERO_STOPFILE)
             self._json({"ok": True})
         elif p == "/api/bond/start":
             data = json.loads(raw or "{}")
@@ -2507,21 +2685,20 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             bcfg = _read_json(BOND_CONFIG) if os.path.isfile(BOND_CONFIG) else {}
             auto = bcfg.get("mode", "semi") == "auto"
             users = device_users()
-            msg = busy_msg(["ipad", "main16pm"], users) if auto else None
             smalls = list(bcfg.get("small_devices") or BOND_SMALLS) if auto else ["iphone8"]
-            if msg:
-                self._json({"ok": False, "msg": msg})
+            # 半自動：iPad、主手機是使用者自己操作。全自動：只有 iPad 不能用、小帳手機全部不能用才擋；主手機怎樣都不擋
+            msg = (busy_msg(["ipad"], users) if auto else None) or smalls_blocked(smalls, users)
+            env, err = (None, msg) if msg else launch_env((["ipad"] if auto else []) + smalls)
+            if err:
+                self._json({"ok": False, "msg": err})
                 return
-            if all(n in users for n in smalls):
-                self._json({"ok": False, "msg": busy_msg(smalls, users)})
+            note = no_main_note(users) if auto else ""
+            if STOPS.get("bond", 0) != seen.get("bond", 0):
+                self._json({"ok": False, "msg": STOPPED_MSG})      # 先看一次：不啟動就不要解除暫停（launch_script 會再看一次）
                 return
             bond_set(paused=False)
-            if os.path.exists(BOND_STOPFILE):
-                os.remove(BOND_STOPFILE)
-            args = [sys.executable, BOND_SCRIPT] + (["--once"] if data.get("once") else [])
-            with open(BOND_LOG, "a", encoding="utf-8") as errf:
-                subprocess.Popen(args, cwd=BASE_DIR, stdout=subprocess.DEVNULL, stderr=errf)
-            self._json({"ok": True})
+            self._launch("bond", seen, [BOND_SCRIPT] + (["--once"] if data.get("once") else []), env, BOND_LOG, BOND_STOPFILE,
+                         **({"note": note} if note else {}))
         elif p == "/api/gacha/start":
             data = json.loads(raw or "{}")
             phones = [n for n in (data.get("phones") or []) if n in BOND_SMALLS]
@@ -2535,12 +2712,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             elif not phones:
                 self._json({"ok": False, "msg": "至少勾一台手機"})
             else:
-                if os.path.exists(GACHA_STOPFILE):
-                    os.remove(GACHA_STOPFILE)
-                with open(GACHA_LOG, "a", encoding="utf-8") as errf:
-                    subprocess.Popen([sys.executable, GACHA_SCRIPT, "--phones", ",".join(phones), *extra],
-                                     cwd=BASE_DIR, stdout=subprocess.DEVNULL, stderr=errf)
-                self._json({"ok": True})
+                self._launch("gacha", seen, [GACHA_SCRIPT, "--phones", ",".join(phones), *extra], launch_env(phones)[0], GACHA_LOG, GACHA_STOPFILE)
         elif p == "/api/training/start":
             data = json.loads(raw or "{}")
             devs = [n for n in (data.get("devices") or []) if n in TRAINING_DEVICES]
@@ -2551,13 +2723,10 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "msg": busy_msg(devs)})
             elif err:
                 self._json({"ok": False, "msg": err})
+            elif (launch := launch_env(devs))[1]:
+                self._json({"ok": False, "msg": launch[1] + ("；只刷其他裝置就先取消勾選 iPad" if len(devs) > 1 else "")})
             else:
-                if os.path.exists(TRAINING_STOPFILE):
-                    os.remove(TRAINING_STOPFILE)
-                args = [sys.executable, TRAINING_SCRIPT, *targs]
-                with open(TRAINING_LOG, "a", encoding="utf-8") as errf:
-                    subprocess.Popen(args, cwd=BASE_DIR, stdout=subprocess.DEVNULL, stderr=errf)
-                self._json({"ok": True})
+                self._launch("training", seen, [TRAINING_SCRIPT, *targs], launch[0], TRAINING_LOG, TRAINING_STOPFILE)
         elif p == "/api/event/start":
             data = json.loads(raw or "{}")
             args, err = event_args(data)
@@ -2567,15 +2736,12 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "msg": err})
             elif busy_msg([data["device"]]):
                 self._json({"ok": False, "msg": busy_msg([data["device"]])})
+            elif (launch := launch_env([data["device"]]))[1]:
+                self._json({"ok": False, "msg": launch[1]})
             else:
-                if os.path.exists(EVENT_STOPFILE):
-                    os.remove(EVENT_STOPFILE)
-                with open(EVENT_LOG, "a", encoding="utf-8") as errf:
-                    subprocess.Popen([sys.executable, EVENT_SCRIPT, *args], cwd=BASE_DIR,
-                                     stdout=subprocess.DEVNULL, stderr=errf)
-                self._json({"ok": True})
+                self._launch("event", seen, [EVENT_SCRIPT, *args], launch[0], EVENT_LOG, EVENT_STOPFILE)
         elif p == "/api/event/stop":
-            open(EVENT_STOPFILE, "w").close()      # 腳本每秒檢查；正在打的帳號關遊戲、不存回
+            note_stop("event", stopfile=EVENT_STOPFILE)      # 腳本每秒檢查；正在打的帳號關遊戲、不存回
             self._json({"ok": True})
         elif p == "/api/assist/start":
             data = json.loads(raw or "{}")
@@ -2584,25 +2750,18 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             elif busy_msg(["main16pm"]):
                 self._json({"ok": False, "msg": busy_msg(["main16pm"])})
             else:
-                args = [sys.executable, ASSIST_SCRIPT] + (["--in-battle"] if data.get("in_battle") else [])
-                with open(ASSIST_LOG, "a", encoding="utf-8") as errf:
-                    subprocess.Popen(args, cwd=BASE_DIR, stdout=errf, stderr=errf)
-                self._json({"ok": True})
+                self._launch("assist", seen, [ASSIST_SCRIPT] + (["--in-battle"] if data.get("in_battle") else []), launch_env(["main16pm"])[0],
+                             ASSIST_LOG, stdout=True)
         elif p == "/api/assist/stop":
+            note_stop("assist")
             # SIGTERM -> assist.py 轉成正常結束 -> finally 釋放手機；6 秒還在才強制結束
-            subprocess.run(["pkill", "-TERM", "-f", ASSIST_PATTERN])
-            deadline = time.time() + 6.0
-            while time.time() < deadline and assist_running():
-                time.sleep(0.2)
-            forced = assist_running()
-            if forced:
-                subprocess.run(["pkill", "-KILL", "-f", ASSIST_PATTERN])
+            forced = stop_scripts(ASSIST_PATTERN)
             self._json({"ok": True, "forced": forced})
         elif p == "/api/training/stop":
-            open(TRAINING_STOPFILE, "w").close()   # 腳本每秒檢查；正在打的帳號關遊戲、不存回
+            note_stop("training", stopfile=TRAINING_STOPFILE)   # 腳本每秒檢查；正在打的帳號關遊戲、不存回
             self._json({"ok": True})
         elif p == "/api/gacha/stop":
-            open(GACHA_STOPFILE, "w").close()     # 腳本每秒檢查；正在處理的帳號不存回，下次重跑
+            note_stop("gacha", stopfile=GACHA_STOPFILE)     # 腳本每秒檢查；正在處理的帳號不存回，下次重跑
             self._json({"ok": True})
         elif p == "/api/bond/pause":
             paused = bool(json.loads(raw or "{}").get("paused"))
@@ -2643,33 +2802,22 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             bond_set(mode=mode)
             self._json({"ok": True, "mode": mode})
         elif p == "/api/bond/stop":
-            open(BOND_STOPFILE, "w").close()          # 腳本每秒檢查，會釋放手機後結束
+            note_stop("bond", stopfile=BOND_STOPFILE)          # 腳本每秒檢查，會釋放手機後結束
+            targets = script_ids(BOND_PATTERN)         # 記住按停止當下的這一場；之後再按開始的新一場不處理
             # 先等 3 秒讓腳本自己收；還在跑就送 SIGTERM（同樣會設 STOP），之後在背景再補一刀，不讓請求卡住
-            deadline = time.time() + 3.0
-            while time.time() < deadline and bond_running():
-                time.sleep(0.2)
-            forced = bond_running()
+            forced = not wait_gone(BOND_PATTERN, targets, 3.0)
             if forced:
-                subprocess.run(["pkill", "-TERM", "-f", BOND_PATTERN])
-                def _ensure_dead():
+                signal_scripts(BOND_PATTERN, "TERM", targets)
+
+                def _ensure_dead() -> None:
                     time.sleep(12)
-                    if bond_running():
-                        # 強制結束時連子程序（iphone-use-mcp）一起收，不留下手機的控制鎖
-                        pids = subprocess.run(["pgrep", "-f", BOND_PATTERN], capture_output=True, text=True).stdout.split()
-                        for pid in pids:
-                            subprocess.run(["pkill", "-TERM", "-P", pid])
-                        subprocess.run(["pkill", "-KILL", "-f", BOND_PATTERN])
-                threading.Thread(target=_ensure_dead, daemon=True).start()
+                    signal_scripts(BOND_PATTERN, "KILL", targets, children=True)
+                threading.Thread(target=_ensure_dead, name="bond-kill", daemon=True).start()
             self._json({"ok": True, "forced": forced})
         elif p == "/api/stop_farm":
+            note_stop("farm")
             # SIGTERM -> farm raises SystemExit -> phone owner lock is released.
-            subprocess.run(["pkill", "-TERM", "-f", FARM_PATTERN])
-            deadline = time.time() + 6.0
-            while time.time() < deadline and farm_running():
-                time.sleep(0.2)
-            forced = farm_running()
-            if forced:
-                subprocess.run(["pkill", "-KILL", "-f", FARM_PATTERN])
+            forced = stop_scripts(FARM_PATTERN)
             farm_exit_code()
             self._json({"ok": True, "forced": forced})
         else:

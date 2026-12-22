@@ -3000,7 +3000,7 @@ function bdRender(s) {
   pill.className = 'pill' + (s.running ? (s.paused ? ' pause' : ' run') : '');
   document.querySelectorAll('#bdMode button').forEach(b => { b.classList.toggle('on', b.dataset.mode === s.mode); b.disabled = s.running; });
   document.getElementById('bdMode').title = s.mode === 'auto'
-    ? '全自動：iPad 開房，iPhone 8 小帳先進房、主手機最後加入，全部由 Mac 操作（3 人房；iPhone XS 尚未支援刷羈絆）。'
+    ? '全自動：iPad 開房，小帳手機先進房、主手機最後加入，全部由 Mac 操作；主手機沒接也能刷，這輪就沒有主帳。'
     : '半自動：你操作 iPad 開房、主手機加入；iPhone 8 由 Mac 輪替小帳、進房、發射、結算。';
   document.getElementById('bdStart').disabled = s.running;
   ssPaint('bdSS', ssModeOf(s), s.running);
@@ -3017,7 +3017,8 @@ function bdRender(s) {
   bdPaintDevices(s, now);
   const total = s.accounts.length, todo = s.accounts.filter(a => a.status === 'todo').length;
   document.getElementById('bdBarMini').style.width = total ? (100 * s.done / total) + '%' : '0';
-  document.getElementById('bdCountMini').innerHTML = `今天 ${s.done} / ${total}` + (s.failed ? `　<span style="color:var(--red)">失敗 ${s.failed}</span>` : '');
+  document.getElementById('bdCountMini').innerHTML = `今天 ${s.done} / ${total}` + (s.failed ? `　<span style="color:var(--red)">失敗 ${s.failed}</span>` : '') +
+    (s.no_main ? '　<b title="主手機沒有加入，其他裝置照常刷">這輪沒有主帳</b>' : '');
   bdPaintBoard(s, nowSet);
   smRender(s);
   trRender(s);
@@ -3367,7 +3368,7 @@ function bdPaintDevices(s, now) {
 }
 async function bdPost(url, body) {
   const r = await (await fetch(url, {method: 'POST', body: JSON.stringify(body || {})})).json();
-  document.getElementById('bdMsg').textContent = r.ok ? '' : (r.msg || '失敗');
+  document.getElementById('bdMsg').textContent = r.ok ? (r.note || '') : (r.msg || '失敗');
   bdPoll();
   return r;
 }

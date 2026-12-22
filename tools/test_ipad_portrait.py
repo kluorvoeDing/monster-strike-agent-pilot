@@ -489,7 +489,8 @@ def guard_on():
     want = {"ipad": True, "main16pm": False, "iphone8": False}
 
     def fakes():
-        return {n: types.SimpleNamespace(name=n, guard_app=False, can_switch=n == "iphone8", close=lambda: None) for n in names}
+        return {n: types.SimpleNamespace(name=n, guard_app=False, can_switch=n == "iphone8", close=lambda: None,
+                                         front_app=lambda: D.GAME_APP) for n in names}      # farm_bond 開主手機後先看前景是不是遊戲
 
     old, argv = {}, sys.argv
 
@@ -514,7 +515,7 @@ def guard_on():
         c = dict(FB.cfg(), mode="auto", small_devices=["iphone8"])
         c["devices"] = {"ipad": {"role": "host", "slots": [1]}, "main16pm": {"role": "main", "slots": [2]}, "iphone8": {"role": "small", "slots": [3]}}
         patch(FB, log=nolog, STOPFILE=os.path.join(TMP, "b.stop"), STATUS=os.path.join(TMP, "status.json"), set_status=nolog, cfg=lambda: c,
-              small_reachable=lambda n: True, open_device=lambda n, log, task="": devs2[n], small_loop=grab, host_loop=grab, main_loop=grab,
+              small_reachable=lambda n: True, open_device=lambda n, log, task="", **k: devs2[n], small_loop=grab, host_loop=grab, main_loop=grab,
               battle_review=types.SimpleNamespace(log_batch=nolog),
               subprocess=types.SimpleNamespace(run=lambda *a, **k: types.SimpleNamespace(returncode=1, stdout="")))
         patch(msctl, sync_pending=lambda **k: 0)

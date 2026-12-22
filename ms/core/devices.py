@@ -120,7 +120,7 @@ PROFILES = {
     # 戰鬥欄位（portrait_y、name_y、deck_y、ss、settle）還沒用 XS 截圖量過，先照同一族的 main16pm（點擊會照這些位置點，量好前每個用到的地方都要靠畫面文字核對）；
     # library 是 2026-12-16 XS 實機量的（見下面）。
     "iphonexs": dict(rect=(0.0, 0.0, 1.0, 1.0), aspect=375 / 812,
-                     portrait_y=(0.729, 0.821), name_y=(0.795, 0.825),   # 沿用 main16pm（和 16PM 只差 4 u ≈ 0.0025，2026-12-16 配準），還沒在 XS 實點過
+                     portrait_y=(0.729, 0.821), name_y=(0.795, 0.825),   # 沿用 main16pm；2026-12-22 疊在 XS 戰鬥真圖（xs_1216/battle_turn1、ss_slot1_before）上看，頭像框四邊對得上；名字列還沒有 XS 多人真圖
                      deck_y=(0.725, 0.7265, 0.728),                     # 沿用 main16pm（和 16PM 只差 4 u ≈ 0.0025，2026-12-16 配準），還沒在 XS 實點過
                      settle=1.5,                                        # 沿用 main16pm；XS 是越獄機，iPhone 8 用 0.6，之後實測再調
                      # field：2026-12-16 XS 實機戰鬥截圖（A03 訓練冒險 策謀家，縮成寬 750 高 1624）和 main16pm 戰鬥畫面比：血條面板黃線
@@ -403,7 +403,13 @@ class Device:
         W, H = im.size
         x0, y0, x1, y1 = self.rect
         ya, yb = TEAM_PORTRAIT_Y[self.name]
-        ref = np.asarray(Image.open(LUCIFER_REF.format(self.name)).convert("RGB"), dtype=float)
+        try:
+            ref = np.asarray(Image.open(LUCIFER_REF.format(self.name)).convert("RGB"), dtype=float)
+        except OSError:                  # 這台沒有參考頭像（iPhone XS）：當作沒看到，靠其他裝置合併的；沒有路西法照樣打
+            if not self.__dict__.get("_no_luc_ref"):
+                self._no_luc_ref = True
+                self.log(f"[{self.name}] 沒有路西法的參考頭像，這台不認路西法（用其他裝置看到的）")
+            return []
         out = []
         for k, (a, b) in enumerate(TEAM_SLOTS_X, 1):
             box = (int((x0 + a * (x1 - x0)) * W), int((y0 + ya * (y1 - y0)) * H),
@@ -618,6 +624,48 @@ def wait_drivable(c: Any, tries: int) -> Dict[str, Any]:
     return st
 
 
+class MainNotReady(RuntimeError):
+    """主手機這次用不了（沒接上、要解鎖、連不回來、被別的工作階段佔用）：刷羈絆照樣跑，只是沒有主帳。"""
+
+
+MAIN_WAIT_S = 60.0       # 主手機最多等這麼久（重連、等使用者解鎖）
+
+
+def wait_main(c: Any, log: Any, secs: float = MAIN_WAIT_S) -> None:
+    """主手機可有可無（2026-12-22 使用者）：可以操作才返回，不然丟 MainNotReady。
+    沒接上（離線）就馬上放棄、一次重連都不送；已釋放（正常狀態）只送一次 phone_reconnect；總共最多等 secs 秒。"""
+    t0, sent, off, said = time.time(), False, 0, False
+    while True:
+        st = c.status()
+        hint = str(st.get("hint") or "")
+        gone = st.get("setup_blocked_on") == "not_connected" or st.get("device_state") == "offline"
+        busy = bool(st.get("reconnecting") or st.get("warming") or st.get("releasing"))
+        lock = bool(st.get("locked") or st.get("setup_phase") == "lock-wait")
+        owner, left = st.get("owner"), st.get("owner_lease_remaining_secs")
+        held = (isinstance(owner, str) and owner and iphone_use_owner("main16pm") not in owner
+                and isinstance(left, (int, float)) and left > 0)           # 點擊會被擋（phone_owned）
+        if st.get("drivable") and not held:
+            return
+        off = off + 1 if gone and not busy else 0
+        raw = "、".join(f"{k}={str(st.get(k))[:3] + '…' if k == 'owner' else st.get(k)}" for k in ("device_state", "setup_phase", "setup_blocked_on", "owner", "owner_lease_remaining_secs")
+                        if st.get(k) not in (None, ""))          # 擁有者名稱只寫開頭（完整的不進日誌）
+        if off and (not sent or off >= 2):        # 重連之後第一次讀到離線可能只是還沒連上，再看一次
+            raise MainNotReady(f"主手機沒有接上（離線；{raw}）")
+        if not sent and not held and not busy and not gone and (
+                st.get("released") or st.get("device_state") == "released" or ("released" in hint and "reconnect" in hint)):
+            sent = True
+            log("[main16pm] 主手機已釋放，重連一次")
+            c.call_tool("phone_reconnect")
+            continue
+        if lock and not said:
+            said = True
+            log(f"[main16pm] 主手機鎖著或要密碼，請解鎖（最多等 {secs:.0f} 秒，過了這輪就不帶主帳）")
+        if time.time() - t0 >= secs:
+            why = "主手機被別的工作階段佔用" if held else "主手機要解鎖" if lock else f"主手機 {secs:.0f} 秒內連不上"
+            raise MainNotReady(f"{why}（{raw}）")
+        time.sleep(3)
+
+
 def keep_ipad(name: str) -> bool:
     """這台是不是「不准釋放、也不准自動重連」的 iPad：MS_KEEP_IPAD=1（值正好 "1"）。主手機一律不是。"""
     return name == "ipad" and os.environ.get("MS_KEEP_IPAD") == "1"
@@ -656,7 +704,8 @@ class IphoneUseDevice(Device):
     _conv = False        # 最近一次 to_screen 用的是不是直放（送出前和 _portrait 對不上＝座標是照舊方向算的）
     drag_hold_ms = 120   # 拖曳前按住多久。刷羈絆、訓練冒險用 120；統一引擎的關卡要聚能，farm_event 改成 30（和舊腳本 gauge_hold_ms 一樣）
 
-    def __init__(self, name: str, instance: str, log) -> None:
+    def __init__(self, name: str, instance: str, log, optional: bool = False) -> None:
+        """optional：這台可有可無（刷羈絆的主手機）——很快就決定能不能用，不能用丟 MainNotReady（wait_main）。"""
         super().__init__(name, log)
         sys.path.insert(0, HERE)
         from ms_pilot.core.client import iPhoneClient, resolve_mcp_binary
@@ -677,6 +726,13 @@ class IphoneUseDevice(Device):
                 self._require_kept()
             except Exception:
                 self.c.close(release=False)      # 收掉子行程，不送釋放
+                raise
+            st = {"drivable": True}
+        elif optional:
+            try:
+                wait_main(self.c, log)
+            except Exception:
+                self.c.close()                   # 可能剛重連過：照紅線 4 釋放、收掉子行程
                 raise
             st = {"drivable": True}
         else:
@@ -893,8 +949,9 @@ def devlock():
     return d
 
 
-def open_device(name: str, log, task: str = "") -> Device:
-    """打開一台裝置，並拿這台的裝置鎖。別的腳本在用就丟 devlock.Busy（訊息寫是誰在用）。"""
+def open_device(name: str, log, task: str = "", optional: bool = False) -> Device:
+    """打開一台裝置，並拿這台的裝置鎖。別的腳本在用就丟 devlock.Busy（訊息寫是誰在用）。
+    optional：可有可無的主手機，見 IphoneUseDevice（越獄機沒有差別）。"""
     if name not in ("iphone8", "iphone7", "iphonexs", "main16pm", "ipad"):
         raise ValueError(name)
     if not task:
@@ -905,7 +962,7 @@ def open_device(name: str, log, task: str = "") -> Device:
     try:
         if name in ("iphone8", "iphone7", "iphonexs"):
             return JailbreakDevice(name, log)
-        return IphoneUseDevice(name, "default" if name == "main16pm" else "ipad", log)
+        return IphoneUseDevice(name, "default" if name == "main16pm" else "ipad", log, **({"optional": True} if optional else {}))
     except Exception:
         dl.release_device(name)
         raise

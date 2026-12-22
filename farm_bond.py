@@ -2,8 +2,8 @@
 刷羈絆（光明神殿 時之間 壹，友情暗語 222）。
 
 角色：
-  host  ：iPad 副帳開房（auto 或 human）
-  main  ：主手機主帳，在 3P（房主 1P＋4P、小帳 2P）（auto 或 human）
+  host  ：iPad 副帳開房（auto 或 human），一定要有
+  main  ：主手機主帳，在 3P（房主 1P＋4P、小帳 2P）（auto 或 human）；全自動時可有可無：用不了就沒有主帳，房主＋小帳照樣刷
   small ：越獄 iPhone 8，輪替小帳（auto）
 模式：
   全自動 = host、main、small 都 auto
@@ -16,15 +16,17 @@
   python3 farm_bond.py --once     小帳只跑 1 個帳號（實測用）
 小帳手機上有還沒存回的變動（例如你手動換了隊伍）：那一台停下來，不覆蓋、不換下一個帳號；另一台小帳照常打完（沒有另一台就整輪結束）。
 """
+import time
+T_START = time.time()      # 本程式啟動的時間（要在其他模組載入之前）：比它舊的停止檔才是上一輪留下的
 import datetime
 import json
 import math
 import os
+import re
 import signal
 import sys
 import subprocess
 import threading
-import time
 import traceback
 from typing import Any, Dict, List, Optional
 
@@ -43,6 +45,8 @@ import account_runner as R  # noqa: E402   結束註記、離開紀錄（和其�
 from ms.core import cli as CLI  # noqa: E402
 from bond_devices import open_device, Device, MSCTL_DIR, TEAM_NAME_Y  # noqa: E402
 from ms.battle.loop import AIM_FRESH_S, ELIM_NOTE, deck_slot, elim_used, real_seen  # noqa: E402
+from ms.battle import gauge as GA  # noqa: E402
+from ms.battle import smart as SM  # noqa: E402   智慧戰術（單人、連線、刷羈絆共用）
 from ms.battle import ss as SSM  # noqa: E402   全自動 Strike Shot（所有戰鬥腳本共用）
 from ms.battle import ss_mode as SSMODE  # noqa: E402   自動 SS 三段（off／stage1／stage2）
 if MSCTL_DIR not in sys.path:
@@ -66,6 +70,7 @@ DEFAULT_CONFIG = {
     "extra_accounts": [],                 # 群組以外個別加入的帳號路徑（例如階級夠的 B 系列）
     "bond_skip": [],                      # 有資格但使用者在指揮艙點掉、這次不刷的帳號（2026-11-24）
     "ss": True,                           # 全自動 Strike Shot（指揮艙「自動 SS」三段：false＝不放、true＝1 段就放、"stage2"＝等 2 段；ms/battle/ss_mode.py）
+    "aim": "smart",                       # 瞄準：smart＝共用引擎的智慧戰術（撞兩個隊友觸發友情，aim_pick）；"nearest"＝舊的最近路西法／隊友（出狀況時的退路，改了下一發就生效）
     "devices": {
         # 槽位依房間人數決定（room_slots）：3 人房 房主 1P＋4P、小帳 2P、主帳 3P；
         # 4 人房（兩台小帳）房主 1P、兩個小帳 2P／3P（看誰先進房，從房間畫面讀）、主帳 4P
@@ -94,6 +99,7 @@ HOST_WAIT_S = 120       # 房主在房間等不齊人：等這麼久後，只要
 STOP = threading.Event()
 FINISHED = threading.Event()
 MAIN_ACTIVE = threading.Event()   # 這一輪有主帳在跑（沒有主帳時不檢查主帳有沒有進房）   # 小帳的帳號都刷完而收工（不是出錯）
+NO_MAIN = threading.Event()       # 這一輪確定沒有主帳（2026-12-22 使用者：沒有主手機也要能刷）：只有房主＋小帳。半自動不設（主帳是使用者自己操作）
 # 房間：房主每按一次「出擊開房」id＋1。小帳進房記下 entered[裝置]=id；主帳等這一間的小帳都進去了才加入。
 # players：房主按「開始」時的人數（3 或 4），決定房主有 1 格還是 2 格。
 ROOM: Dict[str, Any] = {"id": 0, "players": 3, "entered": {}, "first_t": 0.0, "last_t": 0.0, "main_used": -1, "main_rooms": set()}
@@ -172,6 +178,7 @@ def ledger_mark(rec: Dict[str, Any], status: str, at: float = 0.0, **kw: Any) ->
     when = datetime.datetime.fromtimestamp(at, TW) if at else datetime.datetime.now(TW)
     with _ledger_lock:
         led = load_json(LEDGER, {})
+        kw.setdefault("with_main", not NO_MAIN.is_set())      # False＝這一場沒有主帳，和主帳的羈絆沒有刷到（account_plan）
         led.setdefault(when.strftime("%Y-%m-%d"), {})[account_key(rec)] = dict(
             status=status, name=rec.get("name"), path=rec["path"],
             time=when.strftime("%H:%M:%S"), **kw)
@@ -180,11 +187,14 @@ def ledger_mark(rec: Dict[str, Any], status: str, at: float = 0.0, **kw: Any) ->
 
 def account_plan(acc: Dict[str, Any], led: Dict[str, Any], groups: List[str], extra: List[str],
                  now: Optional[datetime.datetime] = None, cool_hours: float = 4.0,
-                 skip: Any = ()) -> List[Dict[str, Any]]:
+                 skip: Any = (), with_main: bool = True) -> List[Dict[str, Any]]:
     """刷羈絆名單的唯一判斷（farm_bond 與指揮艙共用，2026-11-22 兩邊各算各的，午夜後顯示不一致）。
     回傳照刷的順序排好的列：群組（A 系列）在前、extra_accounts（B 系列）在後。
     status：done（今天刷過）／cool（今天還沒刷，但 cool_hours 內剛刷過，until 之後才刷）／failed／todo。
-    skip：使用者在指揮艙點掉的帳號（bond_skip），不進名單。"""
+    skip：使用者在指揮艙點掉的帳號（bond_skip），不進名單。
+    with_main：這一輪有沒有主帳（預設有）。帳本 with_main＝False 的完成（那一場沒有主帳）只在沒有主帳的一輪算刷過；有主帳的一輪仍是待刷，
+    也不受 cool_hours 限制，列上 solo＝True。舊紀錄沒有這個欄位＝有主帳。"""
+    counts = lambda r: r.get("status") == "done" and (not with_main or r.get("with_main") is not False)
     skip = set(skip or ())
     now = now or datetime.datetime.now(TW)
     today = now.strftime("%Y-%m-%d")
@@ -192,7 +202,7 @@ def account_plan(acc: Dict[str, Any], led: Dict[str, Any], groups: List[str], ex
     last_done: Dict[str, datetime.datetime] = {}
     for day, recs in led.items():
         for k, r in (recs or {}).items():
-            if r.get("status") != "done":
+            if not counts(r):
                 continue
             try:
                 t = datetime.datetime.strptime(f"{day} {r['time']}", "%Y-%m-%d %H:%M:%S").replace(tzinfo=TW)
@@ -208,7 +218,7 @@ def account_plan(acc: Dict[str, Any], led: Dict[str, Any], groups: List[str], ex
         key = account_key(v)
         r = (led.get(today) or {}).get(key, {})
         free = last_done[key] + datetime.timedelta(hours=cool_hours) if key in last_done else None
-        if r.get("status") == "done":
+        if counts(r):
             st = "done"
         elif free and free > now:
             st = "cool"
@@ -217,14 +227,15 @@ def account_plan(acc: Dict[str, Any], led: Dict[str, Any], groups: List[str], ex
         rows.append({"rec": v, "path": k, "key": key, "tier": 0 if g in groups else 1,
                      "order": (groups.index(g), k) if g in groups else (len(groups) + extra.index(k), k),
                      "status": st, "until": free.strftime("%H:%M") if st == "cool" else None,
-                     "time": r.get("time"), "reason": r.get("reason"), "secs": r.get("secs")})
+                     "time": r.get("time"), "reason": r.get("reason"), "secs": r.get("secs"),
+                     "solo": r.get("status") == "done" and r.get("with_main") is False})
     return sorted(rows, key=lambda x: x["order"])
 
 
 def _plan(group: Any) -> List[Dict[str, Any]]:
     groups = [group] if isinstance(group, str) else list(group)
     return account_plan(load_json(ACCOUNTS_JSON, {}), load_json(LEDGER, {}), groups,
-                        list(cfg().get("extra_accounts") or []), skip=cfg().get("bond_skip") or ())
+                        list(cfg().get("extra_accounts") or []), skip=cfg().get("bond_skip") or (), with_main=not NO_MAIN.is_set())
 
 
 def cooling_down(group: Any) -> List[str]:
@@ -252,7 +263,7 @@ def role_names() -> Dict[str, str]:
     c = cfg()
     rn = {f"small:{d}": n for d, n in TEAM["small_names"].items()
           if n and ROOM["entered"].get(d) == ROOM["id"]}
-    rn.update(main=c["names"]["main16pm"], host=c["names"]["ipad"])
+    rn.update(host=c["names"]["ipad"], **({} if NO_MAIN.is_set() else {"main": c["names"]["main16pm"]}))
     return rn
 
 
@@ -278,11 +289,14 @@ def merge_lobby_names(ln: Dict[int, str]) -> None:
 def new_room() -> None:
     with _team_lock:
         ROOM["id"] += 1
-        ROOM["players"] = 1 + max(1, len(ACTIVE_SMALLS)) + 1    # 先估：房主＋小帳＋主帳；按開始時再改成實際人數
+        ROOM["players"] = 1 + max(1, len(ACTIVE_SMALLS)) + (0 if NO_MAIN.is_set() else 1)    # 先估：房主＋小帳＋主帳（有的話）；按開始時再改成實際人數
 
 
 def room_slots(role: str) -> List[int]:
-    """設定的備用槽位：只有房主、主帳有固定位置；小帳兩台時誰先進房不一定，沒有備用位置。"""
+    """設定的備用槽位（讀到隊伍列的名字就以名字為準）：只有房主、主帳有固定位置；小帳兩台時誰先進房不一定，沒有備用位置。
+    2 人房（房主＋1 個小帳）每人 2 顆：房主 1、3，加入的 2、4。"""
+    if ROOM["players"] == 2:
+        return [1, 3] if role == "host" else [2, 4]
     four = ROOM["players"] >= 4
     if role == "host":
         return [1] if four else [1, 4]
@@ -291,7 +305,7 @@ def room_slots(role: str) -> List[int]:
         if rid == ROOM["id"] and pos:
             return [pos]                # 實際進房的順序（等太久先進時可能是 3P，不是 4P）
         return [4] if four else [3]
-    return [] if four else [2]
+    return [] if four or NO_MAIN.is_set() else [2]      # 沒有主帳的 3 人房＝兩台小帳
 
 
 def main_should_wait() -> bool:
@@ -315,7 +329,10 @@ def main_should_wait() -> bool:
 
 
 def host_expected(mem: Dict[str, Any]) -> int:
-    """房主要等幾個人加入：主帳＋正在跑帳號的小帳。等太久就有主帳＋1 個小帳先開始。"""
+    """房主要等幾個人加入：主帳（有的話）＋正在跑帳號的小帳。等太久就有主帳＋1 個小帳先開始；沒有主帳時有 1 個小帳就開始。"""
+    if NO_MAIN.is_set():
+        late = mem.get("lobby_t0") and time.time() - mem["lobby_t0"] > HOST_WAIT_S
+        return 1 if late else max(1, len(ACTIVE_SMALLS))
     want = 1 + max(1, len(ACTIVE_SMALLS))
     if want > 2 and mem.get("lobby_t0") and time.time() - mem["lobby_t0"] > HOST_WAIT_S:
         # 只有主帳已經在房裡才提早開始：不然來的兩個可能都是小帳，開打後沒有主帳、羈絆白刷
@@ -379,6 +396,7 @@ class RoundFailed(Exception):
     pass
 
 
+FOE_AFTER_S = 5.0         # 輪到自己、看不到任何隊友超過這麼久，才改打最近的敵人（一回合只有 30 秒）
 RESHOOT_S = 5.0           # 同一顆隔這麼久才再拉（以前每 1.2 秒拉一次，球在飛時也拉）；還要確定球停了
 
 
@@ -418,8 +436,55 @@ def my_balls(eyes: Any, items: List[Dict[str, Any]], png: Optional[str] = None, 
             eyes.add(n, it["x"], min(it["y"] + 0.03, 0.72), eyes.seen_t, "玩家編號")
 
 
+# 刷羈絆沒有關卡檔：內建一份給共用引擎（ms/battle/smart.py）。球型、能力每個帳號不同、都不知道 → 不寫 route.kinds／skills；
+# 球型未知時 smart 第一層就是「撞兩個隊友」。
+BOND_STAGE: Dict[str, Any] = {"id": "bond_toki1", "quest_name": "光明神殿 時之間 壹", "aim": "smart"}
+
+
+def allies_hit(best: Dict[str, Any], me: int, balls: Dict[int, Any], asp: float) -> List[int]:
+    """智慧戰術這條線會碰到第幾顆隊友。combo 自己有列；其他打法看畫出來的線（標稱路線）有沒有經過，而且模擬平均也要碰得到。"""
+    if best.get("mode") == "combo":
+        return [int(n) for n in best["allies"]]
+    if not float(best.get("allies") or 0) >= 0.8:
+        return []
+    from ms.battle import planner as RP
+    pts = [RP.to_u(x, y, asp) for x, y in best.get("path") or ()]
+    return sorted(RP._allies_on(pts, {n: tuple(b[:2]) for n, b in balls.items() if n != me}, asp))
+
+
+def aim_pick(dev: Device, me: int, balls: Dict[int, Any], lucifers: Any, aim: str, foes: bool = True) -> Any:
+    """這一發瞄哪裡：(pick, 原因)，格式同 tactics.choose。2026-12-22 使用者：刷羈絆要套共用引擎；有沒有路西法都要能打。
+    smart（預設，和 farm_coop／單人同一套 smart.plan_smart）：一定要碰得到隊友（刷羈絆靠友情技）——
+      1. 智慧戰術的線碰得到隊友：用它；看得到別的路西法時，線要經過路西法才用。
+      2. 不然：看得到別的路西法就直接瞄最近的路西法，沒有就最近隊友。
+      3. 連隊友都看不到：foes 才打最近的敵人（呼叫端先多看幾秒：隊友的球號常常晚一張才讀到）。
+    nearest：舊的（最近路西法 → 最近隊友）。智慧戰術算不出來、出錯，一律走 2，不會因此不出手。"""
+    asp = dev.aspect()
+    if aim != "smart":
+        return TC.choose(me, balls, "lucifer", asp, (), lucifers=lucifers)
+    luc = {n for n in lucifers if n != me and n in balls}
+
+    def smart() -> Any:
+        try:
+            best, why = SM.plan_smart(dev, BOND_STAGE, me, balls)
+            if not best:
+                return None, why
+            hit = allies_hit(best, me, balls, asp)
+            if not hit:
+                return None, f"［{best.get('mode')}］這條線碰不到隊友"
+            if luc and not luc & set(hit):
+                return None, f"［{best.get('mode')}］這條線只碰第 {'、'.join(map(str, hit))} 顆，碰不到路西法"
+            return dict(best, hit=hit), ""
+        except Exception as e:
+            return None, f"出錯（{type(e).__name__}: {e}）"
+    pick, why = TC.choose(me, balls, "smart", asp, (lambda: V.targets(dev.last_png, dev.rect, BOND_STAGE["id"])) if foes else (), smart=smart)
+    if pick and pick["kind"] == "ally" and luc:
+        pick = dict(TC.choose(me, balls, "lucifer", asp, (), lucifers=luc)[0], fallback=pick["fallback"])
+    return pick, why
+
+
 def shoot(dev: Device, items: List[Dict[str, Any]], mem: Dict[str, Any], slots: List[int]) -> bool:
-    """輪到自己才朝最近的路西法發射，沒有路西法就朝最近的隊友（tactics.choose）。回傳是否有拉彈弓。
+    """確定輪到自己才出手；瞄哪裡見 aim_pick（共用引擎：撞兩個隊友；路西法是比較好的友情目標，不是必要）。回傳是否有拉彈弓。
     2026-12-01：以前不看輪到誰、每 1.2 秒拉一次，球的位置也一直沿用（可能早就動過）。改成確定輪到自己、只用這一回合看到的位置。
     球號用樣板找（「1st」文字讀不到的 35 張真實畫面，樣板都讀到），所以拿掉同一天加的紅字補救。
     找不到自己的球或目標就不射（不亂打）。"""
@@ -432,7 +497,8 @@ def shoot(dev: Device, items: List[Dict[str, Any]], mem: Dict[str, Any], slots: 
     # 圓牌很準（1422 張沒有認錯；110 張「思考中」全部對得上）、果實欄和圓牌對照 5423 張 0 張說反（2026-12-11），看一張就夠；其他依據要連續兩張
     if me not in my_slots or (eyes.how not in ("圓牌", "果實欄") and eyes.n < 2) or mem.get("think_id") == eyes.turn_id:
         return False
-    if len(my_slots) > (2 if ROOM["players"] == 3 and set(my_slots) == {1, 4} else 1) and eyes.n < 3:
+    two = set(my_slots) == {1, 4} if ROOM["players"] == 3 else ROOM["players"] == 2 and set(my_slots) in ({1, 3}, {2, 4})     # 真的有兩顆球
+    if len(my_slots) > (2 if two else 1) and eyes.n < 3:
         return False                    # 還不確定自己是哪一顆（候選不只一個）：多看兩張，別人的回合會出現「思考中」
     if me != mem.get("shot_slot"):
         if mem.get("shot_slot") and eyes.n < 2:
@@ -458,7 +524,12 @@ def shoot(dev: Device, items: List[Dict[str, Any]], mem: Dict[str, Any], slots: 
         except Exception as e:
             log(f"[{dev.name}] 放大辨識失敗：{e}")
     asp = dev.aspect()
-    pick, why = TC.choose(me, balls, "lucifer", asp, (), lucifers=mem.get("lucifers") or ())
+    t_aim, aim = time.time(), "nearest" if c.get("aim") == "nearest" else "smart"        # 不認得的值當成預設
+    if (mem.get("aim_turn") or (None,))[0] != eyes.turn_id:
+        mem["aim_turn"] = (eyes.turn_id, t_aim)
+    pick, why = aim_pick(dev, me, balls, mem.get("lucifers") or (), aim,
+                         foes=t_aim - mem["aim_turn"][1] > FOE_AFTER_S)
+    aim_s = time.time() - t_aim
     if not pick:
         t0 = mem.setdefault("noaim_t0", time.time())
         if why != mem.get("noaim_why"):
@@ -479,8 +550,13 @@ def shoot(dev: Device, items: List[Dict[str, Any]], mem: Dict[str, Any], slots: 
     # 彈弓：手指往發射方向的反方向拉
     ex, ey = ax - ux * pull / asp, ay - uy * pull
     ex, ey = min(max(ex, 0.06), 0.94), min(max(ey, 0.06), 0.94)
-    luc = pick["target"] in (mem.get("lucifers") or ())
-    text = f"{me}P -> {pick['target']}P{'（路西法）' if luc else '（隊友）'}" + (ELIM_NOTE if me in balls and elim_used(balls[me][3]) else "")
+    if pick["kind"] == "ally":
+        text = f"{me}P -> {pick['target']}P{'（路西法）' if pick['target'] in (mem.get('lucifers') or ()) else '（隊友）'}"
+        if pick["fallback"] and aim != "nearest":
+            text += f"（{pick['fallback'][:120]}）"
+    else:
+        text = f"{me}P -> " + (f"第 {'、'.join(map(str, pick['route']['hit']))} 顆隊友；" if pick["kind"] == "smart" else "") + pick["why"]
+    text += (ELIM_NOTE if me in balls and elim_used(balls[me][3]) else "")
     # 全自動 SS（和單人、連線同一套 ms/battle/ss.py）：刷羈絆沒有關卡檔，預設開（設定 ss: false 可關）；
     # 仍要 BOSS 戰、這一格（me＝戰鬥隊伍列第幾張卡）的 OK 亮了、這台量過 SS 位置才點，點完再拉弓
     # 同一回合重拉（again）、這顆剛才已點過 SS（mem["ss_slot"]）：不再點；不是重拉就清掉（ss.repeat）
@@ -498,14 +574,17 @@ def shoot(dev: Device, items: List[Dict[str, Any]], mem: Dict[str, Any], slots: 
         mem["ss_slot"] = me
     elif not again:
         mem.pop("ss_slot", None)
+    # 按多久：共用引擎和連線、單人一樣照這台的聚能設定（gauge.pull）；舊瞄準照舊用 shot_ms（不聚能）
+    pull_ms, press_ms, gauge_ms = (int(c["shot_ms"]),) * 2 + (None,) if aim == "nearest" else GA.pull(dev, int(c["shot_ms"]))
     rec = mem.get("rec")
     if rec:
         seen = {n: (b[0], b[1], b[2], dev.name) for n, b in balls.items()}
         # seen 只放真的看到的球（消除法推的拿掉；出手用的位置照樣在 balls，來源在 src）
-        rec.fire(me, (ax, ay), (ex, ey), int(c["shot_ms"]), text, seen, me, real_seen(seen, {str(n): b[3] for n, b in balls.items()}), True,
-                 {"aim": "lucifer", "kind": pick["kind"], "target": pick["target"], "fallback": pick["fallback"], "route": None,
+        rec.fire(me, (ax, ay), (ex, ey), pull_ms, text, seen, me, real_seen(seen, {str(n): b[3] for n, b in balls.items()}), True,
+                 {"aim": "lucifer" if aim == "nearest" else "smart", "kind": pick["kind"], "target": pick["target"], "fallback": pick["fallback"],
+                  "route": pick["route"], "aim_s": round(aim_s, 2), **({"press_ms": press_ms, "gauge_ms": gauge_ms} if gauge_ms else {}),
                   "turn_how": eyes.how, "src": {str(n): b[3] for n, b in balls.items()}, "ss": ss_done})
-    dev.drag((ax, ay), (ex, ey), int(c["shot_ms"]), f"發射：{text}")
+    dev.drag((ax, ay), (ex, ey), pull_ms, f"發射：{text}", **({"gauge": True} if gauge_ms else {}))   # 聚能那一發：越獄機 closed_loop 改走 gshot
     if rec:
         rec.fired()
     eyes.fired(me, balls.get(me))
@@ -978,12 +1057,50 @@ def check_args(args: List[str]) -> None:
     CLI.check(args, (), ("--once",))
 
 
+def open_main() -> Optional[Device]:
+    """全自動時開主手機；這次用不了（沒接上、被佔用、要解鎖、遊戲不在前景）就回 None，這輪沒有主帳，房主＋小帳照樣跑
+    （2026-12-22 使用者：沒有主帳號也要能運作）。遊戲要先在主手機前景：它是日常用機，認不出的畫面會被當成開場動畫去點中央。"""
+    dev = None
+    try:
+        dev = open_device("main16pm", log, "刷羈絆", optional=True)
+        app = dev.front_app()
+        if app == D.GAME_APP:
+            return dev
+        why = f"主手機前景是「{app}」，不是{D.GAME_APP}" if app else "讀不到主手機前景是哪個 App"
+    except (D.MainNotReady, D.devlock().Busy) as e:
+        why = str(e)
+    except Exception as e:
+        why = f"主手機開不起來（{type(e).__name__}: {e}）"
+    if dev:
+        try:
+            dev.close()
+        except Exception as e:
+            log(f"[main16pm] 釋放失敗：{e}")
+        finally:
+            D.devlock().release_device("main16pm")
+    log(f"[main16pm] {why}：這輪沒有主帳，房主和小帳照樣刷；完成的帳號下次有主帳時會再刷一次")
+    return None
+
+
+def rename_running() -> bool:
+    """改暱稱（rename_accounts.py）真的在跑嗎。pgrep 只縮小範圍，再看 ps 的整行命令列：開頭要是 Python 本身、腳本緊接在後面
+    （zsh -c、grep、編輯器、check_nav.py … rename_accounts.py 都不算；寫法同 web_console.script_pattern）。"""
+    pids = subprocess.run(["pgrep", "-f", r"rename_accounts\.py"], capture_output=True, text=True).stdout.split()
+    if not pids:
+        return False
+    out = subprocess.run(["ps", "-ww", "-o", "pid=,args=", "-p", ",".join(pids)], capture_output=True, text=True, errors="replace").stdout
+    pat = r"\s*\d+ [^ ]*[Pp]ython[0-9.]*( -[BEIOPRSsuv]+)* (" + re.escape(HERE) + r"/|[^ ]*/)?rename_accounts\.py( .*)?"
+    return any(re.fullmatch(pat, ln) for ln in out.splitlines())
+
+
 def main() -> None:
     check_args(sys.argv[1:])
     once = "--once" in sys.argv
     # 2026-11-23 起各腳本可以同時跑在不同裝置上（裝置鎖、帳號鎖），只有改暱稱要獨佔
-    if subprocess.run(["pgrep", "-f", "rename_accounts.py"], capture_output=True).returncode == 0:
-        print("改暱稱正在跑（會改帳號資料夾），這次不啟動")
+    if rename_running():
+        log("改暱稱正在跑（會改帳號資料夾），刷羈絆這次不啟動")
+        R.note_end("刷羈絆", "改暱稱正在跑，沒有啟動")
+        log(R.end_line("刷羈絆結束"))
         return
     c = cfg()
     auto = c["mode"] == "auto"
@@ -991,6 +1108,10 @@ def main() -> None:
     log(f"===== 刷羈絆開始：{'全自動' if auto else '半自動'}，帳號群組 {'、'.join(groups_of(c))}{'，這一輪最多 ' + str(c['round_limit']) + ' 個' if c.get('round_limit') else ''}{'，不自動放 SS' if SSMODE.from_config(c) == 'off' else ('，SS 等 2 段' if SSMODE.from_config(c) == 'stage2' else '')} =====")
     signal.signal(signal.SIGTERM, lambda *_: STOP.set())
     if os.path.exists(STOPFILE):
+        if os.path.getmtime(STOPFILE) >= T_START - 1:      # 啟動之後才按的停止：尊重，什麼裝置都不開
+            log("剛按了停止，這次不開始")
+            log(R.end_line("刷羈絆結束"))
+            return
         os.remove(STOPFILE)
     def watch_stopfile() -> None:
         while not STOP.is_set():
@@ -1019,7 +1140,7 @@ def main() -> None:
         smalls = [n for n in c["small_devices"] if small_reachable(n)] if auto else ["iphone8"]
         if not smalls:
             raise RuntimeError("沒有接得上的小帳手機")
-        log(f"小帳手機：{'、'.join(smalls)}（{len(smalls) + 2} 人房）")
+        log(f"小帳手機：{'、'.join(smalls)}")
         import msctl
         n_sync = msctl.sync_pending(log_fn=log)
         if n_sync:
@@ -1033,17 +1154,26 @@ def main() -> None:
                 smalls.remove(n)
         if not smalls:
             raise RuntimeError("小帳手機都被別的腳本使用中")
-        for n in (["ipad", "main16pm"] if auto else []):
-            try:
-                devs[n] = open_device(n, log, "刷羈絆")
-            except D.devlock().Busy as e:
-                raise RuntimeError(f"{e}，刷羈絆需要這台（房主／主帳）")
-            D.guard_device(devs[n])        # iPad：點擊、拉弓前先查前景是不是怪物彈珠（主手機不變）
-            set_status(n, role=roles[n]["role"], control="auto")
         if auto:
-            log(f"實際用的小帳手機：{'、'.join(smalls)}（{len(smalls) + 2} 人房）")
+            try:
+                devs["ipad"] = open_device("ipad", log, "刷羈絆")
+            except D.devlock().Busy as e:
+                raise RuntimeError(f"{e}，刷羈絆需要這台（房主）")
+            D.guard_device(devs["ipad"])   # iPad：點擊、拉弓前先查前景是不是怪物彈珠（主手機不變）
+            set_status("ipad", role=roles["ipad"]["role"], control="auto")
+            main_dev = open_main()         # 主帳可有可無，最後才開（等它的時候別台都準備好了）
+            if main_dev:
+                devs["main16pm"] = main_dev
+                set_status("main16pm", role=roles["main16pm"]["role"], control="auto")
+            else:
+                NO_MAIN.set()
+            with _log_lock:
+                STATE["with_main"] = main_dev is not None      # 指揮艙看 bond_status.json 頂層這個欄位
+                save_json(STATUS, STATE)
+            n_party = len(smalls) + (2 if main_dev else 1)
+            log(f"這一輪：iPad 開房、小帳 {'、'.join(smalls)}、{'有主帳' if main_dev else '沒有主帳'}（最多 {n_party} 人房）")
         SMALLS_ALIVE[0] = len(smalls)
-        joiners = len(smalls) + 1      # 主帳 + 小帳（房主實際等的人數由 host_expected 隨時算）
+        joiners = len(smalls) + (0 if NO_MAIN.is_set() else 1)      # 主帳 + 小帳（房主實際等的人數由 host_expected 隨時算）
         for n, d in devs.items():
             role, slots = roles[n]["role"], roles[n]["slots"]
             if role == "small":

@@ -965,6 +965,387 @@ def test_keep_phone_save_start():
         shutil.rmtree(d)
 
 
+def test_launch_env_keeps_ipad():
+    """2026-12-22：指揮艙啟動的腳本一律帶 MS_KEEP_IPAD=1；會用到 iPad 的先唯讀查狀態（這裡全是假的），不能操作就不啟動、什麼都不改。
+    IPHONE_USE_OWNER 只給會用到 iPad 的任務：代打、舊刷關腳本直接用 iPhoneClient()，帶了會讓主手機用錯擁有者。"""
+    import http.client
+    import types
+    from http.server import ThreadingHTTPServer
+    d = tempfile.mkdtemp()
+    acc = os.path.join(d, "acc.json")
+    with open(acc, "w", encoding="utf-8") as f:
+        json.dump({A01: {"name": "A01"}, A28: {"name": "A28"}}, f)
+    # 欄位照 2026-12 主對話實際記到的 phone_status 整理（手動精簡）；指令列版的「鎖定」欄位叫 runner_locked
+    ready = {"ok": True, "drivable": True, "device_state": "ready", "screen_state": "waiting", "runner_locked": False, "released": False,
+             "releasing": False, "reconnecting": False, "warming": False, "setup_blocked_on": "", "setup_phase": "ready", "hint": "",
+             "owner": "mcp-14727", "owner_lease_remaining_secs": 14385}
+    released = dict(ready, drivable=False, device_state="released", screen_state="offline", released=True, setup_phase="stopped",
+                    owner_lease_remaining_secs=0)
+    del released["owner"]
+    down = dict(ready, drivable=False)
+    phones, probes, started = {}, [], []
+
+    def run(args, **k):
+        assert args[0] != "pkill", args
+        if os.path.basename(args[0]) == "iphone-use":
+            assert os.path.isabs(args[0]) and args[1:] == ["status", "--json"] and 0 < k["timeout"] <= 5, (args, k)      # 只准唯讀查狀態
+            who = k["env"].get("IPHONE_USE_INSTANCE", "default")
+            assert "IPHONE_USE_OWNER" not in k["env"]
+            probes.append(who)
+            st = phones.get(who)
+            if isinstance(st, Exception):
+                raise st
+            out = st if isinstance(st, str) else json.dumps(st)
+            return types.SimpleNamespace(stdout=out, stderr="", returncode=0 if isinstance(st, dict) and st.get("drivable") else 1)
+        return types.SimpleNamespace(stdout="" if k.get("text") else b"", stderr="", returncode=1)
+
+    def popen(args, **k):
+        started.append((args, k.get("env")))
+        return types.SimpleNamespace(poll=lambda: 0, returncode=0)
+    fake = types.SimpleNamespace(Popen=popen, run=run, DEVNULL=subprocess.DEVNULL)
+    names = [n for n in dir(W) if n.isupper() and isinstance(getattr(W, n), str) and os.path.isabs(getattr(W, n))
+             and getattr(W, n).endswith((".log", ".stop", ".pause", ".json"))]
+    patches = [patch.object(W, n, os.path.join(d, n + os.path.splitext(getattr(W, n))[1])) for n in names]
+    patches += [patch.object(W, "BOND_ACCOUNTS", acc), patch.object(W, "subprocess", fake), patch.object(W, "accounts_busy", lambda: {}),
+                patch.object(W, "device_users", lambda: {}), patch.object(W, "FARM_PROC", None),
+                patch.object(W, "usb_ids", lambda: list(W.BOND_DEVICE_UDIDS.values())), patch.object(W, "usb_error", lambda: ""), patch.object(W, "gacha_active", lambda *a: True),
+                patch.object(W, "battle_accounts", lambda: [{"path": A01, "name": "A01", "rank": 130, "busy": ""}]),
+                patch.object(W, "stage_ended", lambda *a, **k: False), patch.object(W, "stage_script", lambda *a: "farm_373.py"),
+                patch.object(W, "blocked_reason", lambda *a: ""),
+                patch.dict(os.environ, {"IPHONE_USE_OWNER": "leftover", "MS_KEEP_IPAD": "0"})]      # 指揮艙自己環境裡殘留的不可以傳下去
+    for p in patches:
+        p.start()
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), W.ConsoleHandler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        def post(path, body):
+            c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=10)
+            c.request("POST", path, json.dumps(body).encode("utf-8"), {"Content-Type": "application/json"})
+            out = json.loads(c.getresponse().read().decode("utf-8"))
+            c.close()
+            return out
+
+        def go(path, body, script, owner, probed):
+            started.clear(), probes.clear()
+            r = post(path, body)
+            assert r["ok"] is True and len(started) == 1 and started[0][0][1] == script, (path, body, r, started)
+            env = started[0][1]
+            assert env["MS_KEEP_IPAD"] == "1" and env.get("IPHONE_USE_OWNER") == owner and env.get("PATH") == os.environ.get("PATH"), (path, body, env.get("IPHONE_USE_OWNER"))
+            assert "IPHONE_USE_INSTANCE" not in env and sorted(probes) == sorted(probed), (path, body, probes)
+
+        def no(path, body, *words):
+            started.clear()
+            r = post(path, body)
+            assert r["ok"] is False and all(w in r["msg"] for w in words) and not started, (path, body, r, started)
+        coop = {"host": "ipad", "accounts": {"iphone8": A28, "iphonexs": A01}}
+        two = {"stage": "event:maou", "runs": 1, "coop": dict(coop, host="iphone8", two=True)}
+        use_ipad = [("/api/bond/start", {}, W.BOND_SCRIPT),
+                    ("/api/battle/start", {"stage": "event:maou", "device": "ipad", "runs": 1}, W.EVENT_SCRIPT),
+                    ("/api/battle/start", {"stage": "event:lib_sweep", "device": "ipad", "runs": 1}, W.EVENT_SCRIPT),
+                    ("/api/battle/start", {"stage": "event:maou", "runs": 1, "coop": coop}, W.COOP_SCRIPT),
+                    ("/api/battle/start", {"stage": "event:maou", "runs": 1, "coop": dict(coop, main=False)}, W.COOP_SCRIPT),
+                    ("/api/event/start", {"device": "ipad", "plan": {"maou": 1}}, W.EVENT_SCRIPT),
+                    ("/api/training/start", {"devices": ["ipad", "iphone8"]}, W.TRAINING_SCRIPT)]
+        no_ipad = [("/api/battle/start", {"stage": "event:maou", "device": "iphone8", "runs": 1, "account": A28}, W.EVENT_SCRIPT),
+                   ("/api/battle/start", {"stage": "event:maou", "device": "main16pm", "runs": 1}, W.EVENT_SCRIPT),
+                   ("/api/battle/start", two, W.COOP_SCRIPT),
+                   ("/api/event/start", {"device": "iphone8", "plan": {"maou": 1}, "account": A28}, W.EVENT_SCRIPT),
+                   ("/api/training/start", {"devices": ["iphone8", "main16pm"]}, W.TRAINING_SCRIPT),
+                   ("/api/assist/start", {}, W.ASSIST_SCRIPT), ("/api/hero/start", {}, W.HERO_SCRIPT),
+                   ("/api/gacha/start", {"phones": ["iphone8"]}, W.GACHA_SCRIPT),
+                   ("/api/start_farm", {"runs": 1}, os.path.join(W.BASE_DIR, "farm_373.py"))]
+        W._write_json(W.BOND_CONFIG, {"mode": "auto", "small_devices": ["iphone8", "iphonexs"], "paused": True})
+        # 主對話握著 iPad：沿用它的擁有者；沒人握著（租約 0 或沒有 owner）：不帶
+        for st, owner in ((ready, "mcp-14727"), (dict(ready, owner_lease_remaining_secs=0), None), (dict(ready, owner=None), None),
+                          (dict(ready, owner=" "), None), (dict(ready, owner="ms-bond"), "ms-bond"), (dict(ready, owner="somebody", owner_lease_remaining_secs=0), None), (dict(ready, owner_lease_remaining_secs="1"), None),
+                          (dict(ready, setup_phase="lock-wait"), "mcp-14727")):      # 可以操作時舊的 setup_phase 不算
+            phones.update(ipad=st, default=ready)
+            for path, body, script in use_ipad:
+                go(path, body, script, owner, ["ipad", "default"] if path == "/api/bond/start" else ["ipad"])
+        # iPad 不能操作：不啟動，也不先清停止檔、不解除暫停
+        for st, word in ((released, "已釋放"), (dict(down, device_state="releasing", releasing=True), "已釋放"),
+                         (dict(down, device_state="locked", runner_locked=True), "解鎖"), (dict(ready, runner_locked=True), "解鎖"),
+                         (dict(down, device_state="blocked", setup_phase="lock-wait"), "解鎖"),
+                         (dict(down, device_state="blocked", released=True, setup_blocked_on="needs_passcode_on_phone"), "密碼"),
+                         (dict(down, device_state="offline"), "離線"), (dict(down, device_state="blocked", setup_blocked_on="not_connected"), "離線"),
+                         (dict(down, device_state="reconnecting", reconnecting=True, released=True), "連線中"),
+                         (dict(down, device_state="degraded"), "再按"), (dict(down, device_state="blocked", released=True, setup_blocked_on="trust"), "不能操作"),
+                         (dict(ready, owner="web-panel"), "別的工作階段"), (dict(ready, owner="mcp-14727x"), "別的工作階段"), (dict(ready, owner="mcp-"), "別的工作階段"),
+                         ("", "查不到"), ("[]", "查不到"), ("壞掉", "查不到"), (OSError("沒有這個程式"), "查不到"), (subprocess.TimeoutExpired("x", 3), "查不到")):
+            phones["ipad"] = st
+            W._write_json(W.BOND_CONFIG, {"mode": "auto", "small_devices": ["iphone8", "iphonexs"], "paused": True})
+            for fn in (W.BOND_STOPFILE, W.EVENT_STOPFILE, W.TRAINING_STOPFILE):
+                open(fn, "w").close()
+            for path, body, _ in use_ipad:
+                no(path, body, "iPad", word)
+            assert W._read_json(W.BOND_CONFIG)["paused"] is True and all(map(os.path.exists, (W.BOND_STOPFILE, W.EVENT_STOPFILE, W.TRAINING_STOPFILE))), st
+        # 不用 iPad 的：連問都不問，iPad 壞掉也照樣開始；擁有者絕不傳下去
+        for path, body, script in no_ipad:
+            go(path, body, script, None, [])
+        W._write_json(W.BOND_CONFIG, {"mode": "semi"})
+        go("/api/bond/start", {}, W.BOND_SCRIPT, None, [])            # 半自動：iPad、主手機是使用者自己操作
+        # 主手機（2026-12-22 更正：沒有主帳也能刷）：離線、釋放、要密碼、忙碌都不擋刷羈絆；確定不能用時在回應裡先說
+        W._write_json(W.BOND_CONFIG, {"mode": "auto", "small_devices": ["iphone8", "iphonexs"]})
+        phones["ipad"] = ready
+        for st, word in ((released, ""), (dict(released, hint="the phone was handed to a person"), ""), (dict(down, device_state="locked", runner_locked=True), ""),
+                         (dict(down, device_state="blocked", setup_blocked_on="trust"), ""), ("", ""), (OSError("x"), ""), (ready, ""),
+                         (dict(down, device_state="offline"), "離線"), (dict(released, setup_blocked_on="not_connected"), "離線")):
+            phones["default"] = st
+            go("/api/bond/start", {}, W.BOND_SCRIPT, "mcp-14727", ["ipad", "default"])
+            note = post("/api/bond/start", {}).get("note", "")
+            assert (word in note and "沒有主帳" in note) if word else note == "", (st, note)
+        with patch.object(W, "device_users", lambda: {"main16pm": "代打"}):
+            go("/api/bond/start", {}, W.BOND_SCRIPT, "mcp-14727", ["ipad"])
+            assert "代打" in post("/api/bond/start", {})["note"]
+        with patch.object(W, "device_users", lambda: {"ipad": "訓練冒險"}):
+            no("/api/bond/start", {}, "iPad", "訓練冒險")
+        # 小帳手機：有一台能用就開始，全部不能用才擋；已退役的 iPhone 7 不算數；USB 偵測本身壞掉就不擋
+        eight, xs = W.BOND_DEVICE_UDIDS["iphone8"], W.BOND_DEVICE_UDIDS["iphonexs"]
+        for conf, users, ids, err, ok in ((["iphone8", "iphonexs"], {"iphone8": "活動冒險"}, [eight, xs], "", True), (["iphone8", "iphonexs"], {}, [xs], "", True),
+                                          (["iphone8", "iphonexs"], {}, [], "找不到 idevice_id", True), (["iphone8", "iphone7"], {}, [eight], "", True),
+                                          (["iphone8", "iphonexs"], {"iphone8": "活動冒險"}, [eight], "", False), (["iphone8", "iphonexs"], {}, [], "", False),
+                                          (["iphone8", "iphone7"], {"iphone8": "活動冒險"}, [eight, xs], "", False), (["iphone7"], {}, [eight, xs], "", False)):
+            W._write_json(W.BOND_CONFIG, {"mode": "auto", "small_devices": conf})
+            with patch.object(W, "device_users", lambda: users), patch.object(W, "usb_ids", lambda: ids), patch.object(W, "usb_error", lambda: err):
+                if ok:
+                    go("/api/bond/start", {}, W.BOND_SCRIPT, "mcp-14727", ["ipad", "default"])
+                else:
+                    no("/api/bond/start", {}, "小帳手機都不能用", *users.values())
+        W._write_json(W.BOND_CONFIG, {"mode": "auto", "small_devices": ["iphone8"]})
+        # 查狀態要一點時間：連按兩下也只能啟動一次
+        phones["default"] = ready
+        started.clear()
+        with patch.object(W, "bond_running", lambda: bool(started)):
+            slow = fake.run
+            fake.run = lambda args, **k: (__import__("time").sleep(0.15 if os.path.basename(args[0]) == "iphone-use" else 0), slow(args, **k))[1]
+            ths = [threading.Thread(target=post, args=("/api/bond/start", {})) for _ in range(3)]
+            [t.start() for t in ths], [t.join() for t in ths]
+            fake.run = slow
+        assert len(started) == 1, len(started)
+        # 查狀態那幾秒內按了停止（或排隊時按的）：不啟動、停止檔留著、不解除暫停；停止之後再按開始就照常
+        stops = {"/api/bond/start": ("/api/bond/stop", W.BOND_STOPFILE), "/api/event/start": ("/api/event/stop", W.EVENT_STOPFILE),
+                 "/api/battle/start": ("/api/battle/stop", ""), "/api/training/start": ("/api/training/stop", W.TRAINING_STOPFILE)}
+        for path, body, script in use_ipad:
+            stop, fn = stops[path]
+            W._write_json(W.BOND_CONFIG, {"mode": "auto", "small_devices": ["iphone8"], "paused": True})
+            if fn and os.path.exists(fn):
+                os.remove(fn)
+            real, asked = fake.run, []
+
+            def run_stop(args, **k):
+                if os.path.basename(args[0]) == "iphone-use" and not asked:
+                    asked.append(post(stop, {})["ok"])
+                return real(args, **k)
+            fake.run = run_stop
+            try:
+                no(path, body, "停止")
+            finally:
+                fake.run = real
+            assert asked == [True] and (not fn or os.path.exists(fn)) and W._read_json(W.BOND_CONFIG)["paused"] is True, path
+            go(path, body, script, "mcp-14727", ["ipad", "default"] if path == "/api/bond/start" else ["ipad"])
+            assert not fn or not os.path.exists(fn), path
+        env_of = W.launch_env
+        with patch.object(W, "launch_env", lambda devs: (post("/api/stop_farm", {}), env_of(devs))[1]):
+            started.clear()
+            r = post("/api/start_farm", {"runs": 1})
+            assert r == {"ok": False, "msg": W.STOPPED_MSG} and not started, r
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        for p in reversed(patches):
+            p.stop()
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_bond_state_without_main():
+    """刷羈絆這輪沒有主帳：照 farm_bond 寫在 bond_status.json 頂層的 with_main；只有正在跑、狀態檔是這一輪的才算。"""
+    import time
+    with tempfile.TemporaryDirectory() as d:
+        st, conf = os.path.join(d, "s.json"), os.path.join(d, "c.json")
+        W._write_json(conf, {"mode": "auto", "small_devices": ["iphone8", "iphonexs"]})
+        with patch.object(W, "BOND_STATUS", st), patch.object(W, "BOND_CONFIG", conf):
+            def look(status, running=True, age=0):
+                W._write_json(st, status)
+                os.utime(st, (time.time() - age,) * 2)
+                with patch.object(W, "bond_running", lambda: running):
+                    s = W.bond_state()
+                return s["no_main"], next(x["control"] for x in s["devices"] if x["name"] == "main16pm")
+            assert look({"with_main": False, "devices": {}}) == (True, "這次沒用")
+            for s in ({"with_main": True}, {}, {"with_main": None}, {"with_main": "false"}):
+                assert look(s) == (False, "Mac"), s
+            assert look({"with_main": False}, running=False) == (False, "Mac")
+            assert look({"with_main": False}, age=3600) == (False, "Mac")       # 上一輪留下的狀態檔
+            # 沒有主帳刷完的帳號：只有正在跑「沒有主帳」的那一輪算刷過；待機、有主帳的一輪仍是待刷（晚上主帳還要刷）
+            now = W.time.strftime("%Y-%m-%d", W.time.gmtime(time.time() + 8 * 3600))
+            led, acc = os.path.join(d, "l.json"), os.path.join(d, "a.json")
+            W._write_json(acc, {A01: {"name": "A01", "id": "010111111", "path": A01}, A28: {"name": "A28", "id": "010160767", "path": A28}})
+            W._write_json(led, {now: {"010111111": {"status": "done", "time": "00:00:01", "with_main": False},
+                                      "010160767": {"status": "done", "time": "00:00:01", "with_main": True}}})
+            with patch.object(W, "BOND_LEDGER", led), patch.object(W, "BOND_ACCOUNTS", acc):
+                def rows(status, running=True, age=0):
+                    W._write_json(st, status)
+                    os.utime(st, (time.time() - age,) * 2)
+                    with patch.object(W, "bond_running", lambda: running):
+                        s = W.bond_state()
+                    return {a["path"]: a["status"] for a in s["accounts"]}, s["done"]
+                assert rows({"with_main": False}) == ({A01: "done", A28: "done"}, 2)
+                for args in (({"with_main": False}, False), ({"with_main": True},), ({},), ({"with_main": False}, True, 3600)):
+                    assert rows(*args) == ({A01: "todo", A28: "done"}, 1), args
+            # 小帳手機卡片：待機照 bond_config 的 small_devices（沒寫＝兩台都用）；半自動固定只有 iPhone 8
+            def cards(conf_, running=False, devs=None):
+                W._write_json(conf, conf_)
+                W._write_json(st, {"with_main": True, "devices": devs or {}})
+                with patch.object(W, "bond_running", lambda: running):
+                    return tuple(next(x["control"] for x in W.bond_state()["devices"] if x["name"] == n) for n in ("iphone8", "iphonexs"))
+            assert cards({"mode": "auto", "small_devices": ["iphone8", "iphone7"]}) == ("Mac", "這次沒用")
+            assert cards({"mode": "auto", "small_devices": ["iphone8", "iphonexs"]}) == cards({"mode": "auto"}) == ("Mac", "Mac")
+            assert cards({"mode": "auto", "small_devices": ["iphonexs"]}) == ("這次沒用", "Mac")
+            assert cards({"mode": "semi", "small_devices": ["iphonexs"]}) == ("Mac", "這次沒用")
+            two = {"mode": "auto", "small_devices": ["iphone8", "iphonexs"]}
+            assert cards(two, True) == ("Mac", "這次沒用") and cards(two, True, {"iphonexs": {"t": 1}}) == ("Mac", "Mac")
+    html = open(os.path.join(ROOT, "console.html"), encoding="utf-8").read()
+    assert "s.no_main" in html and "這輪沒有主帳" in html and "r.note" in html
+
+
+PY = "/Library/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python"      # 2026-12-22 這台 Mac 的 ps 實際寫法
+
+
+def test_script_patterns():
+    """在跑沒、停止都看整行命令列：真的啟動方式要認得，只是提到檔名的（代理的 zsh -c、grep、編輯器、python3 -、測試）都不算。"""
+    import re
+    B = W.BASE_DIR
+    assert " " in B, "專案路徑有空格，才測得到"
+    pats = {"bond": W.BOND_PATTERN, "event": W.EVENT_PATTERN, "training": W.TRAINING_PATTERN, "gacha": W.GACHA_PATTERN, "hero": W.HERO_PATTERN,
+            "assist": W.ASSIST_PATTERN, "farm": W.FARM_PATTERN}
+    hit = lambda line: [k for k, pat in pats.items() if re.fullmatch(pat, line, re.S)]
+    acc = "--account 1 M-gM->M-^HM-gM-5M-^FM-dM-8M-;M-eM^JM^[/A28 (010160767)"         # ps 把中文寫成 M- 碼；設定成 UTF-8 時是原字
+    real = {"bond": ["farm_bond.py", "farm_bond.py --once"],
+            "event": ["farm_event.py --device ipad --plan maou:2", f"farm_event.py --device iphone8 --plan maou:2 {acc} --semi --keep-phone-save",
+                      f"farm_event.py --device iphone8 --plan maou:2 --account {A28}",
+                      f"farm_coop.py --plan maou:1 --host ipad --accounts iphone8={A28},iphonexs={A01} --no-main"],
+            "training": ["farm_training.py", "farm_training.py --devices ipad,iphone8 --once --ss-mode stage2", "farm_training.py --max 3"],
+            "gacha": ["gacha_signin.py --phones iphone8 --no-draw", "gacha_signin.py"], "hero": ["hero_check.py --recheck", "hero_check.py --only A 01"],
+            "assist": ["assist.py", "assist.py --in-battle"], "farm": ["farm_373.py 3", "farm_library.py", "farm_zen.py 10"]}
+    for kind, lines in real.items():
+        for ln in lines:
+            for head in (f"{PY} {B}/", f"{PY} -u {B}/", f"{PY} ", f"{PY} -u ", "/usr/local/bin/python3 " + B + "/", "python3 ./", "python3.14 games/monster-strike/"):
+                assert hit(head + ln) == [kind], (kind, head + ln, hit(head + ln))
+            for bad in (f"/bin/zsh -c cd '{B}'; python3 {ln}", f"/bin/zsh -c source /x/snap.sh && eval 'python3 {B}/{ln}' < /dev/null && pwd", f"bash -c {PY} {B}/{ln}",
+                        f"grep -n x {B}/{ln}", f"vim {B}/{ln}", f"/Applications/Visual Studio Code.app/Contents/MacOS/Code {B}/{ln}", f"tail -f {B}/{ln}",
+                        f"pgrep -f [Pp]ython[0-9.]* .*{ln}", f"{PY} - {ln}", f"{PY} - {B}/{ln}", f"{PY} -c import x; run('{B}/{ln}')", f"{PY} -m pdb {B}/{ln}",
+                        f"{PY} {B}/tools/test_{ln}", f"{PY} tools/test_{ln}", f"{PY} {B}/tools/check_nav.py --fast {ln}", f"{PY} {B}/tools/check_nav.py --fast {B}/{ln}",
+                        f"{PY} {B}/web_console.py", f"{PY} -u {B}/{ln.split()[0]}.bak", f"caffeinate -i {PY} {B}/{ln}"):
+                assert hit(bad) == [], (kind, bad, hit(bad))
+    assert hit(f"{PY} {B}/farm_bond.py 3") == [] and hit(f"{PY} {B}/farm_373.py 3 && echo") == []
+
+
+def test_stop_only_signals_real_scripts():
+    """pgrep 撈到的裡面，只對命令列真的是腳本的送訊號；在跑沒、裝置佔用也只算真的。"""
+    import types
+    B = W.BASE_DIR
+    ps = {101: f"/bin/zsh -c cd '{B}'; python3 farm_bond.py --once; python3 assist.py; python3 farm_373.py 3", 102: f"{PY} - farm_bond.py", 103: "grep farm_bond.py",
+          201: f"{PY} {B}/farm_bond.py", 202: f"{PY} {B}/assist.py --in-battle", 203: f"{PY} {B}/farm_373.py 3",
+          204: f"{PY} {B}/farm_training.py --devices ipad,iphone8", 205: f"{PY} {B}/farm_training.py"}
+    sent, alive = [], dict(ps)
+
+    def run(args, **k):
+        if args[0] == "pgrep":
+            return types.SimpleNamespace(stdout="".join(f"{p}\n" for p in alive), stderr="", returncode=0)
+        if args[0] == "ps" and "pid=,lstart=" in args:
+            return types.SimpleNamespace(stdout="".join(f"{p:>5} Tue Dec 22 12:00:00 2026\n" for p in map(int, args[-1].split(",")) if p in alive), stderr="", returncode=0)
+        if args[0] == "ps":
+            assert "-ww" in args, args
+            return types.SimpleNamespace(stdout="".join(f"{p:>5} {alive[p]}\n" for p in map(int, args[-1].split(",")) if p in alive), stderr="", returncode=0)
+        sent.append(args)
+        if args[0] == "kill":
+            alive.pop(int(args[2]), None)
+        return types.SimpleNamespace(stdout="", stderr="", returncode=0)
+    with patch.object(W, "subprocess", types.SimpleNamespace(run=run)), patch.object(W, "FARM_PROC", None):
+        assert W._running_args(W.TRAINING_PATTERN)[0][-2:] == ["--devices", "ipad,iphone8"] and W.training_running() and not W.hero_running()
+        for running, pat, pid in ((W.bond_running, W.BOND_PATTERN, "201"), (W.assist_running, W.ASSIST_PATTERN, "202"), (W.farm_running, W.FARM_PATTERN, "203")):
+            sent.clear()
+            assert running()
+            W.signal_scripts(pat, "KILL", W.script_ids(pat), children=pid == "201")
+            assert sent == ([["pkill", "-TERM", "-P", "201"]] if pid == "201" else []) + [["kill", "-KILL", pid]] and not running(), sent
+        assert set(ps) - set(alive) == {201, 202, 203}         # 只剩代理的 shell 還在：都不算在跑
+    src = open(os.path.join(ROOT, "web_console.py"), encoding="utf-8").read()
+    assert '"pkill", "-TERM", "-f"' not in src and '"-KILL", "-f"' not in src and src.count('"pgrep"') == 1
+
+
+def test_stop_spares_new_run():
+    """按停止只處理當下在跑的那一場：等它收尾的幾秒內又按開始，新的一場（換了 pid，或同 pid 但啟動時間不同）不會收到任何訊號。"""
+    import http.client
+    import types
+    from http.server import ThreadingHTTPServer
+    B = W.BASE_DIR
+    old_t, new_t = "Tue Dec 22 12:00:00 2026", "Tue Dec 22 12:00:07 2026"
+    cases = [("/api/bond/stop", "farm_bond.py"), ("/api/stop_farm", "farm_373.py 3"), ("/api/battle/stop", "farm_373.py 3"), ("/api/assist/stop", "assist.py")]
+    d = tempfile.mkdtemp()
+    for path, script in cases:
+        late = path == "/api/bond/stop"                    # 刷羈絆另外在背景等 12 秒才強制結束
+        # 舊的一場：early＝等的時候自己結束；mid＝收到 TERM、背景 12 秒內結束；never＝一直不結束（才要強制）
+        for when in ("early", "never") + (("mid",) if late else ()):
+            for new_pid in (301, 302):                     # 301＝系統把同一個 pid 給了新的一場
+                alive, sent, clock = {301: old_t}, [], [1000.0]
+
+                def renew():
+                    alive.pop(301, None)
+                    alive[new_pid] = new_t
+
+                def sleep(s):
+                    clock[0] += s
+                    if when == "early" and clock[0] >= 1001 and alive.get(301) == old_t or when == "mid" and s >= 12:
+                        renew()
+                    elif when == "never" and new_pid == 302 and s >= 12:
+                        alive[302] = new_t                 # 舊的還在、新的也開始了
+
+                def run(args, **k):
+                    out = ""
+                    if args[0] == "pgrep":
+                        out = "".join(f"{p}\n" for p in alive)
+                    elif args[0] == "ps":
+                        t = "pid=,lstart=" in args
+                        out = "".join(f"{p} {alive[p] if t else PY + ' ' + B + '/' + script}\n" for p in map(int, args[-1].split(",")) if p in alive)
+                    else:
+                        sent.append((args, dict(alive)))
+                        if args[:2] == ["kill", "-KILL"]:
+                            alive.pop(int(args[2]), None)
+                    return types.SimpleNamespace(stdout=out, stderr="", returncode=0)
+                ps = [patch.object(W, "subprocess", types.SimpleNamespace(run=run)), patch.object(W, "time", types.SimpleNamespace(time=lambda: clock[0], sleep=sleep)),
+                      patch.object(W, "FARM_PROC", None), patch.object(W, "event_running", lambda: False), patch.object(W, "BOND_STOPFILE", os.path.join(d, "b.stop"))]
+                [q.start() for q in ps]
+                srv = ThreadingHTTPServer(("127.0.0.1", 0), W.ConsoleHandler)
+                threading.Thread(target=srv.serve_forever, daemon=True).start()
+                try:
+                    c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=10)
+                    c.request("POST", path, "{}")
+                    r = json.loads(c.getresponse().read())
+                    c.close()
+                    for t in threading.enumerate():
+                        if t.name == "bond-kill":
+                            t.join(5)
+                            assert not t.is_alive()
+                finally:
+                    srv.shutdown()
+                    srv.server_close()
+                    [q.stop() for q in reversed(ps)]
+                cmds, tag = [a for a, _ in sent], (path, when, new_pid, [a for a, _ in sent])
+                assert r["ok"] and r["forced"] is (when != "early"), (tag, r)
+                assert all(a[-1] == "301" and at[301] == old_t for a, at in sent), tag       # 只對舊的那一場送，送的時候 301 還是它
+                term, kill = ["kill", "-TERM", "301"], ["kill", "-KILL", "301"]
+                want = {"early": [] if late else [term], "mid": [term], "never": [term, ["pkill", "-TERM", "-P", "301"], kill] if late else [term, kill]}[when]
+                assert cmds == want, (tag, want)
+                assert when == "never" and new_pid == 301 or alive.get(new_pid) == new_t or not late and when == "never", tag
+    shutil.rmtree(d)
+
+
+def test_every_popen_has_env():
+    """啟動腳本只有一個地方（launch_script），一定帶 env（少了 MS_KEEP_IPAD，腳本結束會釋放 iPad）。"""
+    tree = ast.parse(open(os.path.join(ROOT, "web_console.py"), encoding="utf-8").read())
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "Popen"]
+    assert len(calls) == 1 and any(k.arg == "env" for k in calls[0].keywords), [n.lineno for n in calls]
+
+
 def _msctl_stops():
     """真的跑 ../../msctl/msctl.py 的 Phone.switch（碰手機的方法全換成假的）→ [(名稱, 要換的帳號, 例外, 這台的狀態)]，每一種 PhoneSaveChanged 各一個。
     不讀正式的 sync_pending.json（指到暫存檔），也不能開任何外部程式（ssh、idevice_id）。"""
