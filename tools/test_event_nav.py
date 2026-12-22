@@ -852,11 +852,11 @@ for n, y in (("21_list_beast", 0.660), ("list_p4", 0.394), ("list_p3", 0.780)):
 sc, a = act(xm("nav_9"), M(BEAST))
 check("xmas_beast：清單頂端看不到（真實）-> 往下捲", a["kind"] == "swipe", f"{sc} {a}")
 
-# 關卡檔指定隊伍4（國王）／隊伍5（女王）、畫面是隊伍3：iPhone 8（XS 還沒量）照書庫那套橫向滑（不是出擊）；換到後連續兩張都對才出擊；其他裝置停
+# 關卡檔指定隊伍4（國王）／隊伍5（女王）、畫面是隊伍3：iPhone 8、iPhone XS 照書庫那套橫向滑（不是出擊）；換到後連續兩張都對才出擊；其他裝置停
 from bond_devices import PROFILES as _PF  # noqa: E402
 _sw = _PF["iphone8"]["library"]["team_swipe"]
-# 2026-12-16 iPhone XS 取代 iPhone 7：XS 的 team_swipe 已量（devices.py，tools/test_xs_layout_nav.py），等整場實跑後才列進 TEAM_SWIPE_DEVICES（XS＋A28 的反向案例在下面）
-check("farm_event：只有 iPhone 8＋A28 會把 team_swipe 交給活動隊伍頁，名單裡每台都有量過的 team_swipe", FE.TEAM_SWIPE_DEVICES == ("iphone8",)
+# iPhone XS：team_swipe 12/16 量（tools/test_xs_layout_nav.py）、12/22 A28 整場實跑過才列進來
+check("farm_event：只有 iPhone 8、iPhone XS＋A28 會把 team_swipe 交給活動隊伍頁，名單裡每台都有量過的 team_swipe", FE.TEAM_SWIPE_DEVICES == ("iphone8", "iphonexs")
       and FE.TEAM_SWIPE_ACCOUNTS == ("1 羈絆主力/A28 (010160767)",)
       and all(_PF[d]["library"].get("team_swipe") for d in FE.TEAM_SWIPE_DEVICES))
 for tgt, tm in ((KING, "32_king_team"), (QUEEN, "35_queen_team")):
@@ -909,8 +909,14 @@ dev = FakeDev([qt(4), qt(4), qt(5), qt(5), demo("121757"), demo("121902"), demo(
 res = FE.play_plan(dev, [("xmas_queen", 1)], A28, "")
 check("farm_event（iPhone 8、A28）聖誕女王：隊伍4 -> 橫向滑一次 -> 隊伍5 確認兩張 -> 出擊、打完",
       res == (1, 1) and len(dev.drags) == 1 and "往「隊伍5」" in dev.drags[0][2] and any("出擊" in t[2] for t in dev.taps), f"{res} {dev.drags} {dev.taps}")
-# 反向：別的帳號、沒給 --account（device:...）、iPad／主手機／還沒量的 iPhone XS（就算是 A28 的 key）-> 不滑、停、不出擊
-for _name, _key in (("iphone8", "1 羈絆主力/A01 (418615927)"), ("iphonexs", "3 小帳/B01"), ("iphonexs", A28), ("iphone8", "device:iphone8"),
+dev = FakeDev([xm("32_king_team"), xm("32_king_team"), _t4, _t4, demo("121757"), demo("121902"), demo("121912"), ev("33_home")])
+dev.name = "iphonexs"                          # 畫面是 iPhone 8 的，只驗接線：XS 用自己的滑動位置（真圖的位置在 test_xs_layout_nav）
+res = FE.play_plan(dev, [("xmas_king", 1)], A28, "")
+_xsw = FE.PROFILES["iphonexs"]["library"]["team_swipe"]
+check("farm_event（iPhone XS、A28）聖夜之王：隊伍3 -> 用 XS 的位置橫向滑一次 -> 隊伍4 確認兩張 -> 出擊、打完（2026-12-22 開放）",
+      res == (1, 1) and len(dev.drags) == 1 and "橫向滑動" in dev.drags[0][2] and dev.drags[0][0][0] == _xsw["x1"] and any("出擊" in t[2] for t in dev.taps), f"{res} {dev.drags} {dev.taps}")
+# 反向：別的帳號、沒給 --account（device:...）、iPad／主手機（就算是 A28 的 key）-> 不滑、停、不出擊
+for _name, _key in (("iphone8", "1 羈絆主力/A01 (418615927)"), ("iphonexs", "3 小帳/B01"), ("iphonexs", "device:iphonexs"), ("iphone8", "device:iphone8"),
                     ("ipad", A28), ("main16pm", A28), ("ipad", "device:ipad"), ("main16pm", "device:main16pm")):
     dev = FakeDev([xm("32_king_team")] * 8)
     dev.name = _name

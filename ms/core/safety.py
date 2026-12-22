@@ -16,7 +16,7 @@ def is_continue_or_purchase(items: List[Dict[str, Any]]) -> bool:
     # 攻略提示 popup (title + OK) can mention 接關/寶珠 in its body, e.g. 「接關只需消耗1個寶珠！」
     # (2026-10-31 11:22, 60 spins and an aborted run). Only a lone button-like word counts there.
     tip_popup = any(it["text"].strip() == "攻略提示" for it in items) and \
-        any(it["text"].strip() == "OK" and 0.50 <= it["y"] <= 0.65 for it in items)
+        any(re.sub(r"[^\w]", "", it["text"]).upper() == "OK" and 0.50 <= it["y"] <= 0.65 for it in items)     # 會讀成「OK.」（2026-12-22 XS 過關後被當成接關窗，沒存回）、「oK」
     if tip_popup:
         return any(it["text"].strip().upper() in ("接關", "購買", "付款", "CONTINUE") for it in items)
     for it in items:

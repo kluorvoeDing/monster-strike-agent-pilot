@@ -14,9 +14,9 @@
 - 小帳機上的存檔在上次存回（或打輸離開）後有變動（例如你手動換了隊伍；不管手機上是不是這個帳號）：停下來，不覆蓋、不開打。
   手機上就是這個帳號、要用現在的存檔就加 --keep-phone-save（指揮艙單人活動勾「沿用手機存檔」）：重開遊戲、主選單的暱稱核對無誤才開打，打完照常存回；打輸或出錯不存回，手機上的存檔留著。
   不知道手機上是哪個帳號（沒有帳號記錄）時也可以用：以 --account 指定的為準，暱稱核對無誤才寫帳號記錄。
-- 隊伍用遊戲裡「上次使用的隊伍」（請先在遊戲裡換好對應陷阱能力的角色），不點道具。例外：書庫在 iPhone 7／8、關卡檔寫了 team 時，
+- 隊伍用遊戲裡「上次使用的隊伍」（請先在遊戲裡換好對應陷阱能力的角色），不點道具。例外：書庫在 iPhone 7／8／XS、關卡檔寫了 team 時，
   隊伍頁會橫向滑到指定的「隊伍N」（2026-12-05，event_screens.team_check + PROFILES[...]["library"]["team_swipe"]）；
-  2026-12-09 起活動關卡在 iPhone 8（原本還有已退役的 iPhone 7；XS 量過、還沒整場實跑，先不開）用 --account 換進 A28 時也一樣（TEAM_SWIPE_DEVICES、TEAM_SWIPE_ACCOUNTS）；其他情況腳本不換隊伍（寫了 team 但不符就停）。
+  2026-12-09 起活動關卡在 iPhone 8（原本還有已退役的 iPhone 7；iPhone XS 2026-12-22 起）用 --account 換進 A28 時也一樣（TEAM_SWIPE_DEVICES、TEAM_SWIPE_ACCOUNTS）；其他情況腳本不換隊伍（寫了 team 但不符就停）。
 - 打輸（出現接關）：不點，關遊戲，停止。體力不夠只用帳上已有的體力罐（所有裝置含 iPad；每場最多點 3 次），指揮艙「體力罐」關、持有數讀不到或 0、有寶珠字樣就停（common.stamina_step）。
 - iPad 點擊前先查前景 App（guard_device）：不是怪物彈珠就不送。
 - 規則：AGENTS.md（不花寶珠、不點獎勵關卡、每次點擊寫日誌、認不出就停）。
@@ -150,9 +150,7 @@ def best_account() -> str:
     return max(cand)[1]
 
 
-TEAM_SWIPE_DEVICES = ("iphone8",)    # 活動隊伍頁可以自動換隊的裝置（和書庫同一組滑動位置）；
-                                     # TODO(XS): iPhone XS 的 team_swipe values measured 12/16（devices.py，team_3→team_4_after_swipe 實滑過）, awaiting live run：
-                                     # 整場實跑過再加 "iphonexs"；現在不列進來，隊伍不符就停（2026-12-16 iPhone 7 退役）
+TEAM_SWIPE_DEVICES = ("iphone8", "iphonexs")    # 活動隊伍頁可以自動換隊的裝置（和書庫同一組滑動位置）；iPhone XS 2026-12-22 A28 整場實跑過
 # 活動隊伍頁自動換隊只限這些帳號（--account 換進來的帳號路徑，完全相同才算）。2026-12-09 使用者只同意 A28 的聖誕兩關用隊伍4
 # （12-13 改：聖誕女王用隊伍5，聖夜之王照舊隊伍4）；
 # 沒給 --account（key 是 device:...）判斷不出帳號，不換隊、隊伍不符就停
@@ -173,16 +171,17 @@ def play_plan(dev, plan: List[Tuple[str, int]], key: str, my_name: str, name_fir
     for sid, n in plan:
         tgt = E.STAGES[sid]
         is_lib = tgt["source"] == "library_sweep"
-        if is_lib and L.refusal(dev.name, tgt):
-            raise RoundFailed(f"{tgt['name']}：{L.refusal(dev.name, tgt)}")
+        lib_no = lambda t: (L.refusal(dev.name, t) or L.account_refusal(dev.name, t, key)) if is_lib else ""      # 裝置、重打／換隊的帳號限制
+        if lib_no(tgt):
+            raise RoundFailed(f"{tgt['name']}：{lib_no(tgt)}")
         for k in range(n):
             if stopped():
                 raise RoundFailed("已停止")
             log(f"[{dev.name}] ---- {tgt['name']} 第 {k + 1}/{n} 場 ----")
             tgt = E.load_stage(sid) or tgt   # 每一場重讀關卡檔：指揮艙改了瞄準方式，下一場就生效（檔案讀不到就用上一場的）
-            if is_lib and L.refusal(dev.name, tgt):
-                # 指揮艙書庫卡片的篩選每一場重讀：XS 只准無陷阱掃蕩，中途改成陷阱篩選就停（library.NOTRAP_ONLY_DEVICES）
-                raise RoundFailed(f"{tgt['name']}：{L.refusal(dev.name, tgt)}")
+            if lib_no(tgt):
+                # 指揮艙書庫卡片的篩選每一場重讀：只准無陷阱掃蕩的裝置（library.NOTRAP_ONLY_DEVICES），中途改成陷阱篩選就停
+                raise RoundFailed(f"{tgt['name']}：{lib_no(tgt)}")
             if tgt.get("aim_note"):
                 log(f"[{dev.name}] {tgt['name']}：{tgt['aim_note']}")
             mem_acc: Dict[str, Any] = {"target": tgt, "key": key, "resume_risk": risky, "aim": tgt["aim"], "aim_slot": tgt["aim_slot"],
@@ -192,7 +191,7 @@ def play_plan(dev, plan: List[Tuple[str, int]], key: str, my_name: str, name_fir
                 mem_acc["pixel"] = dev.pixel      # 出擊道具的橘框只在主手機量過；其他台沒有 pixel 就不動道具
             if not is_lib and dev.name in TEAM_SWIPE_DEVICES and key in TEAM_SWIPE_ACCOUNTS:
                 # 活動關卡檔寫了 team：隊伍頁照書庫那套橫向滑到指定隊伍（2026-12-09 使用者指定 A28 的聖誕兩關用隊伍4）。
-                # 只有 TEAM_SWIPE_DEVICES（iPhone 8；XS 量過、還沒整場實跑）、而且是同意過的帳號；其他情況沒有 team_swipe，隊伍不符就停（event_screens.team_check）
+                # 只有 TEAM_SWIPE_DEVICES、而且是同意過的帳號；其他情況沒有 team_swipe，隊伍不符就停（event_screens.team_check）
                 mem_acc["team_swipe"] = (PROFILES[dev.name].get("library") or {}).get("team_swipe")
             if is_lib:
                 mem_acc["lib"] = lib_state

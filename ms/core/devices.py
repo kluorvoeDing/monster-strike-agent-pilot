@@ -132,7 +132,7 @@ PROFILES = {
                      # 追憶書庫（2026-12-16 A03 XS 實機量，tools/fixtures/xs_1216/lib_*、team_*）：篩選按鈕／欄位／決定是 lib_filter_panel 的 OCR 字心，
                      # 列表格位與 first_dy／row_dy 看 lib_list 圖示中心，名稱／詳情看 lib_banner，back 實點過會關橫幅（lib_banner_closed；
                      # 主手機的 0.22 在 XS 點了沒反應，lib_banner_back_0p22_noop）。team_swipe：team_3 →（x 0.62→0.18、「合計HP」下 0.094）→
-                     # team_4_after_swipe，實滑過。書庫／活動換隊在 XS 還沒整場跑過，所以 library.DEVICES、farm_event.TEAM_SWIPE_DEVICES 先不放 XS
+                     # team_4_after_swipe，實滑過；書庫、活動換隊 2026-12-22 都整場跑過（A28）
                      library=dict(grid_x=(0.131, 0.312, 0.494, 0.676, 0.856), first_dy=0.068, row_dy=0.082,
                                   name_y=(0.335, 0.375), detail_dy=0.011, filter_icon=(0.73, 0.202),
                                   traps={"重力護罩": (0.181, 0.426), "傷害壁": (0.497, 0.426), "傳送": (0.813, 0.426),

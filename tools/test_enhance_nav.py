@@ -3,7 +3,7 @@
 新版（33.2.0）點「怪物」分頁直接進怪物箱，再點一隻就是強化頁；頁面上有「獲得經驗值」，以前 common.classify 判成 result，
 自動流程誤入會去點 (0.5, 0.80)（靠近「重置／開始強化」）。現在叫 enhance：所有流程都只停、不點。真正的結算畫面一張都不能變。
 
-真圖：tools/fixtures/ui_1222（iPhone 8、直放 iPad 裁出遊戲直條）、xs_1216/box_enhance、box/iphone7_enhance_luck、box/iphone7_level_full。
+真圖：tools/fixtures/ui_1222（iPhone 8、直放 iPad 裁出遊戲直條）、xs_1216/box_enhance、xs_1222/box_enhance_misread（「開姶強化」）、box/iphone7_enhance_luck、box/iphone7_level_full。
 
   python3 tools/test_enhance_nav.py
 """
@@ -109,7 +109,7 @@ for n, it in PAGES.items():          # 已知例外：只會點底部「主選�
 check("連線：停在強化頁不算「在選單上」，不會把遊戲留著", "enhance" not in P.KEEP_OK and "enhance" not in C.MENU_SCREENS)
 
 # ---------- 全部真實畫面：只有強化頁變了，結算一張都沒變 ----------
-WANT = {"box/iphone7_enhance_luck.vision.json", "box/iphone7_level_full.vision.json", "xs_1216/box_enhance.vision.json",
+WANT = {"xs_1222/box_enhance_misread.vision.json", "box/iphone7_enhance_luck.vision.json", "box/iphone7_level_full.vision.json", "xs_1216/box_enhance.vision.json",
         "ui_1222/ipad_enhance_cropped.vision.json"}
 real_page, n_all, n_result, hit, moved = S.enhance_page, 0, 0, set(), []
 for p in sorted(glob.glob(os.path.join(FX, "**", "*.json"), recursive=True)):

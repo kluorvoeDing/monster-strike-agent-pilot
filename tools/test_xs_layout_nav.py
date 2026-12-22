@@ -4,8 +4,8 @@ iPhone XS（2026-12-16 實機量的位置）離線重播：tools/fixtures/xs_121
   (a) S.header_name 讀得到 XS 的暱稱（y 0.1105）；其他裝置的既有 fixtures 結果完全不變（全部掃一遍）
   (b) 底部分頁 S.tab_bar：XS 標籤搜尋 y0 0.93、點 y 0.909；gacha_signin／reward_screens／friend_links／rename_accounts 算出的點
   (c) 書庫 PROFILES["iphonexs"]["library"]、DETAIL_HELP：篩選面板字心對得上表、各步驟點在量過的位置
-      （library.DEVICES 還沒放 XS：這裡直接把 lib_layout／dev 放進 mem，加進 DEVICES 時不用改這支）
-  (d) 隊伍頁換隊 team_swipe：team_3 → 滑 → team_4_after_swipe（farm_event.TEAM_SWIPE_DEVICES 還沒放 XS）
+      （library.DEVICES 12/22 起有 XS；這裡直接把 lib_layout／dev 放進 mem）；陷阱詳情視窗、過關攻略提示（xs_1222）
+  (d) 隊伍頁換隊 team_swipe：team_3 → 滑 → team_4_after_swipe（farm_event.TEAM_SWIPE_DEVICES 12/22 起有 XS）
   (e) 出擊道具 ITEM_LAYOUT["iphonexs"]：event_team_items 的寶箱點擊位置、持有數、橘框讀到「關」
   (f) 難度字的點（event.diff_key）：「超究極•兵／超究極 •兵／超究極．兵」三頁都認得，「超究極」不會認錯
   (g) 選擇幫手「大家的過關怪物」在第一屏下面（training.HELPER_FOLD_DEVICES）：XS 最多捲 2 次、iPhone 7／主手機同一張照舊停
@@ -99,9 +99,9 @@ for f in glob.glob(os.path.join(HERE, "fixtures", "**", "*.json"), recursive=Tru
     new = S.header_name(it, "iphonexs")
     if old != new:
         _changed.append(os.path.relpath(f, HERE))
-        if old is not None or os.sep + "xs_1216" + os.sep not in f:
+        if old is not None or not any(os.sep + d + os.sep in f for d in ("xs_1216", "xs_1222")) and "iphonexs" not in os.path.basename(f):      # 或檔名寫 iphonexs 的 XS 真圖
             _bad.append((os.path.relpath(f, HERE), "iphonexs", old, new))
-check(f"header_name：既有 fixtures {_n} 個，非 XS 裝置（含沒給）結果和舊版一模一樣；XS 只有 xs_1216 由 None 變成讀得到（{len(_changed)} 個）",
+check(f"header_name：既有 fixtures {_n} 個，非 XS 裝置（含沒給）結果和舊版一模一樣；XS 只有 XS 的真圖由 None 變成讀得到（{len(_changed)} 個）",
       _n > 1000 and not _bad and len(_changed) >= 30, _bad[:5])
 
 # ---------- (b) 底部分頁 ----------
@@ -183,7 +183,8 @@ def TGT(**kw):
 
 
 def M(n="", **kw):
-    m = {"acc": {"target": kw.pop("tgt", None) or TGT(), "rgb": px(n) if n else None, "lib_layout": LY, "dev": "iphonexs"}}
+    m = {"acc": {"target": kw.pop("tgt", None) or TGT(), "rgb": px(n) if n else None, "lib_layout": LY, "dev": "iphonexs",
+                 "key": "1 羈絆主力/A28 (010160767)"}}
     m.update(kw)
     return m
 
@@ -247,29 +248,80 @@ a = L.banner_step(B, m, T2, LY)
 check("XS 橫幅（改過設定：難度黎絕）要讀陷阱 -> 點那一列的「詳情」(0.841, 0.44＋0.011)", at(a, 0.841, 0.44 + 0.011, 0.002) and m.get("await_detail"), a)
 _row = next(i for i in B if S.norm(i["text"]) == "黎絕" and i["x"] < 0.25)
 _det = [i for i in B if S.norm(i["text"]) == "詳情" and i["x"] > 0.7 and abs(i["y"] - _row["y"]) < 0.04]
+m = M("lib_banner", tgt=T2, filter_done=True, legend_miss=2, legend_ok=4, detail_ok=4, help_taps=3)
+a = L.banner_step(B, m, T2, LY)
+check("換到下一關讀詳情：上一關的「?」、OK、等文字次數重新算（不然跳過 3、4 關就誤停）",
+      m.get("await_detail") and not any(m.get(k) for k in ("legend_miss", "legend_ok", "detail_ok", "help_taps")), m)
 check("詳情點的位置貼著 lib_banner OCR 那一列的「詳情」（±0.01／±0.005）",
       len(_det) == 1 and abs(_det[0]["x"] - 0.841) < 0.01 and abs(_row["y"] + LY["detail_dy"] - _det[0]["y"]) < 0.005,
       (_row["y"], [(i["x"], i["y"]) for i in _det]))
 m = M(tgt=TGT(filter_traps=["重力護罩"]), cur="滿溢的逮捕")
 sc, a = run("lib_detail", m)
-check("XS 關卡詳情（關卡情報不是陷阱）-> 「?」還沒實跑過，停、不點（XS 只開無陷阱掃蕩）",
-      sc == "lib_detail" and a["kind"] == "stop" and "還沒實跑過" in a["why"], a)
+check("XS 關卡詳情（有陷阱）-> 點「?」(0.86, 0.2915)（2026-12-22 實點有效）", sc == "lib_detail" and at(a, 0.86, 0.2915) and "?" in a["why"], a)
 _nt = L.NOTRAP_ONLY_DEVICES
 try:
-    L.NOTRAP_ONLY_DEVICES = ()      # 之後 XS 全模式解鎖時：量過的「?」位置照舊點得到
+    L.NOTRAP_ONLY_DEVICES = ("iphonexs",)
     m = M(tgt=TGT(filter_traps=["重力護罩"]), cur="滿溢的逮捕")
     sc, a = run("lib_detail", m)
-    check("（XS 全模式解鎖後）同一張詳情 -> 點「?」(0.86, 0.2915)", sc == "lib_detail" and at(a, 0.86, 0.2915) and "?" in a["why"], a)
+    check("（只開無陷阱掃蕩的裝置）同一張詳情 -> 停、不點「?」", a["kind"] == "stop" and "還沒實跑過" in a["why"], a)
 finally:
     L.NOTRAP_ONLY_DEVICES = _nt
 m = M(tgt=TGT(filter_traps=["重力護罩"]), cur="滿溢的逮捕")
 m["acc"]["dev"] = "iphone8"
 sc, a = run("lib_detail", m)
 check("同一張詳情、iPhone 8 沒量過「?」-> 停", a["kind"] == "stop", a)
-check("XS 在 NOTRAP_ONLY_DEVICES（只開無陷阱掃蕩）、不在全模式 DEVICES；位置表完整、DETAIL_HELP 留著",
-      "iphonexs" in L.NOTRAP_ONLY_DEVICES and "iphonexs" not in L.DEVICES and "iphonexs" in L.DETAIL_HELP and L.layout(M()) is not None)
-check("XS 無陷阱掃蕩（TGT 預設：無陷阱、獎勵未領取、不換隊）准；陷阱篩選不准",
-      L.refusal("iphonexs", TGT()) == "" and L.refusal("iphonexs", TGT(filter_traps=["重力護罩"])) != "")
+# 2026-12-22 XS 實機（A02，篩「地雷」）：陷阱詳情視窗。「地雷」的說明有兩行、只有 1 個陷阱時「OK.」在 y 0.682（曾被當成陷阱名稱）
+
+
+def fx22(n):
+    with open(os.path.join(HERE, "fixtures", "xs_1222", n + ".vision.json"), encoding="utf-8") as f:
+        return json.load(f)
+
+
+for _n, _want, _drops in (("lib_legend_mine", ["地雷"], ["地雷"]), ("lib_legend_gravity_mine", ["重力護罩", "地雷"], ["重力護罩", "地雷", "碰觸到就會減速。"])):
+    m = M(tgt=TGT(filter_traps=["地雷"]), cur="某關")
+    a = L.step(L.classify(fx22(_n)), fx22(_n), m)
+    check(f"XS 陷阱詳情 {_n}：讀到 {_want}、第一張就按 OK", m["acc"]["lib"]["traps"].get("某關") == _want and a["kind"] == "tap" and "OK" in a["why"], (a, m["acc"]["lib"]))
+    for _drop in _drops:
+        m = M(tgt=TGT(filter_traps=["地雷"]), cur="某關")
+        _it = [i for i in fx22(_n) if i["text"] != _drop]
+        check(f"　真圖裡有「{_drop}」", len(_it) == len(fx22(_n)) - 1)
+        for _ in range(3):
+            a = L.legend_step(_it, m)
+        check(f"　少讀「{_drop}」-> 停，或記成有未知陷阱（會跳過），不會當成讀齊", a["kind"] == "stop" or not set(m["acc"]["lib"]["traps"]["某關"]) <= set(L.TRAP_NAMES),
+              (a, m["acc"]["lib"]))
+m = M(tgt=TGT(filter_traps=["地雷"]), cur="某關")
+_as = [L.legend_step(fx("lib_legend"), m) for _ in range(3)]
+check("XS 陷阱詳情有「擊種反擊模式」（說明對不上）-> 等兩張後記成有未知陷阱、按 OK（之後會跳過這一關）",
+      [x["kind"] for x in _as] == ["wait", "wait", "tap"] and not set(m["acc"]["lib"]["traps"]["某關"]) <= set(L.TRAP_NAMES), (_as, m["acc"]["lib"]))
+m = M(tgt=TGT(filter_traps=["地雷"]))
+_ks = []
+for _q in ("甲關卡", "乙的巢穴", "丙之塔樓"):
+    [m.pop(k, None) for k in L.DETAIL_COUNTS]          # 換關時橫幅那一步會清
+    m["cur"] = _q
+    _ks.append([L.legend_step(fx("lib_legend"), m) for _ in range(3)][-1])
+check("連續 3 關陷阱詳情對不上：前兩關記成跳過，第 3 關停", [x["kind"] for x in _ks] == ["tap", "tap", "stop"] and "連續 3 關" in _ks[-1]["why"], _ks)
+m = M(tgt=TGT(filter_traps=["地雷"]))
+_ks = []
+for _q, _f in (("甲關卡", fx("lib_legend")), ("乙的巢穴", fx("lib_legend")), ("戊島", fx22("lib_legend_mine")), ("丙之塔樓", fx("lib_legend")), ("丁山谷", fx("lib_legend"))):
+    [m.pop(k, None) for k in L.DETAIL_COUNTS]
+    m["cur"] = _q
+    for _ in range(3):
+        a = L.legend_step(_f, m)
+        if a["kind"] != "wait":
+            break
+    _ks.append(a["kind"])
+check("中間有一關讀得齊就重算：不停", _ks == ["tap"] * 5, _ks)
+_tip = fx22("tip_continue_hint")
+check("XS 過關時的攻略提示「接關只需消耗1個寶珠！」（OK 讀成「OK.」）-> 說明彈窗，不是接關窗", any(i["text"] == "OK." for i in _tip)
+      and S.classify(_tip) == "info_popup" and at(S.common_step("info_popup", _tip, {"dev": "iphonexs"}), 0.503, 0.592), S.classify(_tip))
+check("　OK 讀成「OK」「oK」「OK。」-> 一樣是說明彈窗", all(S.classify([dict(i, text=_t) if i["text"] == "OK." else i for i in _tip]) == "info_popup" for _t in ("OK", "oK", "OK。")))
+for _w in ("接關", "購買", "付款", "CONTINUE"):
+    check(f"　同一張多一個「{_w}」按鈕 -> 危險", S.classify(_tip + [dict(_tip[0], text=_w, x=0.3, y=0.6)]) == "danger")
+check("　沒有「攻略提示」標題 -> 危險；沒有 OK -> 危險", S.classify([i for i in _tip if i["text"] != "攻略提示"]) == "danger"
+      and S.classify([i for i in _tip if not (i["text"].startswith("OK") and i["y"] < 0.65)]) == "danger")
+check("XS 在全模式 DEVICES；位置表完整、有「?」的位置",
+      "iphonexs" in L.DEVICES and "iphonexs" not in L.NOTRAP_ONLY_DEVICES and "iphonexs" in L.DETAIL_HELP and L.layout(M()) is not None)
 
 # ---------- (d) 隊伍頁換隊 ----------
 SW = LY["team_swipe"]

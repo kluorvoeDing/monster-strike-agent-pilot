@@ -75,9 +75,10 @@ def load_plan() -> List[Dict[str, str]]:
 
 
 # ---------- 鍵盤（iPhone 7／8 的 375×667，2026-11-07 截圖量的位置，螢幕比例） ----------
-# iPhone XS（375×812）的位置 2026-12-16 已實機量好（LAYOUT["iphonexs"]，tools/fixtures/xs_1216/rename_*，tools/test_xs_rename.py），
-# 但還沒整場實跑過：main() 仍拒絕 iphonexs，實跑一次確認後才從 NOT_MEASURED 拿掉
-NOT_MEASURED = {"iphonexs": "XS 座標尚未量測：改暱稱的鍵盤位置只量過 iPhone 7／8（375×667），不能在 iPhone XS 上跑"}
+# iPhone XS（375×812）的位置 2026-12-16 實機量（LAYOUT["iphonexs"]，tools/fixtures/xs_1216/rename_*，tools/test_xs_rename.py）；
+# 2026-12-22 A03 用「同名改同名」把整段點擊走完（改名框 → 清空 → 打字 → OK →「已變更暱稱。」→ 主選單）。main() 還沒開放 XS：
+# 帳本裡舊的紀錄沒有 iphonexs，一開放就會對 XS 逐筆補改資料夾（folder_topup_rows），要先決定怎麼補，再從 NOT_MEASURED 拿掉
+NOT_MEASURED = {"iphonexs": "iPhone XS 還沒開放改暱稱：點擊位置已實測（2026-12-22 同名改同名），但舊帳本的資料夾補改還沒處理"}
 KEY_ROWS = {0.721: "qwertyuiop", 0.801: "asdfghjkl", 0.881: "zxcvbnm"}
 KEY_X = {0.721: [0.048, 0.148, 0.252, 0.351, 0.450, 0.548, 0.649, 0.748, 0.850, 0.949],
          0.801: [0.099, 0.200, 0.299, 0.400, 0.501, 0.600, 0.697, 0.800, 0.900],

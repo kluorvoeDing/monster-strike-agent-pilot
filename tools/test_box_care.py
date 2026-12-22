@@ -44,7 +44,7 @@ def why(items, x, y, force=False):
 
 # ---------- 真實畫面 ----------
 for n, x, y, what in (("home", 94, 637, "怪物分頁"), ("monster_menu", 187, 391, "怪物箱．育成"), ("box_beast_info", 298, 578, "獸神化情報的關閉"),
-                      ("box_list", 49, 249, "第一隻"), ("enhance_luck", 301, 311, "運氣"), ("enhance_luck", 281, 583, "開始合成"),
+                      ("box_list", 49, 249, "第一隻"), ("enhance_luck", 301, 311, "運氣"),
                       ("level_full", 257, 437, "進化／神化"), ("evolve_all", 32, 640, "主選單分頁")):
     check(f"真實 {n}：可以點「{what}」", why(load(n), x, y) == "", why(load(n), x, y))
 for n, x, y, what in (("home", 155, 637, "商店分頁"), ("home", 218, 637, "轉蛋分頁"), ("home", 280, 637, "好友分頁"),
@@ -62,7 +62,7 @@ for env, want in ((None, False), ("0", False), ("yes", False), ("1", True)):
 os.environ.pop("MS_BOX_EVOLVE", None)
 noread = [i for i in load("evolve_all") if "一鍵育成開始" not in i["text"]]          # 改過：按鈕漏讀
 check("手動：進化頁的按鈕漏讀，那一帶也不點；上面的素材照舊可以碰", why(noread, 187, 545, True) != "" and why(noread, 187, 350) == "")
-check("真實 level_full、enhance_luck：「進化／神化」「開始合成」不受影響", why(load("level_full"), 257, 437) == why(load("enhance_luck"), 281, 583) == "")
+check("真實 level_full：「進化／神化」不受影響", why(load("level_full"), 257, 437) == "")
 
 # 怪物詳細頁的返回鍵在最上方（y≈0.075）：只有這一頁的左上角可以點
 check("真實 detail：看過後可以點左上角「返回」", why(load("detail"), 30, 50, True) == "", why(load("detail"), 30, 50, True))
@@ -71,7 +71,7 @@ for n, x, y, what in (("detail", 187, 50, "最上方中間"), ("detail", 342, 54
                       ("home", 342, 54, "寶珠＋"), ("box_list", 30, 50, "怪物箱左上角"), ("auto_fuse", 30, 50, "視窗後面的返回"),
                       ("evolve_confirm", 30, 50, "確認框後面")):
     check(f"真實 {n}：不點「{what}」", why(load(n), x, y, True) != "")
-check("真實 evolve_confirm：可以點「是」「否」", why(load("evolve_confirm"), 72, 578) == why(load("evolve_confirm"), 302, 578) == "")
+check("真實 evolve_confirm：可以點「否」", why(load("evolve_confirm"), 302, 578) == "", why(load("evolve_confirm"), 302, 578))
 check("手動：詳細頁上有禁字的確認框，不點返回", why(load("detail") + [T("確定要出售嗎？", 0.5, 0.4)], 30, 50, True) != "")
 
 # ---------- 手動做的確認框（不是真實畫面） ----------
@@ -97,8 +97,8 @@ for msg in (["確定要出售嗎？"], ["要賣掉選擇的怪物嗎？"], ["確
 check("手動：「OK.」也算確認按鈕（沒有詢問字樣）", why(HEAD + TABS + [T("出售選擇的怪物", 0.5, 0.4), T("OK.", 0.7, 0.65)], 0.7 * 375, 0.65 * 667, True) != "")
 check("手動：沒有按鈕文字，但內容有「寶珠」也不點", why(HEAD + TABS + [T("使用寶珠補足", 0.5, 0.3)], 187, 500, True) != "")
 check("手動：「寶珠」拆成兩行也不點", why(HEAD + TABS + [T("不足的素材將使用寶", 0.5, 0.3), T("珠3個補足", 0.5, 0.34)], 187, 500, True) != "")
-check("手動：一般合成確認（只花金幣）看過後可以點 OK",
-      why(HEAD + TABS + [T("確定要進行合成嗎？", 0.5, 0.4), T("OK", 0.7, 0.65), T("取消", 0.3, 0.65)], 0.7 * 375, 0.65 * 667, True) == "")
+_mrg = HEAD + TABS + [T("確定要進行合成嗎？", 0.5, 0.4), T("OK", 0.7, 0.65), T("取消", 0.3, 0.65)]
+check("手動：一般合成確認（只花金幣）也只能點「取消」", why(_mrg, 0.3 * 375, 0.65 * 667, True) == "" and all(why(_mrg, 0.7 * 375, 0.65 * 667, f) for f in (False, True)))
 check("空白畫面不點（tap! 也不行）", all(why([], 187, 300, f) for f in (False, True)))
 check("底部分頁列讀不到「主選單」「怪物」就不點", why(HEAD + [T("出售", 0.25, 0.95), T("怪物箱", 0.3, 0.2)], 94, 637, True) != "")
 check("點在「怪物」和「主選單」中間也不點", why(load("home"), 63, 637) != "")
@@ -136,7 +136,7 @@ for n in LISTS:
     check(f"真實新版 {n}：「出售」附近不能點（tap! 也不行）", all(at(it, x, y, mode, f) for x, y in pts for f in (False, True)))
     check(f"真實新版 {n}：上面那一排（編組會改隊伍、MENU）也不能點", all(at(it, x, row[SELL]["y"], mode, True) for x in (0.156, 0.409, 0.869)))
     tab = {t: next(i for i in it if B.word(i["text"]) == t and i["y"] > 0.92) for t in ("主選單", "怪物", "商店", "轉蛋")}
-    if tab["主選單"]["y"] > 0.95:      # XS 的分頁列比較高，box_care 不開放 XS（沒量過）
+    if tab["主選單"]["y"] > 0.95:      # XS 的分頁列比較高：用 B.use("iphonexs") 換成 XS 的位置再測（下面 iPhone XS 那一段）
         check(f"真實新版 {n}：底部照舊只准主選單、怪物", [at(it, i["x"], 0.96, mode) == "" for i in tab.values()] == [True, True, False, False])
     # 手動加的對話框（不是真實畫面；真的跳出來時背景會變暗，box_mode 會先擋，這裡測「顏色沒變」也擋得住）
     for msg in ("確定要出售嗎？", "要賣掉選擇的怪物嗎？", "不足的素材將以寶珠3個補足", "要擴充怪物箱嗎？", "選擇的怪物", "出售選擇的怪物"):
@@ -221,9 +221,153 @@ for n in ("home", "monster_menu", "box_beast_info", "box_list", "enhance_luck", 
             if B.refuse(it, x, y, f) != B.refuse(it, x, y, f, "育成")]
     check(f"舊版 {n}：給不給模式都一樣（豁免只看新版那一頁）", not diff, diff[:3])
 it, im = real("ui_1222/ipad_enhance_cropped")             # 強化頁分類改叫 enhance：整理工具照舊可以點（人看過截圖才送）
-check("真實 iPad 強化頁：分類是 enhance，整理工具照舊可以點「運氣」「開始強化」",
-      B.C.classify(it) == "enhance" and at(it, 0.81, 0.40, "") == "" and at(it, 0.75, 0.846, "") == "", (B.C.classify(it), at(it, 0.81, 0.40, "")))
+check("真實 iPad 強化頁：分類是 enhance，整理工具照舊可以點「運氣」「重置」",
+      B.C.classify(it) == "enhance" and at(it, 0.81, 0.40, "") == "" and at(it, 0.244, 0.846, "") == "", (B.C.classify(it), at(it, 0.81, 0.40, "")))
 
+
+# ---------- iPhone XS 的位置（LAYOUTS["iphonexs"]；真圖 xs_1216）----------
+_def = {k: getattr(B, k) for k in ("W", "H", "TOP_Y", "TAB_Y", "TAB_LABEL_Y", "BACK_Y")}
+B.use("iphone8")
+check("use(iphone8)：位置維持預設", _def == {k: getattr(B, k) for k in _def} == dict(W=375, H=667, TOP_Y=0.12, TAB_Y=0.915, TAB_LABEL_Y=0.95, BACK_Y=(0.055, 0.095)), _def)
+import msctl as _M  # noqa: E402
+check("位置表的螢幕大小＝msctl 的點座標單位（兩台都是）",
+      _M.PHONES["iphonexs"]["points"] == (B.LAYOUTS["iphonexs"]["W"], B.LAYOUTS["iphonexs"]["H"]) and _M.PHONES["iphone8"].get("points", (375, 667)) == (B.W, B.H))
+B.use("iphonexs")
+try:
+    def xs(n, x, y, force=False):
+        it, im = real("xs_1216/" + n)
+        return B.refuse(it, x / B.W, y / B.H, force, B.box_mode(im, it))
+
+    for n in ("home_tabs", "main_menu", "box_list", "box_list_scrolled", "box_enhance", "box_evolve_all", "box_beast_info"):
+        got = [xs(n, x, 738) == "" for x in (32, 95, 157, 218, 280, 343)]
+        check(f"XS {n}：底部只准主選單、怪物（點圖示 y 738）", got == [True, True, False, False, False, False], got)
+        check(f"XS {n}：最上面的寶珠＋、資源列不能點（tap! 也不行）", all(xs(n, x, y, f) for x, y in ((342, 82), (318, 105), (187, 90)) for f in (False, True)))
+    check("XS 怪物箱（育成模式）：第一隻、第二隻可以點；上面那一排（編組、出售、MENU）不行",
+          xs("box_list", 50, 300) == xs("box_list", 118, 300) == "" and all(xs("box_list", x, 194, f) for x in (154, 250, 326) for f in (False, True)))
+    it, im = real("xs_1216/box_list")
+    check("XS 怪物箱：看不出模式就不能點", all(B.refuse(it, 50 / 375, 300 / 812, f, m) for f in (False, True) for m in ("", "編組", "出售")))
+    check("XS 獸神化情報：只能點「關閉」", xs("box_beast_info", 298, 681) == "" and all(xs("box_beast_info", x, y, True) for x, y in ((75, 681), (187, 500), (50, 300))))
+    check("XS 進化頁：「一鍵育成開始」預設不能點；返回、切強化可以", all(xs(n, 185, 636, f) for n in ("box_evolve_all", "box_evolve_after_no") for f in (False, True))
+          and xs("box_evolve_all", 30, 149) == xs("box_evolve_all", 97, 193) == "")
+    check("XS 強化頁：運氣可以點（人看過截圖才送）", xs("box_enhance", 306, 323) == "", xs("box_enhance", 306, 323))
+    check("XS 詳細頁：看過後可以按左上角返回；沒看過、狀態列、上方中間不行", xs("box_detail", 30, 77, True) == "" and all(
+        (xs("box_detail", 30, 77), xs("box_detail", 30, 30, True), xs("box_detail", 187, 77, True), xs("box_detail", 355, 80, True))))
+    for n in ("box_list", "box_enhance", "home_tabs"):
+        check(f"XS {n}：詳細頁以外的左上角不能點", bool(xs(n, 30, 77, True)))
+    # 手動加的確認框（不是真實畫面）
+    for msg in ("確定要出售嗎？", "不足的素材將以寶珠3個補足", "要擴充怪物箱嗎？", "確定要進行獸神化嗎？"):
+        it, im = real("xs_1216/box_enhance")
+        dlg = it + [T(msg, 0.5, 0.40), T("是", 0.192, 0.839), T("否", 0.805, 0.839)]
+        check(f"手動 XS＋「{msg}」：只能點「否」", at(dlg, 0.805, 0.839, "", True) == "" and all(at(dlg, x, y, "", f) for x, y in ((0.192, 0.839), (0.5, 0.6)) for f in (False, True)))
+finally:
+    globals_ = vars(B)
+    globals_.update(_def)
+check("測完換回 iPhone 8 的位置", _def == {k: getattr(B, k) for k in _def})
+
+
+class _Grab:
+    host, udid, grab_shot = "iphonexs", "x", True
+
+    def shot(self, png):
+        real("xs_1216/box_list")[1].save(png)
+
+
+_sub, _ocr, B.OUT = B.subprocess, B.vision_ocr, TMP
+B.subprocess = type("S", (), {"run": staticmethod(lambda *a, **k: (_ for _ in ()).throw(RuntimeError("XS 不能用 idevicescreenshot")))})
+B.vision_ocr = lambda png: real("xs_1216/box_list")[0]
+_it = B.look(_Grab(), "x")
+check("XS 截圖走手機上的 grab（p.shot），看得出「育成」模式", B.shot_mode(_it) == "育成")
+B.subprocess, B.vision_ocr = _sub, _ocr
+
+
+# ---------- 確認框只准點「否／取消／關閉」；「開始強化」一律不點（2026-12-22 審查：進化確認的「是」會放行） ----------
+def openings(items, mode=""):
+    """整個畫面掃一遍，回傳可以點的點（tap、tap! 都算）。"""
+    pts = [(gx / 10, gy / 24) for gx in range(1, 10) for gy in range(1, 24)] + [(i["x"], i["y"]) for i in items]
+    real_classify, scr = B.C.classify, B.C.classify(items)
+    B.C.classify = lambda _: scr          # 同一張只分類一次（快很多）
+    try:
+        return sorted({(round(x, 3), round(y, 3)) for x, y in pts for f in (False, True) if not B.refuse(items, x, y, f, mode)})
+    finally:
+        B.C.classify = real_classify
+
+
+def only_no(items, no, mode=""):
+    """可以點的點全部貼在「否」的文字上，而且「否」本身點得到。"""
+    op = openings(items, mode)
+    return (round(no["x"], 3), round(no["y"], 3)) in op and all(abs(x - no["x"]) <= no["w"] / 2 + 0.021 and abs(y - no["y"]) <= no["h"] / 2 + 0.011 for x, y in op)
+
+
+def host_pos(host):
+    vars(B).update(_def)
+    B.use(host)
+
+
+def texts(n):
+    with open(os.path.join(FX, n + ".vision.json"), encoding="utf-8") as f:
+        return json.load(f)
+
+
+def with_env(fn):
+    for env in (None, "1"):
+        os.environ.pop("MS_BOX_EVOLVE", None)
+        if env:
+            os.environ["MS_BOX_EVOLVE"] = env
+        fn(f"MS_BOX_EVOLVE={env}")
+    os.environ.pop("MS_BOX_EVOLVE", None)
+
+
+def confirm_case(host, n):
+    host_pos(host)
+    it = texts(n)
+    no, yes = (next(i for i in it if B.word(i["text"]) == t) for t in ("否", "是"))
+    cut = lambda *ts: [i for i in it if B.word(i["text"]) not in ts]
+
+    def run(env):
+        tag = f"{host} 真實「進化確認」（{env}）"
+        check(f"{tag}：「是」、底部分頁、清單、返回都不能點，只剩「否」", only_no(it, no) and only_no(it, no, "育成"), openings(it)[:6])
+        for drop in (("否",), ("否", "是"), ("否", "進化確認"), ("否", "是", "進化確認"), ("否", "確定嗎", "是")):
+            check(f"手動 {tag}漏讀{drop}：全部不能點", not openings(cut(*drop)), openings(cut(*drop))[:4])
+        for drop in (("是",), ("進化確認",), ("進化確認", "確定嗎"), ("是", "確定嗎", "進化確認")):
+            check(f"手動 {tag}漏讀{drop}：只剩「否」", only_no(cut(*drop), no), openings(cut(*drop))[:4])
+        # 滑動：看得到「否」、起點終點都離按鈕夠遠才可以（捲到底看完素材）；同一點用點的不行
+        check(f"{tag}：清單中間可以滑、不能點", B.refuse(it, 0.5, 0.5, False, "", drag=(0.5, 0.38)) == "" and bool(B.refuse(it, 0.5, 0.5, True)))
+        check(f"{tag}：從按鈕旁邊滑、滑到按鈕上都不行", all(B.refuse(it, x, y0, False, "", drag=(x, y1)) for x in (yes["x"], 0.5, no["x"])
+                                                   for y0, y1 in ((yes["y"], 0.6), (yes["y"] - 0.03, 0.6), (0.6, yes["y"]))))
+        check(f"手動 {tag}漏讀「否」：不能滑", bool(B.refuse(cut("否"), 0.5, 0.5, False, "", drag=(0.5, 0.38))))
+    with_env(run)
+    ty = B.TAB_LABEL_Y + 0.02
+    base = [T("A28", 0.08, 0.09), T("主選單", 0.086, ty), T("怪物", 0.25, ty)]
+    for msg in ("強化確認", "出售確認", "獸神化確認", "確定要進行強化嗎？", "要擴充怪物箱嗎？", "確定要出售嗎？", "選擇的怪物"):
+        for yes_t, no_t in (("是", "否"), ("OK", "取消"), ("確定", "取消"), ("決定", "關閉"), ("OK.", "取消.")):
+            dlg = base + [T(msg, 0.5, 0.30), T(yes_t, 0.25, 0.70), T(no_t, 0.75, 0.70)]
+            check(f"手動 {host}「{msg}」{yes_t}／{no_t}：只剩「{no_t}」", only_no(dlg, dlg[-1]), openings(dlg)[:4])
+            if msg != "選擇的怪物":
+                check(f"手動 {host}「{msg}」漏讀「{no_t}」：全部不能點", not openings(dlg[:-1]), openings(dlg[:-1])[:4])
+
+
+def start_case(host, n):
+    host_pos(host)
+    it = texts(n)
+    go = next(i for i in it if i["text"].startswith("開") and i["x"] > 0.6 and i["y"] > 0.7)      # 有一張讀成「開姶強化」
+    spots = [(go["x"] + dx, go["y"] + dy) for dx in (-0.22, -0.1, 0, 0.1, 0.2) for dy in (-0.02, 0, 0.02)]
+
+    def run(env):
+        for items, what in ((it, ""), ([i for i in it if i is not go], "、按鈕漏讀")):
+            bad = [(x, y) for x, y in spots for f in (False, True) if not B.refuse(items, x, y, f)]
+            check(f"真實 {n}{what}（{env}）：「{go['text']}」一律不能點", not bad, bad[:4])
+    with_env(run)
+
+
+for _h, _n in (("iphone8", "box/iphone7_evolve_confirm"), ("iphonexs", "xs_1216/box_evolve_confirm")):
+    confirm_case(_h, _n)
+for _h, _n in (("iphone8", "box/iphone7_enhance_luck"), ("iphone8", "box/iphone7_level_full"), ("iphone8", "ui_1222/iphone8_enhance_loading"),
+               ("iphone8", "ui_1222/ipad_enhance_cropped"), ("iphonexs", "xs_1216/box_enhance"), ("iphonexs", "xs_1222/box_enhance_misread")):
+    start_case(_h, _n)
+host_pos("iphonexs")
+_it = texts("xs_1222/box_evolve_confirm_bottom")          # 2026-12-22 實機：確認框捲到底（問句捲出畫面，只剩標題）
+check("XS 真實「進化確認」捲到底：只剩「否」", only_no(_it, next(i for i in _it if B.word(i["text"]) == "否")), openings(_it)[:4])
+vars(B).update(_def)
 
 # ---------- 假的手機 ----------
 class Phone:

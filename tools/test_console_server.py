@@ -251,25 +251,27 @@ def test_event_args():
                 {"device": "iphone8", "plan": {"roa": "a"}}, {"device": "iphone8", "plan": {"roa": 0, "maou": 0}}):
         a, err = W.event_args(bad)
         assert a is None and err, (bad, a, err)
-    # 書庫：XS 只准「無陷阱＋獎勵未領取、不換隊」（2026-12-16 A03 整場實跑過的只有這一種；library.NOTRAP_ONLY_DEVICES）。
-    # lib_sweep 的篩選讀 config.json 書庫卡片：測試把 _config 換成假的，不看正式設定
+    # 書庫：四台都開放每種篩選（iPhone XS 2026-12-22 起）。lib_sweep 的篩選讀 config.json 書庫卡片：測試把 _config 換成假的，不看正式設定
     import event_screens as ES
     acc = [{"path": "1 羈絆主力/A01", "name": "A01", "rank": 117, "busy": ""}]
-    for cfg, ok in (({"library_filter_traps": ["無陷阱"], "library_check_traps": True}, True), ({}, True),
-                    ({"library_filter_traps": ["傷害壁"]}, False), ({"library_filter_traps": ["無陷阱", "傷害壁"]}, False)):
+    for cfg in ({"library_filter_traps": ["無陷阱"], "library_check_traps": True}, {}, {"library_filter_traps": ["傷害壁"]},
+                {"library_filter_traps": ["無陷阱", "傷害壁"]}):
         with patch.object(W, "battle_accounts", lambda: acc), patch.object(ES, "_config", lambda cfg=cfg: dict(cfg)):
-            a, err = W.event_args({"device": "iphonexs", "plan": {"lib_sweep": 1}})
-            if ok:
-                assert err == "" and a[:4] == ["--device", "iphonexs", "--plan", "lib_sweep:1"], (cfg, a, err)
-            else:
-                assert a is None and "只能用" in err and "iphonexs" not in err, (cfg, a, err)
-            for dev in ("main16pm", "iphone8", "ipad"):           # 其他裝置不管哪種篩選都照舊能開
+            for dev in ("main16pm", "iphone8", "ipad", "iphonexs"):
                 a, err = W.event_args({"device": dev, "plan": {"lib_sweep": 1}})
-                assert err == "" and a[:2] == ["--device", dev], (cfg, dev, a, err)
+                assert err == "" and a[:4] == ["--device", dev, "--plan", "lib_sweep:1"], (cfg, dev, a, err)
     with patch.object(W, "battle_accounts", lambda: acc), patch.object(ES, "_config", lambda: {"library_filter_traps": ["無陷阱"]}):
-        for sid in ("lib_notrap", "lib_dw", "lib_mine", "lib_warp"):   # 重打模式＋指定隊伍、各陷阱篩選：XS 都不准
+        for sid in ("lib_dw", "lib_mine", "lib_warp"):   # 各陷阱篩選：XS 也准
             a, err = W.event_args({"device": "iphonexs", "plan": {sid: 1}})
-            assert a is None and "只能用" in err and "iphonexs" not in err, (sid, a, err)
+            assert err == "" and a[:4] == ["--device", "iphonexs", "--plan", f"{sid}:1"], (sid, a, err)
+        for dev in ("iphonexs", "iphone8", "main16pm", "ipad"):       # lib_notrap 是重打：只限 A28，開始前就擋並說原因
+            a, err = W.event_args({"device": dev, "plan": {"lib_notrap": 1}})
+            assert a is None and "A28" in err, (dev, a, err)
+    a28 = [{"path": "1 羈絆主力/A28 (010160767)", "name": "A28", "rank": 113, "busy": ""}]
+    with patch.object(W, "battle_accounts", lambda: a28), patch.object(ES, "_config", lambda: {"library_filter_traps": ["無陷阱"]}):
+        for dev in ("iphonexs", "iphone8"):
+            a, err = W.event_args({"device": dev, "plan": {"lib_notrap": 1}})
+            assert err == "" and a[-1] == a28[0]["path"], (dev, a, err)
 
 
 def test_event_state_counts_today_and_run():
@@ -477,16 +479,13 @@ def test_battle_stage_registry():
     st = {x["id"]: x for x in W.list_stages()}
     assert st["event:roa"]["engine"] == "event" and st["event:roa"]["scenario"] == "farm"
     assert set(st["event:roa"]["devices"]) == {"iphone8", "iphonexs", "main16pm", "ipad"}
-    # 書庫掃蕩只開放量過位置的裝置；iPhone XS（2026-12-16）只在無陷阱＋獎勵未領取、不換隊時列出（照 config.json 書庫卡片，測試換成假的）
+    # 書庫掃蕩只開放量過位置的裝置（iPhone XS 2026-12-22 起四種設定都開放）；篩選照 config.json 書庫卡片，測試換成假的
     import event_screens as ES
-    with patch.object(ES, "_config", lambda: {"library_filter_traps": ["無陷阱"]}):
-        st = {x["id"]: x for x in W.list_stages()}
-        assert st["event:lib_sweep"]["devices"] == ["main16pm", "iphone8", "ipad", "iphonexs"], st["event:lib_sweep"]["devices"]
-        for sid in ("lib_notrap", "lib_dw", "lib_mine", "lib_warp"):
-            assert st[f"event:{sid}"]["devices"] == ["main16pm", "iphone8", "ipad"], (sid, st[f"event:{sid}"]["devices"])
-    with patch.object(ES, "_config", lambda: {"library_filter_traps": ["地雷"]}):
-        st = {x["id"]: x for x in W.list_stages()}
-        assert st["event:lib_sweep"]["devices"] == ["main16pm", "iphone8", "ipad"], st["event:lib_sweep"]["devices"]
+    for traps in (["無陷阱"], ["地雷"]):
+        with patch.object(ES, "_config", lambda traps=traps: {"library_filter_traps": traps}):
+            st = {x["id"]: x for x in W.list_stages()}
+            for sid in ("lib_sweep", "lib_notrap", "lib_dw", "lib_mine", "lib_warp"):
+                assert st[f"event:{sid}"]["devices"] == ["main16pm", "iphone8", "ipad", "iphonexs"], (traps, sid, st[f"event:{sid}"]["devices"])
     assert st["373"]["scenario"] == "farm" and st["373"]["devices"] == ["main16pm"]
     assert st["library"]["scenario"] == "sweep"
     assert st["reizetsu_agitator"]["scenario"] == "hard" and st["reizetsu_agitator"]["guide"]["gimmicks"]

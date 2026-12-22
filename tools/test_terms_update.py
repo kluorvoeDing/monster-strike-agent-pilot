@@ -42,6 +42,7 @@ def agreed(a, d):
     return a["kind"] == "tap" and abs(a["x"] - 0.5) < 0.01 and abs(a["y"] - Y[d]) < 0.002 and "規約更新：同意" in a["why"]
 
 
+A28 = "1 羈絆主力/A28 (010160767)"
 for d, it in IT.items():
     sc = S.classify(it)
     a = S.joiner_step(sc, it, {"dev": d, "account": "A05"})
@@ -55,9 +56,13 @@ for d, it in IT.items():
     for name, cls, step in (("訓練／英雄神殿", T.classify, T.step), ("活動", E.classify, E.step), ("書庫", L.classify, L.step)):
         for seen in ({}, {"seen_home": True}):
             tgt = E.load_stage("lib_notrap") if name == "書庫" else {}
-            m = dict({"acc": {"dev": d, "my_name": "A05", "target": tgt}, "dev": d}, **seen)
+            m = dict({"acc": {"dev": d, "my_name": "A05", "target": tgt, "key": A28}, "dev": d}, **seen)      # key：farm_event 一定會帶（lib_notrap 是重打，只限 A28）
             a = step(cls(it), it, m)
             check(f"{d} {name}（{'選單後' if seen else '剛登入'}）-> 同意", cls(it) == "terms_update" and agreed(a, d), (cls(it), a))
+            if name == "書庫":
+                m["acc"].pop("key")
+                a = step(cls(it), it, m)
+                check(f"{d} 書庫重打（{'選單後' if seen else '剛登入'}）、不知道帳號 -> 停，不點", a["kind"] == "stop" and "A28" in a["why"], a)
     m = {"acc": {"role": "join", "target": {}, "my_name": "A05"}, "dev": d}
     a = C.step(C.classify(it), it, m)
     check(f"{d} 連線 -> 同意", agreed(a, d), (C.classify(it), a))

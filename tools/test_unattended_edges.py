@@ -134,7 +134,9 @@ ROA = E.STAGES["roa"]
 LIB = E.load_stage("lib_notrap")                    # 書庫要用書庫的關卡檔
 
 
-LAY = {"lib_layout": D.PROFILES["iphone8"]["library"]}
+A28 = "1 羈絆主力/A28 (010160767)"
+LAY = {"lib_layout": D.PROFILES["iphone8"]["library"], "dev": "iphone8", "key": A28}      # 同 farm_event.play_plan 放的（lib_notrap 是重打，只限 A28）
+NO_KEY = {k: v for k, v in LAY.items() if k != "key"}
 
 
 def solo(dev, scr=E, timeout=900, tgt=ROA, give_up=20, acc=None):
@@ -222,6 +224,8 @@ try:
         a3 = scr.step(scr.classify(ASK), ASK, m)
         check(f"　{name}：剛按過「否」「不重開」、接著出擊，再問一次 → 點左邊的「是」", a1["why"].endswith("：否") and a2["why"].endswith("：不重開")
               and a3["kind"] == "tap" and a3["x"] < 0.5 and "（是）" in a3["why"], (a1, a2, a3))
+    acts = [L.step(L.classify(p), p, {"tried": [], "acc": {"target": dict(LIB), **NO_KEY}}) for p in (ASK, CONFIRM)]
+    check("　書庫重打、不知道帳號：中斷彈窗也停，不點", all(a["kind"] == "stop" and "A28" in a["why"] for a in acts), acts)
 finally:
     os.environ.pop("MS_DECLINE_RESUME", None)
 
@@ -351,6 +355,49 @@ for name, items in (("主手機（真實）", load("event_main/10_after_boxfull.
         r, _ = solo(d, scr, tgt=LIB if scr is L else ROA, acc=LAY)
         bad = [t for t in whys(d) if not t.startswith("主選單：")]
         check(f"怪物箱滿（{name}，{n}）：停，擴充／合成／出售都沒點", "怪物箱已滿" in r and not bad, (r, whys(d)))
+    d = Dev([ev("02"), items])
+    r, _ = solo(d, L, tgt=LIB, acc=NO_KEY)
+    check(f"怪物箱滿（{name}，書庫重打、不知道帳號）：第一步就停，一下都沒點", "A28" in r and not d.taps and not d.drags, (r, d.taps))
+
+# ================================================================ 書庫的帳號：正式流程（play_plan → play_stage → 導航每一步）都帶得到
+NO_PTS = load("library_jb8/no_points_popup.vision.json")
+SEEN_KEYS, _lstep = [], L.step
+L.step = lambda sc, it, m: SEEN_KEYS.append((m["acc"].get("dev"), m["acc"].get("key"))) or _lstep(sc, it, m)
+
+
+def lib_plan(dev_name, sid, key, frames):
+    """走真的 farm_event.play_plan；回（結果或停的原因, 假裝置, 導航每一步看到的 (裝置, 帳號)）。"""
+    SEEN_KEYS.clear()
+    d_ = Dev(frames, name=dev_name)
+    d_.pixel = lambda x, y: None
+    try:
+        r_ = FE.play_plan(d_, [(sid, 1)], key, "")
+    except FE.RoundFailed as e:
+        r_ = str(e)
+    return r_, d_, list(SEEN_KEYS)
+
+
+_cfg = E._config
+E._config = lambda: dict(_cfg(), library_filter_traps=["無陷阱"])
+try:
+    for dn in ("iphone8", "iphonexs"):
+        r, d, ks = lib_plan(dn, "lib_notrap", A28, [BATTLE, CLEAR, RESULT, ev("33_home")])
+        check(f"書庫重打 {dn}＋A28：從戰鬥打到結算、回主選單都沒停，每一步都帶著帳號（{len(ks)} 步）", r == (1, 1) and len(ks) >= 3 and set(ks) == {(dn, A28)}, (r, ks))
+        r, d, ks = lib_plan(dn, "lib_notrap", A28, [ev("02"), ev("04_adv_menu"), ev("04_adv_menu"), NO_PTS])
+        check(f"書庫重打 {dn}＋A28：主選單 → 冒險分類 → 書庫（點數不足）正常結束，每一步都帶著帳號", r == (0, 1) and len(d.taps) == 2 and set(ks) == {(dn, A28)}, (r, d.taps, ks))
+        for key in ("1 羈絆主力/A01 (418615927)", f"device:{dn}"):
+            r, d, ks = lib_plan(dn, "lib_notrap", key, [ev("02")])
+            check(f"書庫重打 {dn}＋{key}：開始前就停，沒看畫面、沒點", "A28" in str(r) and d.i == 0 and not d.taps and not ks, (r, d.i, d.taps))
+    for dn in ("main16pm", "ipad"):              # 只打目前登入的帳號（device:…）：重打不准，掃「獎勵未領取」照常
+        r, d, ks = lib_plan(dn, "lib_notrap", f"device:{dn}", [ev("02")])
+        check(f"書庫重打 {dn}：開始前就停，沒看畫面、沒點", "A28" in str(r) and d.i == 0 and not d.taps and not ks, (r, d.i, d.taps))
+        for sid in ("lib_sweep", "lib_warp"):
+            r, d, ks = lib_plan(dn, sid, f"device:{dn}", [ev("02"), ev("04_adv_menu"), ev("04_adv_menu"), NO_PTS])
+            check(f"掃未領取獎勵 {dn} {sid}：主選單 → 冒險分類 → 書庫，照常走完", r == (0, 1) and len(d.taps) == 2, (r, d.taps))
+            r, d, ks = lib_plan(dn, sid, f"device:{dn}", [BATTLE, CLEAR, RESULT, ev("33_home")])
+            check(f"掃未領取獎勵 {dn} {sid}：戰鬥到結算照常", r == (1, 1), r)
+finally:
+    E._config, L.step = _cfg, _lstep
 DATE = load("bond/live1106/ipad_date_changed.vision.json", "ipad")             # 真實：2026-11-06 04:02
 for name, m in (("活動", E), ("書庫", L), ("訓練", T), ("連線", C), ("羈絆", S)):
     check(f"04:00「日期已改變」（真實，{name}）：認成要按 OK 的視窗", m.classify(DATE) == "info_popup", m.classify(DATE))

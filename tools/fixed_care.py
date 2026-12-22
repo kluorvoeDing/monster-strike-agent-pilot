@@ -127,7 +127,7 @@ def blocked(name: str, items: List[Dict[str, Any]], x: float, y: float, label: s
         return "左上角不是自己的帳號名字"
     if scr == "home" and not (sy >= B.TAB_Y and label in B.TABS):
         return "主選單只准點底部的「主選單」「怪物」"
-    why = B.refuse(it, x, sy, force, mode)
+    why = B.refuse(it, x, sy, force, mode, strict=False)      # 確認框、會消耗素材的按鈕由這支自己核對按鈕字
     if why:
         return why
     if sy < 0.147 and not (B.is_detail(it) and x < 0.14):

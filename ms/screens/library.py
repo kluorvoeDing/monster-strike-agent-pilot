@@ -28,11 +28,9 @@ from ms.screens import event as E
 from ms.screens import training as T
 from ms.screens.common import Item, Action, find, has, norm, stop, tap, wait
 
-DEVICES = ("main16pm", "iphone8", "ipad")   # 每種書庫模式都能跑的裝置。iPhone 8 和 iPhone 7 同尺寸，2026-12-02 先沿用 iPhone 7 的位置（「無陷阱」位置對不上就停）；iPad 2026-12-08
-# 只開「無陷阱＋獎勵未領取、不換隊」掃蕩的裝置（notrap_sweep）：2026-12-16 iPhone XS（A03）整場實跑過的只有這一種
-# （篩選無陷阱→極→獎勵未領取→第一格→橫幅 NEW→詳情無關卡情報→OK→單人→幫手→出擊→過關→結算→主選單）。
-# 陷阱詳情的「?」、其他陷阱篩選、書庫換隊（team_swipe）、重打模式在 XS 都沒實跑過：這些模式照舊不准（allowed）
-NOTRAP_ONLY_DEVICES = ("iphonexs",)
+DEVICES = ("main16pm", "iphone8", "ipad", "iphonexs")   # 每種書庫模式都能跑的裝置。iPhone 8 和 iPhone 7 同尺寸，2026-12-02 先沿用 iPhone 7 的位置（「無陷阱」位置對不上就停）；iPad 2026-12-08；iPhone XS 2026-12-22（A02 篩地雷＋讀陷阱詳情、A28 重打＋換隊 隊伍3→2，都整場過關）
+# 只開「無陷阱＋獎勵未領取、不換隊」掃蕩的裝置（notrap_sweep）：新裝置還沒整場實跑其他模式前先放這裡（iPhone XS 12/16～12/22 在這）；現在沒有
+NOTRAP_ONLY_DEVICES: Tuple[str, ...] = ()
 # iPad 截圖縮得小，OCR 常讀錯字（tools/fixtures/library_ipad）：亮橘的「無陷阱」讀成「無降阱」、選單開著讀成「無海阱」，
 # 「決定」讀成「決足」，「選擇遊玩類型」讀成「邋擇遊玩類型」。這些裝置只在該畫面、該位置放寬比對，並多一道「面板變暗就不點」
 OCR_LOOSE = ("ipad",)
@@ -47,6 +45,12 @@ NO_TRAP_TOL = 0.008                       # 「無陷阱」字的位置和表上
 DETAIL_HELP = {"main16pm": (0.86, 0.292),   # 關卡詳情「關卡情報」旁的「?」（主手機量過）
                "iphonexs": (0.86, 0.2915)}  # 2026-12-16 XS 實機量（tools/fixtures/xs_1216/lib_detail → lib_legend）
 # 橫幅開著時按左上返回箭頭只會關掉橫幅（位置在 PROFILES 的 back）
+DETAIL_COUNTS = ("help_taps", "legend_miss", "legend_ok", "detail_ok")   # 讀陷阱詳情時的次數上限（一關一份）
+LEGEND_BAD_MAX = 3                        # 連續幾關的陷阱詳情對不上就停（多半是版面變了，不是真的有陌生陷阱）
+# 重打已領過獎勵的關卡：只限使用者同意過的帳號（AGENTS 紅線 3，2026-12-06 A28），所有裝置都一樣
+REPLAY_ACCOUNTS = ("1 羈絆主力/A28 (010160767)",)
+# 書庫隊伍頁自動換隊有限制帳號的裝置（iPhone 8 維持原本同意的範圍，不列）
+TEAM_ACCOUNTS = {"iphonexs": ("1 羈絆主力/A28 (010160767)",)}
 LEGEND_FULL = 3                           # 陷阱詳情一頁約 3 個，滿了可能沒列完
 FIELD_DX = 0.09                           # 初次過關獎勵欄的取色點＝欄位中心左邊 0.09（欄位左邊留白；-0.07 會取到字，混成 (211,153,97)）
 REWARD_OPEN_MAX = 2                       # 同一次篩選最多打開獎勵下拉幾次（2026-12-08 16:36 iPad 開／選交替 6 輪）
@@ -63,13 +67,25 @@ def devices_for(tgt: Dict[str, Any]) -> Tuple[str, ...]:
 
 
 def refusal(dev: str, tgt: Dict[str, Any]) -> str:
-    """這台不能跑這一場就回原因；可以回空字串（farm_event 每一場重讀設定後都再問一次，web_console 開始前也問）。"""
+    """這台不能跑這一場就回原因；可以回空字串（farm_event 每一場重讀設定後都再問一次，web_console 開始前也問）。帳號的限制看 account_refusal。"""
+    if tgt.get("reward_any") and list(tgt.get("filter_traps") or []) != [NO_TRAP]:
+        return f"重打已過關只限篩「{NO_TRAP}」，這一場篩的是「{'、'.join(tgt.get('filter_traps') or []) or '無'}」，不跑"
     if dev in devices_for(tgt):
         return ""
     if dev in NOTRAP_ONLY_DEVICES:
         return (f"這台只實跑過「無陷阱＋獎勵未領取、不換隊」的書庫掃蕩，這一場的設定不是（篩選 {'、'.join(tgt.get('filter_traps') or []) or '無'}"
                 f"{'、重打模式' if tgt.get('reward_any') else ''}{'、指定' + str(tgt.get('team')) if str(tgt.get('team') or '').strip() else ''}），不跑")
     return f"這台裝置還沒量過書庫的位置，目前只能用 {'、'.join(DEVICES)}"
+
+
+def account_refusal(dev: str, tgt: Dict[str, Any], key: Optional[str]) -> str:
+    """這個帳號不能跑這一場就回原因；可以回空字串。key＝帳號資料夾（完全相同才算）；「device:…」、沒給＝不知道是哪個帳號，當成不行。"""
+    if tgt.get("reward_any") and key not in REPLAY_ACCOUNTS:
+        return f"重打已過關的書庫關只限 A28（現在是「{key or '不知道哪個帳號'}」），不跑"
+    team = str(tgt.get("team") or "").strip()
+    if team and dev in TEAM_ACCOUNTS and key not in TEAM_ACCOUNTS[dev]:
+        return f"這台的書庫換隊只限 A28（關卡設定要「{team}」，現在是「{key or '不知道哪個帳號'}」），不跑"
+    return ""
 
 
 def validate(tgt: Dict[str, Any]) -> str:
@@ -220,16 +236,35 @@ def legend_names(items: List[Item]) -> List[str]:
     """陷阱詳情上的陷阱名稱：置中的短字；說明文字比較長或有句號。"""
     out = []
     for i in items:
-        t = i["text"].strip()
+        t = field_word(i)            # 去掉標點再比：只有 1 個陷阱時 OK 在 y 0.682，XS 讀成「OK.」曾被當成陷阱名稱、整關跳過（2026-12-22）
         if 0.28 <= i["y"] <= 0.80 and abs(i["x"] - 0.5) < 0.08 and 2 <= len(t) <= 8 \
-                and "。" not in t and norm(t).upper() not in ("OK", "陷阱詳情"):
+                and "。" not in i["text"] and t.upper() not in ("OK", "陷阱詳情"):
             out.append(t)
     return out
 
 
+LEGEND_LINE = 0.03        # 同一個陷阱的說明換行，兩行相差 0.019（xs_1222/lib_legend_mine）；不同陷阱相差 0.156
+LEGEND_GAP = 0.125        # 標題→名稱 0.054、名稱→說明 0.104、說明→下一個名稱 0.053、說明→OK 0.098：相鄰兩行差超過這個＝中間有沒讀到的
+
+
 def legend_descs(items: List[Item]) -> int:
-    return sum(1 for i in items if 0.28 <= i["y"] <= 0.80 and abs(i["x"] - 0.5) < 0.08
-               and ("。" in i["text"] or len(i["text"].strip()) > 8))
+    """陷阱詳情有幾段說明：一段可能換成兩行（「地雷」），貼在一起的算同一段。"""
+    ys = sorted(i["y"] for i in items if _legend_desc(i))
+    return sum(1 for k, y in enumerate(ys) if k == 0 or y - ys[k - 1] > LEGEND_LINE)
+
+
+def _legend_desc(i: Item) -> bool:
+    return 0.28 <= i["y"] <= 0.80 and abs(i["x"] - 0.5) < 0.08 and ("。" in i["text"] or len(i["text"].strip()) > 8)
+
+
+def legend_whole(items: List[Item], names: List[str]) -> bool:
+    """名稱和說明都讀齊了嗎：段數相同，而且標題、每個名稱、每段說明、OK 之間沒有空一大塊。"""
+    title, ok = find(items, "陷阱詳情"), find(items, "OK", y0=0.55, y1=0.92)
+    if not names or legend_descs(items) != len(names) or not title or not ok:
+        return False
+    ys = sorted([title["y"], ok["y"]] + [i["y"] for i in items if _legend_desc(i) or (field_word(i) in names and abs(i["x"] - 0.5) < 0.08
+                                                                                      and title["y"] < i["y"] < ok["y"])])
+    return all(b - a <= LEGEND_GAP for a, b in zip(ys, ys[1:]))
 
 
 def banner_name(items: List[Item], name_y: Tuple[float, float] = (0.335, 0.375)) -> str:
@@ -385,7 +420,8 @@ def banner_step(items: List[Item], mem: Dict[str, Any], tgt: Dict[str, Any], lay
     if tgt["check_traps"]:
         if name not in lib["traps"]:
             mem["await_detail"] = True
-            mem.pop("await_detail_n", None)
+            for k in ("await_detail_n", *DETAIL_COUNTS):      # 每一關重新算：不然同一場跳過 3、4 關就誤停
+                mem.pop(k, None)
             return tap((0.841, row["y"] + lay["detail_dy"]), f"「{name}」{diff}的詳情：讀陷阱")
         bad = [t for t in lib["traps"][name] if t not in set(tgt["allow_traps"])]
         if bad:
@@ -451,12 +487,20 @@ def legend_step(items: List[Item], mem: Dict[str, Any]) -> Action:
     ok = find(items, "OK", y0=0.55, y1=0.92)
     if cur and cur not in lib["traps"]:
         names, descs = legend_names(items), legend_descs(items)
-        if not names or descs != len(names):
+        if not legend_whole(items, names):
             if _count(mem, "legend_miss") < 3:
                 return wait("陷阱詳情：等文字")
-            return stop(f"陷阱詳情讀到 {len(names)} 個名稱、{descs} 行說明，對不上（可能有名稱沒讀到）")
-        if len(names) >= LEGEND_FULL:
-            names = names + ["（陷阱詳情可能沒列完）"]     # 第 4 個可能在畫面外：當作有未知陷阱
+            if not names:
+                return stop(f"陷阱詳情讀到 {len(names)} 個名稱、{descs} 行說明，對不上（可能有名稱沒讀到）")
+            # 有名稱但說明行數不同（例「擊種反擊模式」有兩行彩色說明，xs_1216/lib_legend）：當作有未知陷阱，這一關跳過、不出擊
+            names = names + ["（陷阱詳情對不上，可能有沒讀到的）"]
+            lib["legend_bad"] = lib.get("legend_bad", 0) + 1
+            if lib["legend_bad"] >= LEGEND_BAD_MAX:
+                return stop(f"連續 {LEGEND_BAD_MAX} 關的陷阱詳情都對不上（這關讀到 {len(names) - 1} 個名稱、{descs} 段說明），可能是版面變了，停下來")
+        else:
+            lib["legend_bad"] = 0
+            if len(names) >= LEGEND_FULL:
+                names = names + ["（陷阱詳情可能沒列完）"]     # 第 4 個可能在畫面外：當作有未知陷阱
         lib["traps"][cur] = names
     if _count(mem, "legend_ok") > 4:
         return stop("陷阱詳情：按了 OK 還關不掉")
@@ -529,6 +573,9 @@ def step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Action:
     bad = validate(tgt)
     if bad:
         return stop(f"書庫設定不合格，不操作手機：{bad}")
+    bad = "" if mem.get("cleared") or mem.get("defeated") else account_refusal(mem["acc"].get("dev") or "", tgt, mem["acc"].get("key"))
+    if bad and screen != "danger":
+        return stop(bad)
     if screen == "danger":
         return E.step(screen, items, mem)
     if mem.get("defeated") and not mem.get("cleared") and screen in LIB_SCREENS:

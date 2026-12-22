@@ -376,8 +376,8 @@ SCEN_BY_SCRIPT = {"farm_373.py": "farm", "farm_library.py": "sweep", "farm_zen.p
 SRC_GROUP = {"farm_373.py": "活動冒險（主手機）", "farm_library.py": "追憶書庫", "farm_zen.py": "追憶書庫（專用腳本）",
              "farm_fujin.py": "專用腳本", "farm_reizetsu.py": "專用腳本"}
 BATTLE_DEVICES = ("iphone8", "iphonexs", "main16pm", "ipad")    # 2026-12-16 iPhone XS 取代 iPhone 7
-LIB_DEVICES = ("main16pm", "iphone8", "ipad")        # 和 library_screens.DEVICES 一樣（tools/test_library_unified_nav.py 核對）：每種書庫模式都能跑的裝置
-# iPhone XS 只准「無陷阱＋獎勵未領取、不換隊」的書庫掃蕩（library_screens.NOTRAP_ONLY_DEVICES）：照這一關目前的設定算（lib_devices）
+LIB_DEVICES = ("main16pm", "iphone8", "ipad", "iphonexs")        # 和 library_screens.DEVICES 一樣（tools/test_library_unified_nav.py 核對）：每種書庫模式都能跑的裝置
+# 只開無陷阱掃蕩的裝置（library_screens.NOTRAP_ONLY_DEVICES，現在沒有）：照這一關目前的設定算（lib_devices）
 
 
 def lib_devices(sid: str) -> Tuple[str, ...]:
@@ -388,6 +388,21 @@ def lib_devices(sid: str) -> Tuple[str, ...]:
         return tuple(library_screens.devices_for(event_screens.STAGES[sid]))
     except Exception:
         return LIB_DEVICES
+
+
+def lib_account_refusal(dev: str, plan: List[str], account: str) -> str:
+    """計畫裡有書庫關不准這個帳號跑（重打、XS 換隊只限 A28）就回原因；可以回空字串。讀不到設定時交給 farm_event 擋。"""
+    try:
+        import event_screens
+        import library_screens
+        for sid in (x.split(":")[0] for x in plan):
+            if unified_source(sid) == "library_sweep":
+                why = library_screens.account_refusal(dev, event_screens.STAGES[sid], account)
+                if why:
+                    return why
+    except Exception:
+        pass
+    return ""
 
 
 def stage_scenario(script: Optional[str], preset: Dict[str, Any]) -> str:
@@ -446,7 +461,7 @@ def event_stage_list() -> list:
                     "ended": stage_ended(stage_file(sid)),
                     "caps": {"keys": list(LIBRARY_KEYS) if lib else [], "semi": False, "stats": False, "luck": False, "exists": True},
                     "scenario": "sweep" if lib else "farm", "engine": "event",
-                    "devices": list(lib_devices(sid)) if lib else list(BATTLE_DEVICES),      # 書庫只開放量過位置的裝置；XS 只在無陷阱掃蕩（lib_devices）
+                    "devices": list(lib_devices(sid)) if lib else list(BATTLE_DEVICES),      # 書庫只開放量過位置的裝置（lib_devices）
                     "src_group": "追憶書庫" if lib else "活動冒險", "guide": unified_guide(sid), "unified": unified_settings(sid)})
     return out
 
@@ -1303,6 +1318,9 @@ def event_args(data: Dict[str, Any]) -> Tuple[Optional[List[str]], str]:
             if who:
                 return None, f"這個帳號正在跑{who}，先等它結束"
         args += ["--account", acc]
+    err = lib_account_refusal(dev, plan, args[args.index("--account") + 1] if "--account" in args else f"device:{dev}")
+    if err:
+        return None, err
     if data.get("semi") is True:
         args.append("--semi")
     if keep:

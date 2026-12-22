@@ -106,7 +106,7 @@ for p in sorted(glob.glob(os.path.join(FX, "box", "*.vision.json"))):
     small = load(os.path.relpath(p, FX))
     big = [dict(i, y=to_main(i["y"])) for i in small] + ([] if FC.B.is_detail(small) else head)
     for force in (False, True):
-        opened = [(x, y) for x, y in grid if FC.B.refuse(small, x, y, force) and not B(big, x, to_main(y), force=force, seen=True)]
+        opened = [(x, y) for x, y in grid if FC.B.refuse(small, x, y, force, strict=False) and not B(big, x, to_main(y), force=force, seen=True)]
         check(f"{os.path.basename(p)[:-12]}（{'放行認不出' if force else '一般'}）：小帳不能點的，主手機也不能點", not opened, opened)
 
 # ---------- 主手機真實怪物選單（2026-11-30 21:22，兩張只有背景角色在閃） ----------

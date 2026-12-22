@@ -45,7 +45,8 @@ def TGT(**kw):
 
 
 def M(n="", tgt=None, **kw):
-    m = {"acc": {"target": tgt or TGT(), "rgb": rgb_of(n) if n else None, "lib_layout": PROFILES["main16pm"]["library"], "dev": "main16pm"}}
+    m = {"acc": {"target": tgt or TGT(), "rgb": rgb_of(n) if n else None, "lib_layout": PROFILES["main16pm"]["library"], "dev": "main16pm",
+                 "key": "1 羈絆主力/A28 (010160767)"}}
     m.update(kw)
     return m
 
@@ -122,24 +123,44 @@ for sid, trap in (("lib_dw", "傷害壁"), ("lib_mine", "地雷")):
           st.get("filter_traps") == [trap] and st.get("check_traps") is False and st.get("reward_any") is False
           and st.get("team") == "" and st.get("aim") == "smart" and st.get("source") == "library_sweep"
           and list(st.get("allow_traps") or []) == list(L.TRAP_NAMES) and L.validate(st) == "", st)
-check("書庫掃蕩每種模式都開放：主手機、iPhone 8（沿用 iPhone 7）、iPad（2026-12-08）；iPhone XS 不在全模式名單",
-      L.DEVICES == ("main16pm", "iphone8", "ipad") and "iphonexs" not in L.DEVICES
-      and __import__("web_console").LIB_DEVICES == L.DEVICES and all(PROFILES[d].get("library") for d in L.DEVICES + L.NOTRAP_ONLY_DEVICES))
-# 2026-12-16 iPhone XS（A03）只實跑過「無陷阱＋獎勵未領取、不換隊」：只有這種設定才准（refusal 空字串）
+check("書庫掃蕩每種模式都開放：主手機、iPhone 8（沿用 iPhone 7）、iPad（2026-12-08）、iPhone XS（2026-12-22）",
+      L.DEVICES == ("main16pm", "iphone8", "ipad", "iphonexs") and L.NOTRAP_ONLY_DEVICES == ()
+      and __import__("web_console").LIB_DEVICES == L.DEVICES and all(PROFILES[d].get("library") for d in L.DEVICES))
 NT = dict(filter_traps=["無陷阱"], reward_any=False, team="")
-check("NOTRAP_ONLY_DEVICES＝iPhone XS；無陷阱＋獎勵未領取＋不換隊 -> XS 准、其他三台也准",
-      L.NOTRAP_ONLY_DEVICES == ("iphonexs",) and L.notrap_sweep(NT)
-      and all(L.refusal(d, NT) == "" for d in ("main16pm", "iphone8", "ipad", "iphonexs")))
-for why, kw in (("篩陷阱「傷害壁」", dict(filter_traps=["傷害壁"])), ("篩選是空的", dict(filter_traps=[])),
-                ("無陷阱＋其他陷阱", dict(filter_traps=["無陷阱", "地雷"])), ("重打模式（reward any）", dict(reward_any=True)),
-                ("指定隊伍（書庫換隊沒實跑）", dict(team="隊伍3"))):
+MODES = (("無陷阱＋獎勵未領取＋不換隊", {}), ("篩陷阱「傷害壁」", dict(filter_traps=["傷害壁"])), ("篩選是空的", dict(filter_traps=[])),
+         ("重打模式（reward any）", dict(reward_any=True)), ("指定隊伍", dict(team="隊伍3")))
+for why, kw in MODES:
     t = dict(NT, **kw)
-    check(f"{why} -> XS 不准（有原因）、主手機／iPhone 8／iPad 照舊准", not L.notrap_sweep(t) and "只實跑過" in L.refusal("iphonexs", t)
-          and all(L.refusal(d, t) == "" for d in L.DEVICES) and L.devices_for(t) == L.DEVICES, (L.refusal("iphonexs", t), L.devices_for(t)))
+    check(f"{why} -> 四台都准", all(L.refusal(d, t) == "" for d in L.DEVICES) and L.devices_for(t) == L.DEVICES, L.devices_for(t))
 check("沒量過書庫的裝置（iphone7）-> 不管什麼設定都不准", "還沒量過" in L.refusal("iphone7", NT) and "還沒量過" in L.refusal("iphone7", dict(NT, team="隊伍3")))
-for sid in ("lib_notrap", "lib_dw", "lib_mine", "lib_warp"):     # 關卡檔本身寫了陷阱篩選、重打或隊伍：不管 config.json 怎麼設，XS 都不准
+for sid in ("lib_sweep", "lib_notrap", "lib_dw", "lib_mine", "lib_warp"):
     st = E.load_stage(sid) or {}
-    check(f"{sid}.json -> XS 不准", st and L.refusal("iphonexs", st) != "", L.refusal("iphonexs", st) if st else "讀不到")
+    check(f"{sid}.json -> XS 准", st and L.refusal("iphonexs", st) == "", L.refusal("iphonexs", st) if st else "讀不到")
+# 帳號限制（2026-12-22 審查）：重打只限 A28（四台都是）、只限無陷阱；iPhone XS 書庫指定隊伍只限 A28；iPhone 8 換隊照舊
+A28_, OTHERS = "1 羈絆主力/A28 (010160767)", ("1 羈絆主力/A01 (418615927)", "3 小帳/B01", "device:iphonexs", "device:ipad", "", None)
+for d in L.DEVICES:
+    check(f"重打（{d}）：A28 准；其他帳號、沒給帳號都不准（有原因）", L.account_refusal(d, dict(NT, reward_any=True), A28_) == ""
+          and all("A28" in L.account_refusal(d, dict(NT, reward_any=True), k) for k in OTHERS))
+    check(f"一般掃蕩（{d}）：不看帳號", all(L.account_refusal(d, NT, k) == "" for k in (A28_, *OTHERS)))
+    check(f"指定隊伍（{d}）：{'只准 A28' if d == 'iphonexs' else '帳號不限（照舊）'}", L.account_refusal(d, dict(NT, team="隊伍3"), A28_) == ""
+          and all(bool(L.account_refusal(d, dict(NT, team="隊伍3"), k)) == (d == "iphonexs") for k in OTHERS))
+    check(f"重打（{d}）配陷阱篩選、沒篩：不准", all("無陷阱" in L.refusal(d, dict(NT, reward_any=True, filter_traps=f)) for f in (["地雷"], [], ["無陷阱", "地雷"])))
+for d, kw in (("iphone8", dict(reward_any=True)), ("iphonexs", dict(team="隊伍3"))):        # 導航本身也擋：不管從哪裡進來，第一步就停、不點
+    for k in OTHERS:
+        _m = M("", TGT(**kw))
+        _m["acc"].update(dev=d, key=k)
+        _a = L.step("home", fx("00_start"), _m)
+        check(f"導航：{d}、{kw}、帳號 {k} -> 停、不點", _a["kind"] == "stop" and "A28" in _a["why"], _a)
+# 只開無陷阱掃蕩的名單（NOTRAP_ONLY_DEVICES，現在是空的）機制照舊有效：新裝置先放這裡
+_no = L.DEVICES, L.NOTRAP_ONLY_DEVICES
+L.DEVICES, L.NOTRAP_ONLY_DEVICES = ("main16pm", "iphone8", "ipad"), ("iphonexs",)
+try:
+    for why, kw in MODES:
+        t = dict(NT, **kw)
+        check(f"（放進只開無陷阱掃蕩的名單時）{why} -> {'准' if not kw else '不准（有原因）'}、其他台照舊准",
+              (L.refusal("iphonexs", t) == "" if not kw else "只實跑過" in L.refusal("iphonexs", t)) and all(L.refusal(d, t) == "" for d in L.DEVICES), L.refusal("iphonexs", t))
+finally:
+    L.DEVICES, L.NOTRAP_ONLY_DEVICES = _no
 check("iPad 書庫位置表 14 個鍵齊全、沒有換隊（team_swipe）", set(PROFILES["ipad"]["library"]) == set(L.LAYOUT_KEYS)
       and "team_swipe" not in PROFILES["ipad"]["library"], sorted(PROFILES["ipad"]["library"]))
 check("沒有書庫位置表（lib_layout=None）的裝置 -> 照舊不操作", L.step("lib_list", fx("07_list_filtered"),
@@ -467,7 +488,8 @@ def rgb7(n):
 
 
 def M7(n="", **kw):
-    m = {"acc": {"target": TGT(), "rgb": rgb7(n) if n else None, "lib_layout": PROFILES["iphone7"]["library"], "dev": "iphone7"}}
+    m = {"acc": {"target": TGT(), "rgb": rgb7(n) if n else None, "lib_layout": PROFILES["iphone7"]["library"], "dev": "iphone7",
+                 "key": "1 羈絆主力/A28 (010160767)"}}
     m.update(kw)
     return m
 
@@ -704,6 +726,23 @@ try:
             FE.play_plan(_PlanDev(_dname), [("lib_warp", 1), ("lib_sweep", 1), ("roa", 1)], "test:stamina", "")
             check(f"farm_event.play_plan 真入口：{_dname} 書庫 lib_warp／lib_sweep、活動 roa 的 stamina_cans 都 = 開關（{_on}）",
                   _seen == [(_dname, "lib_warp", _on), (_dname, "lib_sweep", _on), (_dname, "roa", _on)], _seen)
+    # 帳號限制走真入口：不符合就停、完全沒進戰鬥迴圈（lib_notrap＝重打＋隊伍3；lib_dw 改成有隊伍）
+    E._config = lambda: dict(_cfg_real(), library_filter_traps=["無陷阱"])
+    _ls = E.load_stage
+    for _dname, _sid, _key, _ok in (("iphone8", "lib_notrap", A28_, True), ("iphonexs", "lib_notrap", A28_, True), ("iphonexs", "lib_dw", A28_, True),
+                                    ("iphone8", "lib_dw", OTHERS[0], True), ("iphone8", "lib_notrap", OTHERS[0], False), ("iphonexs", "lib_notrap", OTHERS[0], False),
+                                    ("main16pm", "lib_notrap", "device:main16pm", False), ("ipad", "lib_notrap", "device:ipad", False),
+                                    ("iphonexs", "lib_dw", OTHERS[1], False), ("iphonexs", "lib_dw", "device:iphonexs", False)):
+        E.load_stage = lambda s, _ls=_ls: dict(_ls(s), team="隊伍3") if s == "lib_dw" else _ls(s)
+        _seen.clear()
+        try:
+            FE.play_plan(_PlanDev(_dname), [(_sid, 1)], _key, "")
+            _r = ""
+        except FE.RoundFailed as e:
+            _r = str(e)
+        finally:
+            E.load_stage = _ls
+        check(f"play_plan：{_dname} {_sid}（{_key}）-> {'照跑' if _ok else '停、沒開始'}", (_r == "" and len(_seen) == 1) if _ok else ("A28" in _r and not _seen), (_r, _seen))
 finally:
     FE.F.play_stage, FE.log, FE.write_status, FE.mark, E._config = _saved
 
@@ -751,7 +790,7 @@ ORANGE, BLUE = (214, 102, 3), (60, 96, 122)       # 05_notrap_on 無陷阱亮橘
 
 
 def MP(n="", tgt=None, fake=None, **kw):
-    m = {"acc": {"target": dict(tgt or TGT()), "rgb": rgbp(n, fake) if n else None, "lib_layout": LYP, "dev": "ipad"}}
+    m = {"acc": {"target": dict(tgt or TGT()), "rgb": rgbp(n, fake) if n else None, "lib_layout": LYP, "dev": "ipad", "key": A28_}}
     m.update(kw)
     return m
 

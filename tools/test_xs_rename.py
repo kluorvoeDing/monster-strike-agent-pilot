@@ -243,5 +243,12 @@ m = {"dev": XS}
 a = R.rename_step(F["name_dialog"], m, "A03")
 check("XS 上方暱稱已是 A03（OCR 讀成 AO3）-> 點底部「主選單」圖示 (0.086, 0.909)", m.get("renamed") and near(a, 0.086, 0.909, 0.002), a)
 
+# 按了 OK 之後的「已變更暱稱。〔OK〕」視窗（2026-12-22 真圖，A03 同名改同名）：直接點底部「主選單」就會回去
+with open(os.path.join(ROOT, "tools", "fixtures", "xs_1222", "rename_done_popup.vision.json"), encoding="utf-8") as f:
+    _pop = json.load(f)
+m = {"dev": XS, "seen_home": True, "ok_tapped": True}
+a = R.rename_step(_pop, m, "A03")
+check("XS「已變更暱稱。」視窗 -> 底部「主選單」圖示", R.screen_of(_pop) == "name_dialog" and near(a, 0.085, 0.909, 0.003), a)
+
 print(f"\n{'ALL TESTS PASSED' if not FAILS else str(len(FAILS)) + ' FAILED'}")
 sys.exit(1 if FAILS else 0)

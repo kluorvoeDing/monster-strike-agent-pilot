@@ -178,7 +178,7 @@ try:
         ex = ""
     except SystemExit as e:
         ex = str(e)
-    check("明確指定 --phones iphonexs：什麼都沒補就停（XS 座標尚未量測）", ex.startswith("XS 座標尚未量測") and applied == [], f"{ex!r} {applied}")
+    check("明確指定 --phones iphonexs：什麼都沒補就停（XS 還沒開放）", ex.startswith("iPhone XS 還沒開放") and applied == [], f"{ex!r} {applied}")
 finally:
     R.LEDGER, R.LOG, R.STOPFILE, R.load_plan, R.apply_folder, R.subprocess, msctl.push_status, sys.argv = saved
     shutil.rmtree(tmp)
