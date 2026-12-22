@@ -2,11 +2,11 @@
 找不到自己的球：拉弓不放手 → 看遊戲畫的瞄準箭頭 → 算出球心（2026-12-22 使用者指定的做法）。單人、連線、刷羈絆共用，呼叫端只用 step()。
 
 一次探測＝手機上的 ~/bin/aimprobe（msctl/src/aimprobe.c）：按住戰場中央、往左或往右拉到底、拍兩張、**移回起點再放手**（遊戲當成取消，不發射），
-約 0.5 秒；圖傳回 Mac 用 ms/battle/arrow.py 找箭頭。隔 CONFIRM_S 秒再看新畫面，確認還是同一回合、別的球都沒動，才把球心記進 Eyes
+約 0.5 秒（iPad、主手機沒有 aimprobe：錄影＋一次多點拖曳，約 4～5 秒，見 aim_film.py）；圖傳回 Mac 用 ms/battle/arrow.py 找箭頭。隔 CONFIRM_S 秒再看新畫面，確認還是同一回合、別的球都沒動，才把球心記進 Eyes
 （來源 ARROW_SRC），之後照一般流程選目標、另外拉一次才發射。探測本身不發射；找不到箭頭（可能還不能拉）就照舊不射。
 
 **「回起點放手＝取消」2026-12-22 實機驗過**（iPhone 8、XS 各 4 次），這兩台預設開（devices.AIM_PROBE；測試用環境變數 MS_AIM_PROBE）。
-**實機驗證：MS_AIM_PROBE=verify**：看得到自己的球時也探測（每回合一次、一次執行最多 VERIFY_MAX 次），日誌寫「驗證：…」＝箭頭算的球心和球號差多少、
+**實機驗證：MS_AIM_PROBE=verify**（iPad、主手機另外要 MS_AIM_PROBE_DEV 點名，見 devices.aim_probe_mode）：看得到自己的球時也探測（每回合一次、一次執行最多 VERIFY_MAX 次），日誌寫「驗證：…」＝箭頭算的球心和球號差多少、
 探測後四顆球有沒有動；之後照一般流程發射。這台通過一次以前，找不到球也不用箭頭的位置發射。每次探測的四張圖都存在
 .debug_captures/bond/<裝置>/*_probe_*.jpg（四張都是放手前拍的），放手後看的每張另存 *_probe_4after.png。
 
@@ -27,6 +27,7 @@ from ms.battle import eyes as BE
 WAIT_S, MISS_N = 1.5, 3
 TRIES = 2
 LATE_S = 18.0            # 一回合 30 秒：太晚就不探測，免得拉到換人之後（探測＋確認＋發射最多約 9 秒）
+# iPad／主手機一次探測比較久（錄影、挑圖），看一張也要 1.6～2.5 秒：devices.IphoneUseDevice.aim_probe_late_s 另設
 CONFIRM_S = 2.0          # 探測回來後至少隔這麼久拍的畫面才算「確認沒射出去」：聚能滿格放手時，箭頭和球會停在原地約 0.7 秒才飛
                          # （103615_007 錄影：放手 465 ms、球在 1165 ms 才動），太早看會把射出去當成取消。也要大於 aimprobe 最久的按壓 AP_CAP_MS 1.5 秒
 FIRED_S = 8.0            # 探測後這麼久以內換人＝可能真的射出去了
@@ -44,7 +45,12 @@ OFF: Dict[str, str] = {}  # 這次執行不再探測的裝置 → 原因
 
 def usable(dev: Any) -> bool:
     from ms.core import devices as D
-    return dev.name not in OFF and D.aim_probe_on(dev.name) and hasattr(dev, "aim_probe") and bool(getattr(dev, "can_switch", False))
+    return dev.name not in OFF and D.aim_probe_on(dev.name) and hasattr(dev, "aim_probe")
+
+
+def _verify(name: str) -> bool:
+    from ms.core import devices as D
+    return D.aim_probe_mode(name) == "verify"
 
 
 def off(name: str, why: str, log: Callable[[str], None]) -> None:
@@ -122,12 +128,12 @@ class Prober:
                     return st
         if not usable(dev) or not sure or eyes.slot != k or eyes.fired_id == (k, eyes.turn_id):
             return ""
-        verify = os.environ.get("MS_AIM_PROBE") == "verify"
+        verify, late = _verify(dev.name), getattr(dev, "aim_probe_late_s", LATE_S)
         if have:
             self.n = 0
             q = eyes.pos.get(k)
             if (verify and self.tries == 0 and VERIFIED.get(dev.name, 0) < VERIFY_MAX and q and q[2] == eyes.seen_t
-                    and q[3] not in BE.GUESS_SRC and now - self.start <= LATE_S and not self._armed(eyes, k)):
+                    and q[3] not in BE.GUESS_SRC and now - self.start <= late and not self._armed(eyes, k)):
                 others = self._others(eyes, k)
                 if len(others) >= 2:
                     VERIFIED[dev.name] = VERIFIED.get(dev.name, 0) + 1
@@ -140,7 +146,7 @@ class Prober:
             self.t0 = eyes.seen_t
         if eyes.seen_t != self.seen:
             self.seen, self.n = eyes.seen_t, self.n + 1
-        if self.n < MISS_N or eyes.seen_t - self.t0 < WAIT_S or self.tries >= TRIES or now - self.start > LATE_S:
+        if self.n < MISS_N or eyes.seen_t - self.t0 < WAIT_S or self.tries >= TRIES or now - self.start > late:
             return ""
         if verify and dev.name not in PASSED:
             if not self.said:
@@ -252,16 +258,21 @@ class Prober:
         frames, info = dev.aim_probe(p1, p2, f"看箭頭找第 {k} 顆（第 {self.tries} 次，箭頭朝{'右' if deg == 0 else '左'}；回起點才放手，不發射）")
         mode = info.get("mode")
         if mode in ("missing", "nodown", "badargs"):          # 沒碰螢幕
-            off(dev.name, f"手機上的 aimprobe 不能用（{mode} {info.get('err') or ''}）", log)
+            off(dev.name, f"探測不能用（{mode} {info.get('err') or ''}）", log)
             self.sent = None
-            return ""
+            return "wait" if before else ""      # verify：這一張已經舊了，看新的一張再照一般流程發射
+        if mode == "skip":                       # 也沒碰螢幕，但只是這次不能送（前景不是遊戲、螢幕剛轉方向）：不關掉
+            log(f"[{dev.name}] 看箭頭找球：這次沒有送出（{info.get('err') or ''}）")
+            self.sent = None
+            return "wait" if before else ""
         # ssh 逾時、斷線：手機上可能現在才在拉，最久按 1.6 秒＋滿格停 0.7 秒 → 比 CONFIRM_S 再多等 1 秒
-        self.sent = (time.time() + (1.0 if mode == "unknown" else 0.0), k, others, before)
+        # iphone-use：拖曳回來就放手了（up_t），之後停錄影、挑圖的時間也算進 CONFIRM_S
+        self.sent = (info.get("up_t") or time.time() + (1.0 if mode == "unknown" else 0.0), k, others, before)
         if mode == "unknown":
             off(dev.name, f"探測沒有回應（{info.get('err') or ''}）", log)
             return "wait"
         if mode != "ok" or not frames:
-            log(f"[{dev.name}] 看箭頭找球：探測沒做完（{mode}），這次沒有結果")
+            log(f"[{dev.name}] 看箭頭找球：探測沒做完（{mode} {info.get('err') or ''}），這次沒有結果")
             return "wait"
         self._keep(dev, frames)
         got, why = AR.find(frames[0], frames[1:-1], frames[-1], p1, p2, dev.profile["field"])

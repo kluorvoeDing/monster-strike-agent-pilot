@@ -217,12 +217,67 @@ JB_STEP_EXTRA_MS = 0.35
 # 找不到自己的球時「拉弓不放手、看箭頭」（ms/battle/aim_probe.py，2026-12-22）：手機上要有 ~/bin/aimprobe（msctl/src/aimprobe.c）。
 # 「手指移回起點放手＝取消、不發射」2026-12-22 實機驗過：iPhone 8、XS 各 4 次都沒射出去，球心誤差 1～4 u。實機驗過的那一台才能是 True；測試時用環境變數 MS_AIM_PROBE：
 # "1"＝找不到球才探測；"verify"＝看得到球時也探測（一次執行最多 aim_probe.VERIFY_MAX 次），拿球號的位置核對、確認球沒射出去。
-# 主手機、iPad 不在這裡：iphone-use 的拖曳是一個同步呼叫，按住期間不能另外截圖（可能的做法見 docs/BATTLE_SPEC.md §4）。
-AIM_PROBE = {"iphone8": True, "iphonexs": True}
+# iPad、主手機沒有 aimprobe，改用錄影＋一次多點拖曳（IphoneUseDevice.aim_probe、ms/battle/aim_film.py）：**沒有實機驗過**，
+# 只設 MS_AIM_PROBE 不會打開它們，要在 MS_AIM_PROBE_DEV 點名。
+# MS_AIM_PROBE_DEV="ipad"（逗號分隔）：環境變數只對點名的裝置生效，其他裝置照 AIM_PROBE 的預設。例：MS_AIM_PROBE=verify MS_AIM_PROBE_DEV=ipad
+AIM_PROBE = {"iphone8": True, "iphonexs": True, "ipad": False, "main16pm": False}
+AIM_PROBE_NAMED = ("ipad", "main16pm")
+
+
+def aim_probe_mode(name: str) -> str:
+    """這台的探測模式：""＝關、"1"＝找不到自己的球才探測、"verify"＝看得到也探測來核對。"""
+    if name not in AIM_PROBE:
+        return ""
+    env = os.environ.get("MS_AIM_PROBE", "")
+    devs = [d.strip() for d in os.environ.get("MS_AIM_PROBE_DEV", "").split(",") if d.strip()]
+    on = env if env in ("1", "verify") and (name in devs if devs else name not in AIM_PROBE_NAMED) else "1" if AIM_PROBE[name] else ""
+    # 錄影分不出「回起點才放手」和「在終點就放手」（箭頭都會消失）：iPad、主手機每次執行都要先在看得到自己球時驗過一次，才准拿箭頭的位置發射
+    return "verify" if on and name in AIM_PROBE_NAMED else on
 
 
 def aim_probe_on(name: str) -> bool:
-    return name in AIM_PROBE and (AIM_PROBE[name] or os.environ.get("MS_AIM_PROBE") in ("1", "verify"))
+    return bool(aim_probe_mode(name))
+
+
+# iphone-use 的探測手勢：在中央按下 → move_ms 拉到底 → 停 hold_ms（箭頭完全伸出，錄影約 28 fps 有 20 張）→ move_ms 回中央 → 停 back_ms → 放手。
+# 整段按壓 30＋120＋700＋120＋200＝1.17 秒，一次呼叫送完（拖曳的每段移動時間最少 80 毫秒）；要比 aim_probe 等「沒有回應」多給的時間短。
+FILM = {"press_ms": 30, "move_ms": 120, "hold_ms": 700, "back_ms": 200}
+FILM_READY_S = 1.5       # 開始錄影後最多等這麼久看到有畫面進來；沒有就不碰螢幕
+FILM_LEAD_S = 0.45       # 有畫面之後、按下之前至少再錄這麼久（要有按下前的底圖）
+FILM_TAIL_S = 0.25       # 拖曳回來後再錄這麼久才停（串流有延遲，要錄到箭頭消失）
+FILM_SEND_S = 5.0        # 從開始準備到送出拖曳最多這麼久，超過就不拉：iphone-use 碰到已釋放的手機會自己重連、最多等 150 秒才回來，那時可能已經換人
+FILM_KEEP_N = 30         # 每台最多留幾段 *_probe.mp4（capture_retention 只管圖片）
+
+
+def film_most(call_s: float) -> float:
+    """錄影裡箭頭最多該出現幾秒：整段按壓＋0.1，或這次拖曳呼叫實際花的時間 − 0.2（手機端比排的慢時跟著放寬；按下前至少 0.2 秒的額外時間）。
+    照排的是約 0.95 秒。"""
+    return max(film_press() + 0.1, call_s - 0.2)
+
+
+def film_press() -> float:
+    """整段按壓幾秒（1.17）。"""
+    return (FILM["press_ms"] + 2 * FILM["move_ms"] + FILM["hold_ms"] + FILM["back_ms"]) / 1000
+
+
+def film_reply(text: str) -> str:
+    """拖曳的回應："owned"（別人佔用，沒送出）、"not_sent"、"unknown"（可能碰過螢幕）、"ok"。有任何失敗跡象、又沒說 not_sent 的都當 unknown
+    （iphone-use 文件：502／504 outcome_unknown、409 control_scope_changed 都可能已經做了）。"""
+    if "phone_owned" in text:
+        return "owned"
+    t = re.sub(r'"\w+"\s*:\s*null\b', "", text)               # 成功的回應可能帶 "error":null
+    if re.search(r'outcome"?\s*[:=]\s*"?unknown|outcome_unknown', t):
+        return "unknown"
+    if re.search(r'outcome"?\s*[:=]\s*"?not_sent', t):
+        return "not_sent"
+    return "unknown" if re.search(r'"?ok"?\s*[:=]\s*false|error|fail|timed out|timeout|interrupted|control_scope_changed', t) else "ok"
+
+
+def film_views(name: str) -> List[Tuple[float, Tuple[float, float, float, float]]]:
+    """錄影裡這台的畫面可能長怎樣：[(整個畫面 寬/高, 遊戲直條範圍)]。iPad 橫放、直放兩種（aim_film.open_strip 看圖決定）。"""
+    if name == "ipad":
+        return [(1200 / 838, PROFILES["ipad"]["rect"]), (838 / 1200, IPAD_PORTRAIT_RECT)]
+    return [(PROFILES[name]["aspect"], PROFILES[name]["rect"])]
 
 
 _ocr_lock = threading.Semaphore(3)
@@ -1025,6 +1080,182 @@ class IphoneUseDevice(Device):
             self._note_shot(img)
         self._upright(img).save(png)
         return {"png": png, "t0": t0, "t1": t1, "cap": None}
+
+    # ---- 拉弓看箭頭（ms/battle/aim_probe.py；預設關，見 aim_probe_mode）----
+    aim_probe_late_s = 14.0      # 這一回合開始超過這麼久就不探測：探測約 5 秒＋確認約 3 秒＋選路線、發射約 2 秒，30 秒內要做完（越獄機 18 秒）
+
+    def _record(self, action: str) -> str:
+        """phone_record，回文字。MCP 失敗時不丟例外、只回一段文字，所以呼叫端要自己看內容。"""
+        with self.lock:
+            r = self.c.call_tool("phone_record", {"action": action})
+        return r if isinstance(r, str) else json.dumps(r, ensure_ascii=False)
+
+    def _record_on(self, since: float) -> str:
+        """開始錄影，等到有畫面進來。回空字串＝在錄；其他＝原因（沒有在錄，或已經停掉）。「已經有人在錄」、被別人佔用：不去動它。"""
+        from ms.core import film_guard as FG
+        try:
+            text = self._record("start")
+        except Exception as e:
+            if not re.search(r"already|phone_owned", str(e)):
+                raise                                   # 不知道有沒有開始：由 aim_probe 停
+            text = str(e)
+        if re.search(r"already", text):
+            return "already：已經有別的錄影在跑，不動它"
+        if "phone_owned" in text:
+            return "被別的工作階段佔用"
+        t0 = time.time()
+        while re.search(r"record", text) and not re.search(r"fail|error|unavailable|not recording|nothing was", text):
+            text = self._record("status")
+            n = re.search(r'"?frames"?\s*[:=]\s*(\d+)|(\d+) frames\b', text)      # 實際回的是「recording …mp4 · 0.0 s · 0 frames · 0 bytes」（2026-12-23 iPad）
+            if re.search(r"fail|error|not recording", text) or not re.search(r"record|frames", text):
+                break
+            if n is None or int(n[1] or n[2]) >= 2:     # 狀態裡沒有張數：只能靠 FILM_LEAD_S，按下前沒錄到的話挑圖時不用
+                return ""
+            if time.time() - t0 > FILM_READY_S:
+                text = f"{FILM_READY_S} 秒內沒有畫面進來"
+                break
+            time.sleep(0.1)
+        self._drop_film(FG.film_path(self._record("stop"), since), keep=False)      # 沒在錄也只是回 nothing was recording
+        return f"錄影沒有開始：{text[:160]}"
+
+    def _film_guard(self, since: float) -> Any:
+        """保險（ms/core/film_guard.py）：這支腳本死掉或卡住，由它停錄影。"""
+        env = dict(os.environ, IPHONE_USE_MCP_PATH=self.c.mcp_path, IPHONE_USE_OWNER=self.c.owner,
+                   IPHONE_USE_INSTANCE="default" if self.name == "main16pm" else self.name)
+        return subprocess.Popen([sys.executable, "-m", "ms.core.film_guard", "12", repr(since)], cwd=HERE, env=env, stdin=subprocess.PIPE,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+    def _probe_ready(self) -> bool:
+        """錄影前、拉之前各看一次：前景要是怪物彈珠（主手機平常沒開 guard_app，這裡一定查；不為此重連），座標還是新的。"""
+        if self.guard_app:
+            return self._can_send()
+        if self.front_app(reconnect=False) != GAME_APP:
+            self.log(f"[{self.name}] 前景不是{GAME_APP}（或讀不到），不錄影、不拉")
+            return False
+        return self._fresh()
+
+    def _strip(self, png: str) -> Any:
+        """截圖裡的遊戲畫面，縮成寬 375 的 RGB 陣列。"""
+        import numpy as np
+        from PIL import Image
+        from ms.battle import aim_film as AF
+        im = Image.open(png).convert("RGB")
+        x0, y0, x1, y1 = self.rect
+        return np.asarray(im.resize((AF.W, round(AF.W / self.aspect())), Image.BOX, box=(x0 * im.width, y0 * im.height, x1 * im.width, y1 * im.height)))
+
+    def aim_probe(self, g1: Tuple[float, float], g2: Tuple[float, float], why: str) -> Tuple[List[Any], Dict[str, Any]]:
+        """越獄機 aim_probe 的 iphone-use 版：開始錄影 → 一次多點拖曳（g1 → g2 停住 → g1 停住 → 放手）→ 停錄影 → 挑四張。回傳格式一樣；不丟例外。
+        mode：ok；capture＝碰過螢幕、圖不能用；unknown＝拖曳沒有回應；skip＝這次確定沒碰螢幕（前景不是遊戲、剛轉方向…），下次可以再試；
+        missing／nodown＝沒碰螢幕，而且再試也一樣（沒有 ffmpeg、不能錄影、被別人佔用）。up_t＝拖曳回來（已放手）的時間。
+        整個手勢是**一個**請求：送出之後 Mac 這邊斷線，手機應該還是會做完、在 g1 放手（從「一次拖曳＝一個請求」推的，沒驗過）；
+        手機端的 runner 在按住途中死掉就不知道會在哪裡放手——最壞是在 g2 放手＝往左或右射出去一發，由 aim_probe.Prober 事後看出來。"""
+        from ms.battle import aim_film as AF
+        from ms.core import film_guard as FG
+        self.log(f"[{self.name}] -> 錄影探測 ({g1[0]:.3f},{g1[1]:.3f})->({g2[0]:.3f},{g2[1]:.3f}) 停 {FILM['hold_ms']}ms 再回起點 {why}")
+        no = lambda mode, err: ([], {"mode": mode, "err": str(err)[-200:]})
+        guard, rec, sent, text, stopped, judge = None, False, "", "", "", False      # judge：拖曳送出過，錄影要拿來看
+        up = t0 = 0.0
+        begin, since = time.time(), FG.now()
+        try:
+            if not AF.tool("ffmpeg"):
+                return no("missing", "找不到 ffmpeg")
+            ref = self._strip(self.last_png)
+            s1, s2 = self.to_screen(*g1), self.to_screen(*g2)       # 要在 _probe_ready 之前：它會核對座標是照最近的方向算的
+            if not self._probe_ready():                 # 前景不是遊戲就不錄（日常用機）
+                return no("skip", "這時不能送")
+            now_rec = self._record("status")
+            if "record" in now_rec and not re.search(r'not recording|nothing was|"recording"\s*:\s*(null|false)', now_rec):
+                return no("nodown", "already：已經有別的錄影在跑，不動它")      # 先看再開：保險程式才不會停到別人的
+            guard = self._film_guard(since)
+            rec = True                                  # 從這裡起不管怎麼離開都要停
+            err = self._record_on(since)
+            if err:
+                rec = False
+                return no("nodown", err)
+            time.sleep(FILM_LEAD_S)
+            ok = self._probe_ready()                    # 會拿 self.lock，要在外面叫
+            with self.lock:
+                if not (ok and self._fresh()):
+                    return no("skip", "這時不能送")
+                if time.time() - begin > FILM_SEND_S:
+                    return no("skip", f"準備花了 {time.time() - begin:.1f} 秒，太久，不拉")
+                sent, t0 = "unknown", time.time()
+                pt = lambda s, ms: dict({"x": round(s[0], 4), "y": round(s[1], 4)}, **({"dwell_ms": ms} if ms else {}))
+                r = self.c.run_steps([{"kind": "drag", "points": [pt(s1, 0), pt(s2, FILM["hold_ms"]), pt(s1, FILM["back_ms"])],
+                                       "hold_ms": FILM["press_ms"], "duration_ms": FILM["move_ms"]}], observe=False)
+            up = time.time()
+            text = r if isinstance(r, str) else json.dumps(r, ensure_ascii=False)
+            self.log(f"[{self.name}] 拖曳回應（{up - t0:.2f} 秒）：{text[:160]}")
+            say = film_reply(text)
+            if say in ("owned", "not_sent"):
+                sent = ""
+                return no("nodown", "被別的工作階段佔用") if say == "owned" else no("skip", text[:160])
+            if say == "ok" and up - t0 < film_press() - 0.05:       # 比按壓還快就回來：不是做完才回，不知道什麼時候放手
+                text = f"拖曳 {up - t0:.2f} 秒就回來，比按壓 {film_press():.2f} 秒短：{text}"
+            elif say == "ok":
+                sent = "ok"
+            time.sleep(FILM_TAIL_S)
+            judge = True
+        except Exception as e:
+            if not sent:
+                return no("skip", f"{type(e).__name__}: {e}")
+            text, judge = f"{type(e).__name__}: {e}", True
+        finally:
+            if rec:
+                try:
+                    stopped = self._record("stop")
+                    if re.search(r"fail|error", stopped) and ".mp4" not in stopped:
+                        raise RuntimeError(stopped[:160])
+                    rec = False
+                except Exception as e:
+                    self.log(f"[{self.name}] 錄影停止失敗（{type(e).__name__}: {e}），交給保險程式再停一次")
+            if guard:
+                self._end_guard(guard, done=not rec)
+            path = FG.film_path(stopped, since)
+            if not judge:                               # 沒拉（可能就是切到別的 App 了）、或腳本要結束：這段一定刪
+                self._drop_film(path, keep=False)
+        if sent != "ok":
+            self._drop_film(path, keep=True)
+            return no("unknown", text)
+        try:
+            if not path:
+                raise ValueError(f"沒有拿到錄影檔：{stopped[:120]}")
+            f, t, how = AF.open_strip(path, ref, film_views(self.name))
+            four, say = AF.pick(f, t, g1, g2, self.profile["field"], FILM["hold_ms"] / 1000, film_most(up - t0))
+        except Exception as e:
+            four, how, say = None, f"{type(e).__name__}", str(e)
+        self.log(f"[{self.name}] 錄影 {how}；{say}")
+        self._drop_film(path, keep=not four or aim_probe_mode(self.name) == "verify")
+        return (four, {"mode": "ok", "up_t": up, "film": f"{how}；{say}"}) if four else ([], {"mode": "capture", "err": say[-200:], "up_t": up})
+
+    @staticmethod
+    def _end_guard(guard: Any, done: bool) -> None:
+        """done＝錄影停好了。不是的話直接關掉管線，保險程式馬上去停。"""
+        try:
+            if done:
+                guard.stdin.write(b"done\n")
+            guard.stdin.close()
+            guard.wait(timeout=2)
+        except Exception:
+            pass
+
+    def _drop_film(self, path: str, keep: bool) -> None:
+        """自己這次錄的檔：驗證模式、沒看懂的留到 .debug_captures/bond/<裝置>/*_probe.mp4，其他刪掉（iPad、主手機是日常用機，不留錄影）。"""
+        if not path:
+            return
+        try:
+            if keep:
+                import shutil
+                d = os.path.join(SHOT_DIR, self.name)
+                os.makedirs(d, exist_ok=True)
+                shutil.move(path, os.path.join(d, f"{time.strftime('%m%d-%H%M%S')}_probe.mp4"))
+                old = sorted((os.path.join(d, f) for f in os.listdir(d) if f.endswith("_probe.mp4")), key=os.path.getmtime)
+                for f in old[:-FILM_KEEP_N]:
+                    os.remove(f)
+            else:
+                os.remove(path)
+        except OSError as e:
+            self.log(f"[{self.name}] 錄影檔沒收好（{e}）：{path}")
 
     def _keep_linked(self) -> bool:
         """主手機沒開怪物彈珠而退出（keep_link）、使用者按過「連接」、現在還能操作：不釋放，不然下次又要輸密碼（2026-12-22 使用者抱怨一直要密碼）。

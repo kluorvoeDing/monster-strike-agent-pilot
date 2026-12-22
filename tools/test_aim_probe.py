@@ -133,6 +133,7 @@ FB.cfg = lambda: {"pull_length": 0.18, "shot_ms": 365, "ss": False}
 FB.ROOM["players"] = 4
 FB.D.zoom_items = lambda *a, **k: []             # 放大辨識要呼叫 OCR 執行檔；實機上那次也沒讀到
 _cache = {}
+MODE = ["1"]                                     # run() 用的 MS_AIM_PROBE（verify_run 改成 verify）
 
 
 def run(case, n=14, env=True, slots_guess=False, hook=None, dt=0.8, my=None):
@@ -145,7 +146,7 @@ def run(case, n=14, env=True, slots_guess=False, hook=None, dt=0.8, my=None):
     mem = {"eyes": eyes, "my_slots": [my or k], "slots_guess": slots_guess, "lucifers": []}
     os.environ.pop("MS_AIM_PROBE", None)
     if env:
-        os.environ["MS_AIM_PROBE"] = "1"
+        os.environ["MS_AIM_PROBE"] = MODE[0]
     AP.OFF.clear()
     del LOG[:]
     fl = _cache.setdefault(case, {})
@@ -213,7 +214,7 @@ quiet("別的球還在動", hook=moving)
 quiet("這一回合開始太久（剩下時間不夠）", hook=lambda i, e, d, m: setattr(e, "turn_t", NOW[0] - 25))
 quiet("SS 已啟動", hook=lambda i, e, d, m: setattr(e, "hud", types.SimpleNamespace(ss=lambda k: "armed", active_slot=lambda: 3)))
 _real = D.AIM_PROBE.copy()
-check("主手機、iPad 沒有這個功能（環境變數開著也一樣）", not any((os.environ.__setitem__("MS_AIM_PROBE", "1"), D.aim_probe_on(n))[1] for n in ("main16pm", "ipad")))
+check("主手機、iPad 預設關（只設環境變數 MS_AIM_PROBE 也一樣；點名才開，見 test_aim_film）", not any((os.environ.__setitem__("MS_AIM_PROBE", "1"), D.aim_probe_on(n))[1] for n in ("main16pm", "ipad")))
 os.environ["MS_AIM_PROBE"] = "yes"
 check("環境變數要正好是 1", not D.aim_probe_on("iphone8"))
 os.environ.pop("MS_AIM_PROBE")
@@ -265,11 +266,11 @@ check("看得到球時（一般模式）→ 直接發射、不探測", len(dev.d
 
 def verify_run(**kw):
     """同 run()，但環境變數是 verify。"""
-    AP.os = types.SimpleNamespace(environ={"MS_AIM_PROBE": "verify"}, path=os.path, makedirs=os.makedirs)
+    MODE[0] = "verify"
     try:
         return run(C, **kw)
     finally:
-        AP.os = os
+        MODE[0] = "1"
 
 
 def seen_left(i, e, d, m):                           # 球在左半邊：第一次往右探測不會頂到牆

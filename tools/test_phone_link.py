@@ -628,10 +628,15 @@ sh(os.path.join(H, "iu"), f'if [ "$1" = status ]; then cat "{TMP}/status.json"; 
 sh(os.path.join(H, ".iphone-use/setup-runner.sh"), f'echo "runner $1" >> "{CALLS}"\n')
 
 
-def renew(*args, here=("default", "ipad"), left=(100, 100), rc=0, out="", new=None, on=None, owner=None, keep=False):
+def renew(*args, here=("default", "ipad"), left=(100, 100), rc=0, out="", new=None, on=None, owner=None, keep=False, hour=20, xs=None):
     for inst, h in zip(("default", "ipad"), left):
         signed(PROF[inst], h)
-    for fn in (CALLS, os.path.join(TMP, "new.bin")) + (() if keep else tuple(os.path.join(H, ".iphone-use-renew", "last-notice-" + i) for i in PROF)):
+    xp = os.path.join(H, "xs.mobileprovision")
+    if xs is not None:
+        signed(xp, xs)
+    elif os.path.exists(xp):
+        os.remove(xp)
+    for fn in (CALLS, os.path.join(TMP, "new.bin")) + (() if keep else (os.path.join(H, ".iphone-use-renew", "last-notice"),)):
         if os.path.exists(fn):
             os.remove(fn)
     if new:
@@ -643,7 +648,7 @@ def renew(*args, here=("default", "ipad"), left=(100, 100), rc=0, out="", new=No
         with open(os.path.join(TMP, fn), "w", encoding="utf-8") as f:
             f.write(body)
     env = {"HOME": H, "PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8", "RENEW_IPHONE_USE": os.path.join(H, "iu"), "RENEW_XCRUN": os.path.join(H, "xcrun"), "RENEW_SECURITY": os.path.join(H, "security"),
-           "RENEW_OSASCRIPT": os.path.join(H, "osa"), "RENEW_PHONE_LINK": os.path.join(TMP, "pl.json")}
+           "RENEW_OSASCRIPT": os.path.join(H, "osa"), "RENEW_PHONE_LINK": os.path.join(TMP, "pl.json"), "RENEW_XS_PROFILE": xp, "RENEW_HOUR": f"{hour:02d}"}
     r = subprocess.run(["/bin/bash", SRC, *args], capture_output=True, text=True, env=env, timeout=60)
     got = open(CALLS, encoding="utf-8").read().splitlines() if os.path.exists(CALLS) else []
     return r.returncode, [c for c in got if c != "devicectl"], "devicectl" in got, r.stdout + r.stderr
@@ -654,12 +659,16 @@ check("renew.sh 不再有視窗", "display dialog" in src or "ask_user" in src o
 check("排程：還久，不查手機、不通知", renew()[:3], (0, [], False))
 check("排程：快到期但沒接上，不吵", renew(left=(20, -100), here=())[:2], (0, []))
 rc, got, _, _ = renew(left=(100, 20), here=("ipad",))
-check("排程：接著又快到期，只提醒", (rc, len(got), got[0].startswith("notify iPad 的簽名剩") if got else got), (0, 1, True))
+check("排程：接著又快到期，只提醒", (rc, len(got), "iPad" in got[0] and "主手機" in got[0] if got else got), (0, 1, True))
 check("排程：同一天不再提醒", renew(left=(100, 20), keep=True)[1], [])
-got = renew(left=(20, 20))[1]
-check("排程：兩台分開記，各提醒一次", ([("主手機" in g, "iPad" in g) for g in got], renew(left=(20, 20), keep=True)[1]), ([(True, False), (False, True)], []))
-renew(left=(100, 20))
-check("排程：今天提醒過 iPad，主手機快到期照樣提醒", ["主手機" in g for g in renew(left=(20, 20), keep=True)[1]], [True])
+got = renew(left=(30, 20), xs=100)[1]                              # 2026-12-23 使用者要求：主手機、iPad、XS 合成一則
+check("排程：三台合成一則，早到期的在前", (len(got), got[0].find("iPad") < got[0].find("主手機") < got[0].find("XS") if got else got), (1, True))
+check("排程：還沒到期的不寫已過期、過期的要寫", ["主手機 已過期" in g and "iPad 已過期" not in g for g in renew(left=(-5, 100))[1]], [True])
+check("排程：不急的只在 19～23 點跳", [len(renew(left=(100, 20), hour=h)[1]) for h in (3, 8, 12, 18, 19, 23)], [0, 0, 0, 0, 1, 1])
+check("排程：剩不到 12 小時早上 8 點起就跳，半夜不跳", [len(renew(left=(100, 6), hour=h)[1]) for h in (3, 7, 8, 9)], [0, 0, 1, 1])
+renew(left=(100, 20), hour=12)
+check("排程：白天沒跳的，不算今天提醒過", len(renew(left=(100, 20), keep=True)[1]), 1)
+check("--status 三台都列", [n in renew("--status", xs=50)[3] for n in ("主手機", "iPad", "XS")], [True] * 3)
 check("--now 要指定一台", [renew("--now")[0], renew("--now", "xx")[0], renew("--now", "ipad", "default")[0], renew("--bad")[0]], [2] * 4)
 rc, got, _, _ = renew("--now", "default", here=("ipad",))
 check("--now 沒接上：馬上說，不跑 setup", (rc, len(got), "沒有接上" in got[0]), (1, 1, True))

@@ -21,7 +21,7 @@
    - 裝置鎖/帳號鎖(`devlock.py`;本節 msctl 工具都在 `../../msctl/`):帳號鎖存回+同步完才放。測試/評估用 `MS_LOCK_DIR`/`MS_SHOTS_DIR` 隔離,指揮艙測試用 `MS_CONSOLE_DATA`+別埠,不碰 8765。
    - 存檔:`switch()` 覆蓋前必檢查;身分不確定絕不退回 `saveback`;不改成延後存回;`rescue_1130.py` 不再跑;刷羈絆時不在小帳手機手動換帳號;小帳遊戲不關(`save_live`+`keep_open`);keep 遇「這台是舊的」完全不碰;同帳號兩向待同步不自動同步。
    - `locks/care_<裝置>.json` 不手動刪;有標記時不用 `crawl.py`、`msctl.py` 指令列、改名、MSSwitch、每日任務。
-   - 不新增 iphone-use 連續截圖迴圈;辨識不用鏡像畫面。改 `web_console.py` 後一定重開指揮艙。
+   - 不新增 iphone-use 連續截圖迴圈;辨識不用鏡像畫面。例外(12/23 使用者同意):iPad/主手機「拉弓看箭頭」探測可用 `phone_record` 短錄約 2 秒來讀箭頭(`aim_film.py`),錄完即停、沒用到的即刪;其他用途不准。改 `web_console.py` 後一定重開指揮艙。
 5. **不猜座標**:沒看過畫面不准猜。點擊一律走寫日誌的包裝(`nav_tap`/`tap`/`dev.tap`/`dev.drag`),不准直接 `dev.m.sh("touch ...")`。
    - 認不出畫面就存圖,連續認不出就停;同點連點 5 次沒進展就停(`SAME_TAP_LIMIT`);統一引擎另擋兩點交替 5 輪(`tap_guard`)。
    - 每發要有畫面上看得到的目標;禁止輪流角度、固定角度、盲射、保底拉弓。找不到自己的球:拉弓不放手看箭頭定位(12/22 使用者指定,`aim_probe.py`),看不出來就回起點取消;沒有看得到的目標就不射。
