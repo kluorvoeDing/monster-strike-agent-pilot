@@ -3,6 +3,7 @@ iPad 直放（2026-12-22）：直放截圖正規化成橫放規格、點擊／�
 
 - tools/fixtures/ipad_portrait_1222/：iPad 直放實機截圖（JPG）；.vision.json＝**原始直放圖**的 Mac Vision OCR（直放螢幕座標），
   當按鈕位置的獨立真值（不經過我們量的 rect）。分類用的文字是對正規化後的圖現場辨識（devices.vision_ocr）。
+- 07／08（PNG，12/22 實機驗收停下的畫面）：書庫篩選的難度選單開著／關著，已選「極」。一定要用 PNG，轉 JPG 會剛好讀得到。
 - 橫放對照：tools/fixtures/library_ipad/（12/08 實機）。
 - 沒有直放的戰鬥圖：最後一段是把橫放戰鬥圖的遊戲直條放大貼成 838x1200 **手動合成**的。
 
@@ -29,7 +30,7 @@ import numpy as np  # noqa: E402
 from PIL import Image  # noqa: E402
 from ms.battle import loop as BL, view as V  # noqa: E402
 from ms.core import devices as D  # noqa: E402
-from ms.screens import event as E, library as L, training as T  # noqa: E402
+from ms.screens import common as S, event as E, library as L, training as T  # noqa: E402
 
 D.SHOT_DIR = os.path.join(TMP, "shots", "bond")
 FX = os.path.join(ROOT, "tools", "fixtures")
@@ -111,8 +112,8 @@ def classify_same():
                                ("06_team", E, "team", "bond/ipad_team_after_cancel")):
         d = dev(p_img(n))
         items = d.look()
-        size = img(d.last_png).size
-        check(f"{n}：存下來是 1200x838", size == (1200, 838), size)
+        w, h = img(d.last_png).size
+        check(f"{n}：存下來是橫放比例（1200:838）、比直放原圖不小", abs(w / h - 1200 / 838) < 0.001 and h >= 1200, (w, h))
         check(f"{n}：認成 {want}", cls.classify(items) == want, (cls.classify(items), [i["text"] for i in items][:30]))
         if cls is E:
             check(f"{n}：訓練、書庫的分類也沒有走樣", T.classify(items) in (want, "menu_other") and L.classify(items) == want,
@@ -126,6 +127,46 @@ def classify_same():
             pairs = [(a, b) for a in items for b in ref if a["text"] == b["text"] and a["y"] > 0.90 and b["y"] > 0.90 and abs(a["x"] - b["x"]) < 0.05]
             off = max((max(abs(a["x"] - b["x"]), abs(a["y"] - b["y"])) for a, b in pairs), default=9)
             check(f"{n}：底部分頁的遊戲座標和橫放差 < 0.004（{len(pairs)} 個字）", len(pairs) >= 4 and off < 0.004, (len(pairs), off))
+
+
+# ---------- 直放：小字也讀得到（12/22 實機：縮成 474x810 後「極」讀成「楹」或讀不到，書庫篩選停下） ----------
+def small_canvas(im):
+    """修正前的做法：直條縮成 474x810 貼到 1200x838。"""
+    W, H = im.size
+    x0, y0, x1, y1 = D.IPAD_PORTRAIT_RECT
+    out = Image.new("RGB", (1200, 838))
+    out.paste(im.convert("RGB").resize((474, 810), Image.LANCZOS, box=(x0 * W, y0 * H, x1 * W, y1 * H)), (363, 28))
+    return out
+
+
+def small_text():
+    opened, closed = img(os.path.join(PT, "07_diff_menu_open.png")), img(os.path.join(PT, "08_diff_menu_closed.png"))
+    lay = D.PROFILES["ipad"]["library"]
+    kiwami = lambda items, y: any(S.norm(i["text"]) == "極" and abs(i["x"] - lay["diff_dd"][0]) < 0.03 and abs(i["y"] - y) < 0.012 for i in items)
+    base = {"name": "書庫", "difficulty": "極", "filter_traps": ["無陷阱"], "source": "library", "allow_traps": [], "check_traps": True,
+            "title_kw": "", "list_kw": []}
+
+    def flow(items, d, **kw):
+        m = {"acc": {"target": dict(base, **kw), "rgb": lambda x, y: d.mean_rgb(x, y, 0.006, 0.004), "lib_layout": lay, "dev": "ipad"}}
+        return L.filter_step(items, m, m["acc"]["target"], lay)
+
+    # 重現：同一張圖用修正前的縮法，選項讀不到「極」，流程停在同一句話；關著時欄位也讀不到，會一直重開選單
+    o, c = dev(small_canvas(opened)), dev(small_canvas(closed))
+    io_, ic = o.look(), c.look()
+    a, b = flow(io_, o), flow(ic, c)
+    check("重現實機：縮成 474x810 時難度選單讀不到「極」-> 停", not kiwami(io_, 0.556) and a["kind"] == "stop" and "找不到「極」" in a["why"], a)
+    check("重現實機：關著時欄位讀不到「極」-> 又去打開難度選單", not kiwami(ic, 0.654) and "打開難度選單" in b["why"], b)
+    o, c = dev(opened), dev(closed)
+    io_, ic = o.look(), c.look()
+    a = flow(io_, o)
+    check("現在：難度選單點「極」(0.471, 0.555)", a["kind"] == "tap" and "難度選「極」" in a["why"] and near((a["x"], a["y"]), (0.471, 0.555), 0.006), a)
+    o.tap(a["x"], a["y"], a["why"])
+    check("現在：點擊落在直放原圖的「極」選項框裡（x 326～478、y 660～709 px）", 326 < o.c.sent[-1][1] * 838 < 478 and 660 < o.c.sent[-1][2] * 1200 < 709, o.c.sent)
+    a = flow(ic, c)
+    check("現在：關著時認得難度已是「極」-> 往下設定初次過關獎勵", a["kind"] == "tap" and "打開初次過關獎勵選單" in a["why"], a)
+    a = flow(ic, c, reward_any=True)
+    check("現在：獎勵設「全部」時 -> 直接走到「決定」，點在表上的位置", a["kind"] == "tap" and a["why"].endswith("決定")
+          and near((a["x"], a["y"]), lay["decide"], 0.01), a)
 
 
 # ---------- 直放：像素（顏色判斷）也對得上橫放 ----------
@@ -253,7 +294,7 @@ def gauge_snap():
     png = os.path.join(TMP, "g.png")
     r = d.gauge_snap(png)
     with open(now, "rb") as f:
-        check("gauge_snap：直放圖存成橫放規格、不動 last_png", img(png).size == (1200, 838) and d.last_png == now and f.read() == before, img(png).size)
+        check("gauge_snap：直放圖存成橫放規格、不動 last_png", img(png).size == D.IPAD_CANVAS and d.last_png == now and f.read() == before, img(png).size)
     check("gauge_snap：回傳欄位不變", set(r) == {"png", "t0", "t1", "cap"} and r["png"] == png and r["cap"] is None and r["t1"] >= r["t0"], r)
     n = dev(p_img("01_home"))
     n.gauge_snap(png)
@@ -534,7 +575,7 @@ def away_stops():
 
 
 # guard_on 放最後：farm_bond.main 開的看門執行緒會讀 FB.STOP／FB.time，不能和換掉它們的 away_stops 重疊
-for fn in (classify_same, pixels_same, taps_land_on_buttons, drag_geometry, landscape_same, turned, gauge_snap, odd_size, battle_synth,
+for fn in (classify_same, small_text, pixels_same, taps_land_on_buttons, drag_geometry, landscape_same, turned, gauge_snap, odd_size, battle_synth,
            reconnect_blocks, turned_during_check, away_stops, guard_on):
     print(f"— {fn.__name__} —")
     section(fn)

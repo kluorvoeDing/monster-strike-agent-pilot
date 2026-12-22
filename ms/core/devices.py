@@ -150,7 +150,12 @@ GAME_RECTS = {k: v["rect"] for k, v in PROFILES.items()}
 # 中位數差 0.0004、p95 0.0008。60 塊（2.9%）超過 0.004（最大 0.013）：多半是沿著邊線會滑動的小塊（往旁邊移 2～7 px 還是一樣），位置本來就不準；
 # 不會滑動的 1448 塊只有 11 塊超過。寬高比 0.5848～0.5855（橫放 474:810＝0.5852）
 IPAD_PORTRAIT_RECT = (0.0955, 0.0334, 0.9050, 1.0)
-IPAD_CANVAS, IPAD_STRIP = (1200, 838), (363, 28, 837, 838)     # 橫放截圖尺寸、遊戲直條的像素框（＝PROFILES["ipad"]["rect"]）
+# 直放存檔的畫布：和橫放（1200x838）同比例、同 rect，但放大到 2148x1500（遊戲直條 848x1450，原圖約 678x1160 的 1.25 倍）。
+# 原本縮成橫放的 474x810，書庫難度「極」讀成「楹」或讀不到（2026-12-22 實機，ipad_portrait_1222/07、08）。畫布有兩側黑邊，
+# 照直條原尺寸（高 1200）還在邊緣：同一張換個裁法就 12 次只讀到 1 次；高 1300～2700 加雜訊各 12 次都讀到，取 1500（再大只是存檔變慢）。
+# 下游都用比例（rect）裁切、縮成寬 750 或固定格數，不看絕對像素（例外：tools/vision 的訓練資料工具用截圖尺寸認裝置，不認得這個尺寸）。
+IPAD_CANVAS = (2148, 1500)
+IPAD_STRIP = tuple(round(v * n) for v, n in zip(PROFILES["ipad"]["rect"], IPAD_CANVAS * 2))     # 遊戲直條的像素框
 
 
 def ipad_portrait(img: Any) -> bool:
@@ -162,7 +167,7 @@ def ipad_portrait(img: Any) -> bool:
 
 
 def ipad_landscape(img: Any) -> Any:
-    """iPad 直放截圖 → 橫放規格的圖：遊戲直條縮成 474x810 貼在橫放的位置，兩側全黑。橫放的圖原物件回傳（不轉檔）。"""
+    """iPad 直放截圖 → 橫放規格的圖：遊戲直條放大貼在橫放的位置（IPAD_STRIP），兩側全黑。橫放的圖原物件回傳（不轉檔）。"""
     if not ipad_portrait(img):
         return img
     from PIL import Image
@@ -613,11 +618,30 @@ def wait_drivable(c: Any, tries: int) -> Dict[str, Any]:
     return st
 
 
+def keep_ipad(name: str) -> bool:
+    """這台是不是「不准釋放、也不准自動重連」的 iPad：MS_KEEP_IPAD=1（值正好 "1"）。主手機一律不是。"""
+    return name == "ipad" and os.environ.get("MS_KEEP_IPAD") == "1"
+
+
+KEEP_WAIT = 10          # 不准重連時：暖機、暫時連不到，最多再看幾次狀態（每 3 秒一次，只讀狀態）
+
+
+def kept_state(st: Dict[str, Any]) -> str:
+    """MS_KEEP_IPAD=1 時怎麼看 phone_status："ok" 可以操作、"wait" 再等等看（暖機、重連中、離線）、"stop" 馬上停（釋放中、已釋放、要密碼）。
+    已釋放優先於 drivable（這時叫任何工具都可能把它叫回來）；但標著暖機／重連中的，released 只是還沒清掉。"""
+    busy = bool(st.get("reconnecting") or st.get("warming"))
+    if st.get("releasing") or ((st.get("released") or st.get("device_state") == "released") and not busy):
+        return "stop"
+    if st.get("drivable"):
+        return "ok"
+    return "stop" if st.get("locked") or st.get("setup_phase") == "lock-wait" else "wait"
+
+
 def iphone_use_owner(name: str) -> str:
     """iphone-use 擁有者。只有 iPad 且 MS_KEEP_IPAD=1（值正好 "1"）且外部有設 IPHONE_USE_OWNER（非空）時沿用外部的，
     讓腳本共用主對話已握住的 iPad（2026-12-09 使用者不在家，iPad 不准釋放）；其他情況一律 ms-bond。"""
     ext = os.environ.get("IPHONE_USE_OWNER", "")
-    if name == "ipad" and os.environ.get("MS_KEEP_IPAD") == "1" and ext:
+    if keep_ipad(name) and ext:
         return ext
     return "ms-bond"
 
@@ -648,13 +672,52 @@ class IphoneUseDevice(Device):
         finally:
             os.environ.clear()
             os.environ.update(old)
-        st = wait_drivable(self.c, 40)
+        if keep_ipad(name):
+            try:
+                self._require_kept()
+            except Exception:
+                self.c.close(release=False)      # 收掉子行程，不送釋放
+                raise
+            st = {"drivable": True}
+        else:
+            st = wait_drivable(self.c, 40)
         if not st.get("drivable"):
             raise RuntimeError(f"{name} 無法控制：{st.get('hint')}")
         self.lock = threading.Lock()
 
+    def _awake(self) -> None:
+        """MS_KEEP_IPAD=1 的 iPad：呼叫工具前先看狀態，不能操作就停。iphone-use 的截圖、元素、點擊碰到已釋放的手機會自己把它叫回來
+        （等於重連）。其他情況什麼都不做。"""
+        if keep_ipad(self.name):
+            self._require_kept()
+
+    _status_ms: Optional[List[float]] = None     # 保留模式每次讀 phone_status 花幾毫秒（收尾寫一行）
+
+    def _require_kept(self) -> None:
+        """MS_KEEP_IPAD=1：只讀 phone_status，可以操作才返回，不然丟例外（怎麼看狀態見 kept_state）；暖機、離線最多等 KEEP_WAIT 次。
+        絕不送 phone_reconnect：重連可能跳出密碼，使用者不在家（2026-12-22 使用者要求）。
+        等過的話手上的畫面和座標是等待前的：設 _need_shot，看過新的截圖之前不送點擊、拉弓。"""
+        if self._status_ms is None:
+            self._status_ms = []
+        st: Dict[str, Any] = {}
+        for n in range(KEEP_WAIT + 1):
+            if n:
+                time.sleep(3)
+            t = time.time()
+            st = self.c.status()
+            self._status_ms.append((time.time() - t) * 1000)
+            state = kept_state(st)
+            if state == "ok":
+                return
+            self._need_shot = True
+            if state == "stop":
+                break
+        raise RuntimeError("iPad 現在不能操作（已釋放、離線或要密碼），MS_KEEP_IPAD=1 不自動重連，停止；請在 iPad 旁邊重新連線後再開始"
+                           f"（device_state={st.get('device_state')}、setup_phase={st.get('setup_phase')}：{str(st.get('hint') or '')[:160]}）")
+
     def _shot(self, png: str) -> None:
         with self.lock:
+            self._awake()
             img = self._retry(self.c.get_screenshot_image)
             if img is None:
                 raise RuntimeError(f"{self.name} 截圖失敗")
@@ -686,8 +749,12 @@ class IphoneUseDevice(Device):
 
     def _reconnect(self, why: str) -> None:
         """閒置釋放或連線斷掉：重連並等到可以操作（2026-11-05 iPad 等房間時被釋放）。"""
-        self.log(f"[{self.name}] iphone-use 呼叫失敗（{why}），重連")
         self._need_shot = True             # 重連期間畫面、方向都可能變了：看過新的截圖之前不送點擊、拉弓
+        if keep_ipad(self.name):
+            self.log(f"[{self.name}] iphone-use 呼叫失敗（{why}），看狀態（MS_KEEP_IPAD=1，不重連）")
+            self._require_kept()           # 還能操作＝只是單次失敗，照舊往下；不能操作就丟例外
+            return
+        self.log(f"[{self.name}] iphone-use 呼叫失敗（{why}），重連")
         st = wait_drivable(self.c, 20)
         if st.get("drivable"):
             return
@@ -734,6 +801,7 @@ class IphoneUseDevice(Device):
             m = re.search(r'^#0 \[Application\] "([^"\n]*)"', r, re.M) if isinstance(r, str) else None
             return m.group(1) if m else ""
         with self.lock:
+            self._awake()
             app = read()
             if not app and not self.c.status().get("drivable"):
                 self._reconnect("讀不到前景 App")
@@ -746,6 +814,8 @@ class IphoneUseDevice(Device):
     def _can_send(self) -> bool:
         """點擊、拉弓送出前查前景（可能要 0.2 秒，讀不到時會重連）。不在遊戲裡就不送（和「點擊沒送出」一樣，看下一張畫面再決定）。
         查完再看手上的座標還能不能用（_fresh）；真正送出時在 lock 裡還會再看一次。"""
+        if not self.guard_app:
+            self._awake()                  # 有開前景檢查時 front_app 會看
         ok = self.in_game()
         if not ok:
             self.log(f"[{self.name}] 前景不是{GAME_APP}（或讀不到），這一下沒有送出")
@@ -781,7 +851,7 @@ class IphoneUseDevice(Device):
         guard_app 開著（日常用機）：前景不是怪物彈珠就不截（和 look 一樣；查前景約 0.1～0.2 秒，會讓這張晚一點）。"""
         if self.guard_app and not self.in_game():
             raise RuntimeError("前景不是怪物彈珠，不截圖")
-        t0 = time.time()
+        t0 = time.time()                   # 不先看狀態（_awake）：拉弓送出前剛看過，多問一次會讓這張晚拍
         with self.lock:
             img = self.c.get_screenshot_image()
             t1 = time.time()
@@ -792,8 +862,11 @@ class IphoneUseDevice(Device):
         return {"png": png, "t0": t0, "t1": t1, "cap": None}
 
     def close(self) -> None:
-        if self.name == "ipad" and os.environ.get("MS_KEEP_IPAD") == "1":
+        if keep_ipad(self.name):
             # 使用者不在家時 iPad 釋放後重連可能要人輸密碼（2026-12-09 使用者要求）：只結束子行程，不送釋放
+            if self._status_ms:
+                ms = sorted(self._status_ms)
+                self.log(f"[{self.name}] 狀態查詢 {len(ms)} 次，中位 {ms[len(ms) // 2]:.0f} 毫秒、最久 {ms[-1]:.0f} 毫秒")
             self.log(f"[{self.name}] iPad 依使用者要求不釋放（MS_KEEP_IPAD=1）")
             self.c.close(release=False)
             return
