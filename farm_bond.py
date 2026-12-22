@@ -605,6 +605,7 @@ def new_eyes(dev_name: str) -> Any:
 def play_round(dev: Device, role: str, slots: List[int], expected_joiners: int = 0, my_name: str = "") -> Dict[str, Any]:
     """從目前畫面一路走到「打完回主選單」。回傳這一場的摘要。失敗丟 RoundFailed。"""
     mem: Dict[str, Any] = {"eyes": new_eyes(dev.name), "rec": shot_log.Recorder(dev, "bond", 4, log, images=False),
+                           "account": my_name if role == "small" else "",      # 規約更新按「同意」時日誌寫是哪個帳號
                            "dev": dev.name}      # 底部分頁回主選單的點擊位置每台不同（S.home_tab／tab_bar）
     try:
         return _play_round(dev, role, slots, expected_joiners, my_name, mem)

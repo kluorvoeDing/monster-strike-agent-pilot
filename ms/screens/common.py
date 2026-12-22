@@ -170,6 +170,52 @@ def enhance_page(items: List[Item]) -> bool:
     return (auto or go) and (title or (auto and go) or any("所需金幣" in t for t, _ in ts))
 
 
+# ---------- 登入時的「更新確認」（使用規約／隱私政策有更新，2026-12-22 每個小帳登入都會跳一次） ----------
+# 使用者 2026-12-22 明確同意：小帳由程式按「同意」。主手機主帳、iPad 副帳不按，停下來等使用者自己按。
+TERMS_DEVICES = ("iphone8", "iphonexs")
+TERMS_TAP_MAX, TERMS_TAP_GAP, TERMS_WAIT_MAX = 3, 4.0, 10      # 最多點幾次、兩次至少隔幾秒（等畫面變）、讀不完整時最多等幾張
+TERMS_RED = re.compile(r"寶珠|購買|付款|付費|儲值|接關|費用|扣款")
+
+
+def terms_text(items: List[Item]) -> bool:
+    """像這個框（寬鬆）：絕不能當成開場動畫去點中央。能不能按「同意」看 terms_agree。"""
+    txt = "".join(norm(i["text"]) for i in items)
+    return "使用規約" in txt and "隱私政策" in txt and (has(items, "更新確認", y1=0.45) or has(items, "不同意", y0=0.55))
+
+
+def terms_agree(items: List[Item]) -> Optional[Item]:
+    """「同意」鈕（嚴格）：標題「更新確認」、標題下面的內文同時有使用規約和隱私政策、三顆鈕同一排而且「使用規約｜同意｜不同意」由左到右。
+    任何一項不符就 None。"""
+    title = find(items, "更新確認", y0=0.15, y1=0.45)
+    only = lambda w: [i for i in items if re.sub(r"[^\w]", "", norm(i["text"])) == w and i["y"] > 0.55]
+    b = [only(w) for w in ("使用規約", "同意", "不同意")]
+    if not title or any(len(x) != 1 for x in b):
+        return None
+    left, mid, right = (x[0] for x in b)
+    if not (left["x"] < 0.40 < mid["x"] < 0.60 < right["x"]) or max(abs(i["y"] - mid["y"]) for i in (left, right)) > 0.012:
+        return None
+    body = "".join(norm(i["text"]) for i in items if title["y"] < i["y"] < mid["y"] - 0.03)
+    return mid if "使用規約" in body and "隱私政策" in body else None
+
+
+def terms_step(items: List[Item], mem: Dict[str, Any]) -> Action:
+    dev = mem_dev(mem)
+    if dev not in TERMS_DEVICES:
+        return stop("規約更新：主帳／副帳請使用者自己按「同意」，這裡不點、停止")
+    b = terms_agree(items)
+    if not b:
+        n = mem["terms_wait"] = mem.get("terms_wait", 0) + 1
+        return stop("規約更新：標題、內文或三顆按鈕讀不完整，不點、停止") if n > TERMS_WAIT_MAX else wait("規約更新：標題、內文或按鈕還沒讀完整，先等")
+    if time.time() - mem.get("terms_t", 0) < TERMS_TAP_GAP:
+        return wait("規約更新：剛按了同意，等畫面變")
+    n = mem["terms_n"] = mem.get("terms_n", 0) + 1
+    if n > TERMS_TAP_MAX:
+        return stop(f"規約更新：按了 {TERMS_TAP_MAX} 次同意還在這個框，停止")
+    mem["terms_t"] = time.time()
+    who = mem.get("account") or (mem.get("acc") or {}).get("my_name") or dev
+    return tap(b, f"規約更新：同意（{who}）" + (f"第 {n} 次" if n > 1 else ""))
+
+
 # ---------- 畫面分類 ----------
 # iOS 主畫面上常見的 App 名稱（遊戲裡不會同時出現 4 個）
 IOS_APP_LABELS = {"AppStore", "照片", "相機", "設定", "Safari", "YouTube", "LINE", "Gmail", "Facebook", "時鐘", "天氣",
@@ -211,6 +257,8 @@ def classify(items: List[Item]) -> str:
     tip = any(norm(i["text"]) == "攻略提示" and 0.15 <= i["y"] <= 0.45 for i in items)
     if is_continue_or_purchase(items) or (not tip and any(w in norm(i["text"]) for i in items for w in DANGER_EXTRA)):
         return "danger"
+    if terms_text(items):           # 要比「認不出」先：剛登入時認不出會被當成開場動畫點中央
+        return "danger" if any(TERMS_RED.search(norm(i["text"])) for i in items) else "terms_update"
     txt = "".join(norm(i["text"]) for i in items)
     # 0 接關關卡打輸的對話框蓋在戰鬥畫面上（球的標籤還在，以前被當成戰鬥繼續拉彈弓）：要比戰鬥先判斷。
     # 畫面：tools/fixtures/zen/defeat_retry_dialog、reizetsu/08_miracle_can_dialog（主手機，Mac Vision 重新辨識）
@@ -445,6 +493,8 @@ def common_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Optional
     """所有角色都一樣的畫面。回傳 None 表示交給角色自己處理。"""
     if screen == "enhance":         # 要最先看：任何狀態（過關後、轉蛋頁返回中…）都只停、不點，連底部分頁也不點
         return stop("誤入怪物箱的強化頁（素材自動選擇／開始強化）：不點、停止，請先在遊戲裡回主選單")
+    if screen == "terms_update":
+        return terms_step(items, mem)
     if mem.get("gacha_return") and screen not in ("home", "gacha_promo"):
         tab = home_tab(items, mem)
         if tab:   # 在轉蛋頁：只點底部分頁回主選單，其他一律不點
@@ -979,6 +1029,29 @@ def host_nav_step(items: List[Item], mem: Dict[str, Any]) -> Optional[Action]:
 
 
 # ---------- 房主（iPad 副帳） ----------
+# 房間裡 1P～4P 四列的位置：(第 1 列標籤的 y, 列距)。由 tools/fixtures 的房間真圖量（iPad 橫放、直放相同；列距都約 128.6 u）
+LOBBY_ROWS = {"ipad": (0.281, 0.1000), "iphone8": (0.307, 0.0964), "iphone7": (0.307, 0.0964), "main16pm": (0.327, 0.0795)}
+
+
+def lobby_joined(items: List[Item], dev: Optional[str]) -> int:
+    """房間裡加入了幾個人（不含房主那一列）。每一列有「nP」標籤或玩家名字就算有人（取聯集）；空的列寫「參加者受理中」。
+    標籤的號碼是加入順序、不是第幾列（真圖有 3P 在第 4 列），所以用位置分列。什麼都沒讀到的列不算有人。
+    2026-12-22 iPad 直放綠色「3P」讀不到，只數標籤會少算。dev 沒有列位置（LOBBY_ROWS）就照舊只數標籤。"""
+    is_label = lambda i: bool(re.fullmatch(r"[2-4Z]P", norm(i["text"]).upper()))
+    if (dev or "") not in LOBBY_ROWS:
+        return sum(1 for i in items if is_label(i))
+    y1, step = LOBBY_ROWS[dev or ""]
+    n = 0
+    for k in (1, 2, 3):
+        y = y1 + k * step
+        row = [i for i in items if y - 0.25 * step <= i["y"] <= y + 0.30 * step]      # 標籤 +0、名字 +0.012 上下；稱號和下一列不在內
+        # 名字靠左（中心 x ≤0.54）；「參加者受理中」在 0.57～0.61，讀錯幾個字也認得（6 個字對到 3 個）
+        name = any(0.25 <= i["x"] <= 0.56 and len(norm(i["text"])) >= 2 and sum(c in norm(i["text"]) for c in "參参加者受理中") < 3
+                   for i in row)
+        n += name or any(is_label(i) for i in row)
+    return n
+
+
 def host_step(screen: str, items: List[Item], mem: Dict[str, Any], expected_joiners: int) -> Action:
     a = common_step(screen, items, mem)
     if a:
@@ -1036,8 +1109,7 @@ def host_step(screen: str, items: List[Item], mem: Dict[str, Any], expected_join
             return tap(b, "最終確認：是") if b else wait("最終確認：找不到「是」")
         if not any(norm(i["text"]).upper() in ("1P", "IP") for i in items):
             return wait("房間：還在載入")
-        # 有人加入的格子才會出現 2P／3P／4P 標籤（沒人的格子只寫「參加者受理中」）
-        joined = sum(1 for i in items if re.fullmatch(r"[2-4Z]P", norm(i["text"]).upper()))
+        joined = lobby_joined(items, mem_dev(mem))
         mem["joined_count"] = joined
         if joined >= expected_joiners:
             b = find(items, "開始")
