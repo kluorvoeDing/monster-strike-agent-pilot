@@ -259,7 +259,7 @@ check("iPhone 8 舊版只有「其他」、第一位在 y 0.855（11/09 A02 實�
 old = []
 for p in sorted(glob.glob(os.path.join(FX, "**", "*.json"), recursive=True)):
     rel = os.path.relpath(p, FX)
-    if rel.startswith(("helper_fold_1222", "xs_1216", "ipad_portrait")):
+    if rel.startswith(("helper_fold_1222", "xs_1216", "ipad_portrait", "bond/ui_1222")):
         continue
     try:
         with open(p, encoding="utf-8") as f:
