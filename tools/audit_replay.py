@@ -553,7 +553,7 @@ def worker_decide(tasks: List[Dict[str, Any]], cache: Dict[str, Any], old: bool 
                 from ms.battle import ss as SS
                 SS.reset(r["dev"])
                 SS.note(r["dev"], b["t"], b["path"], HUD.classify(b["path"], r["dev"]), 1, 1)
-                rec["want"] = bool(SS.want(items, pick, stage["ss"]))
+                rec["want"] = bool(SS.want(items, pick, stage["ss"], StubDev(r["dev"], b["path"])))
                 rec["ss_single"] = ask_ss(b["path"], r["dev"], items, r["me"], stage["ss"], pick) if pick else None
                 if pick:
                     rec["variants"] = variants(r, b, rec, stage)

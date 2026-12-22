@@ -723,8 +723,13 @@ if _env is None:
     os.environ.pop("MS_USE_HUD_ONNX", None)
 else:
     os.environ["MS_USE_HUD_ONNX"] = _env
+# 2026-12-22 改用真的不是 BOSS 戰的圖（小怪波，沒有大血條）：原本用的 iphone8_lit_ok10_0921 其實是 BOSS 戰，只是 BOSS 字讀不到，
+# 現在看上方血條認得出來，會放（下面另測；中頭目波在 tools/test_ss_boss_bar.py）
 d = ShotDev("iphone8", "ss_1211/iphone8_lit_ok10_0921.jpg")
 r = SSM.auto(d, fx_items("ss_1211/iphone8_lit_ok10_0921.jpg", "iphone8"), PICKS["ally"], 2, True, LOGS.append)
+check("BOSS 字讀不到、上方血條是 BOSS 條：放，日誌註明看血條", r is True and len(d.taps()) == 1 and "看上方血條認的" in d.taps()[0][3], d.ev)
+d = ShotDev("iphone7", "ss_1211/iphone7_lit_ok4_0922.jpg")
+r = SSM.auto(d, fx_items("ss_1211/iphone7_lit_ok4_0922.jpg", "iphone7"), PICKS["ally"], 1, True, LOGS.append)
 check("圖形比對亮但不是 BOSS 戰：照樣不點、不呼叫 dev.ss()", r is False and not d.ev and d.ss_calls == 0, d.ev)
 
 

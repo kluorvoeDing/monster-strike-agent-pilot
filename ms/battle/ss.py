@@ -17,6 +17,11 @@ OK 判斷（2026-12-11 晚改）：越獄機上亮著的 OK 右邊常疊著回�
 縮放成遊戲寬 750 後取綠色通道（白字、黃字的 G 高，紅底的 G 低），和兩張「OK」樣板（白字 OK、黃字 OK，真實畫面對齊平均）做正規化相關，
 最高分 ≥ OK_PIX_MIN 就算亮。只有倒數紅圈的卡最高 0.57、亮的 OK 最低 0.69（tools/fixtures 與 .debug_captures 6312 張、25248 格，
 見 docs/BATTLE_SPEC.md）。沒有截圖（dev.last_png 空）就只看文字，和以前一樣。
+BOSS 戰判定（2026-12-22 改）：「BOSS」字常被 OCR 讀成亂字（12/22 iPad 第 9 發讀成「一$6033」，SS 亮著卻沒放），所以文字沒讀到時
+再看上方大血條的條種（boss_hp.label，讀像素）：BOSS 條 → 是；ENEMY 條（中頭目波）→ 不是，smart 的盤面說有 boss 也不算
+（12/11 iPad 真的在中頭目波放掉過）；看了圖卻沒有大血條或被蓋住 → 也不是（smart 的盤面會把中頭目當 BOSS；重播裡只靠它認成
+BOSS 的 2 張都不是 BOSS 波）。只有沒截圖、或這台沒驗證過血條時才照舊看 smart 的盤面。每張圖都重新看，不沿用上一張或同一波的結果
+（BATTLE 數字會讀錯，見 eyes.wave_step：主手機開場的 1 讀成過 7）。OK 亮了但不是 BOSS 戰：寫一行日誌，同一輪同一格只寫一次。
 半自動（使用者這一發勾了 SS）只看 OK 亮不亮，判斷留在 loop.py，點擊共用 lit_tap()。
 這個模組不可 import ms.battle.loop（loop import 這裡；loop.ss_boss 是這裡的同一個函式）。
 
@@ -50,23 +55,62 @@ from ms.battle import ss_mode as SSMODE
 from ms.screens import common as S
 
 
-def ss_boss(items: List[Dict[str, Any]], pick: Any) -> bool:
-    """全自動 SS 的「BOSS 戰」判定：畫面文字有 BOSS，或這一發是智慧戰術（kind＝smart）而且它看的盤面 targets 裡有 boss=True
-    （含沒有樣板、用 ONNX 找到的書庫／活動 BOSS）。smart 回的 boss 欄位是「預計碰 BOSS 幾次」，不是有沒有 BOSS，所以不看它；
-    smart 沒路線退回最近隊友時 route 不是 smart 的結果，也不看。"""
-    if any("BOSS" in S.norm(i["text"]).upper() for i in items):
+def _ocr_boss(items: List[Dict[str, Any]]) -> bool:
+    return any("BOSS" in S.norm(i["text"]).upper() for i in items)
+
+
+def ss_boss(items: List[Dict[str, Any]], pick: Any, bar: Optional[str] = None) -> bool:
+    """全自動 SS 的「BOSS 戰」判定，依序：
+    1. 畫面文字有 BOSS → 是。
+    2. bar（boss_bar 看上方大血條的結果）："BOSS" → 是；"ENEMY"（中頭目波）、"none"（看了圖，沒有大血條或被蓋住）→ 不是，後面不看。
+    3. bar 是 None（沒看：沒有截圖、這台沒驗證過）→ 這一發是智慧戰術（kind＝smart）而且它看的盤面 targets 裡有 boss=True（含沒有樣板、用 ONNX 找到的
+       書庫／活動 BOSS；ONNX 分不出 BOSS 和中頭目，所以排在血條後面）。smart 回的 boss 欄位是「預計碰 BOSS 幾次」，
+       不是有沒有 BOSS，所以不看它；smart 沒路線退回最近隊友時 route 不是 smart 的結果，也不看。"""
+    if _ocr_boss(items):
         return True
+    if bar is not None:
+        return bar == "BOSS"
     route = pick.get("route") if isinstance(pick, dict) and pick.get("kind") == "smart" else None
     return isinstance(route, dict) and any(isinstance(t, dict) and t.get("boss") is True for t in route.get("targets") or ())
 
 
-def want(items: List[Dict[str, Any]], pick: Any, enabled: Any) -> bool:
-    """全自動這一發要不要試著放 SS（還沒看裝置、OK 燈）：開關開著、BOSS 戰、不是收圖、不是友情試打。
-    友情試打那一發不放：要量的是友情本身的傷害。pick 是 None（沒選到目標）時只看前兩項（呼叫端本來就不會拉弓）。"""
+def boss_bar(dev: Any) -> Tuple[Optional[str], str]:
+    """dev.last_png（items 就是從這張讀的）上方大血條的條種 → ("BOSS"／"ENEMY"／"none"／None, 原因)。
+    "none"：看了圖，沒有大血條或讀不到（不猜）；None：沒有截圖、或這台沒驗證過，等於沒看。同一張圖只讀一次（約 15～50 ms）。"""
+    png, name = getattr(dev, "last_png", "") or "", getattr(dev, "name", "?")
+    key = png_key(png)
+    if key is None:
+        return None, "沒有截圖"
+    got = _bar.get(name)
+    if got and got[0] == key:
+        return got[1]
+    from ms.battle import boss_hp as BH
+    if name not in BH.LABEL_DEVS:
+        return None, f"{name} 沒驗證過血條"
+    try:
+        lab, why = BH.label(png, name)
+    except Exception as e:
+        lab, why = None, f"讀血條失敗（{type(e).__name__}）"
+    res = (lab or "none", why)
+    _bar[name] = (key, res)
+    return res
+
+
+def _may(pick: Any, enabled: Any) -> bool:
+    """BOSS 戰以外的條件：開關開著、不是收圖、不是友情試打。"""
     p = pick if isinstance(pick, dict) else {}
     # 開關：ss_mode.normalize（False／None／0／"off"→off；True／1／"stage1"→stage1；"stage2"→stage2；2026-12-13 起不再用 bool()）
-    return SSMODE.normalize(enabled, default="off") != "off" and ss_boss(items, pick) and p.get("kind") != "collect" \
+    return SSMODE.normalize(enabled, default="off") != "off" and p.get("kind") != "collect" \
         and (p.get("friend") or {}).get("phase") != "trial"
+
+
+def want(items: List[Dict[str, Any]], pick: Any, enabled: Any, dev: Any = None) -> bool:
+    """全自動這一發要不要試著放 SS（還沒看 OK 燈）：開關開著、不是收圖、不是友情試打、BOSS 戰。
+    友情試打那一發不放：要量的是友情本身的傷害。pick 是 None（沒選到目標）時只看開關和 BOSS 戰（呼叫端本來就不會拉弓）。
+    dev：給了就在文字沒讀到 BOSS 時看它最後一張截圖的上方血條（boss_bar），以血條為準；沒給＝只看文字和 smart。"""
+    if not _may(pick, enabled):
+        return False
+    return ss_boss(items, pick, None if dev is None or _ocr_boss(items) else boss_bar(dev)[0])
 
 
 def repeat(again: Any, ss_slot: Optional[int], slot: Optional[int]) -> bool:
@@ -251,6 +295,9 @@ _flash: Dict[str, float] = {}           # 裝置 → 最近一次看到閃光的
 _chain: Dict[str, list] = {}            # 裝置 → [閃光變 ok2 的格, 不算確認的期間延長到哪一張（截圖時間）]
 _cf: Dict[str, list] = {}               # 裝置 → [(round, slot), 第一張的指紋, 確認了沒, 原因]（confirm 的結果；每格每輪只做一次）
 _hlock = threading.Lock()
+_bar: Dict[str, tuple] = {}             # 裝置 → (截圖指紋, (條種, 原因))：boss_bar 看過的最後一張
+_noboss: Dict[str, tuple] = {}          # 裝置 → (哪一輪, 第幾格, 截圖時間)：「OK 亮了但不是 BOSS 戰」最近寫過的那一行
+NOBOSS_GAP_S = 20.0                     # 不知道是哪一輪時（hud 關掉），同一格這麼久內不重寫
 
 
 def png_key(png: Any) -> Optional[tuple]:
@@ -313,12 +360,14 @@ def note(dev_name: str, t: float, png: Any, fr: Any, turn_id: Any, rnd: Any = No
 def reset(dev_name: Optional[str] = None) -> None:
     """清掉 hud 紀錄：每一場開打時（loop／farm_coop／farm_bond 建 Eyes 的地方）呼叫，上一場的不能拿來配對；dev_name 沒給＝全部（測試用）。"""
     with _hlock:
-        for d in ([dev_name] if dev_name else list(_hist) + list(_held) + list(_flash) + list(_chain) + list(_cf)):
+        for d in ([dev_name] if dev_name else list(_hist) + list(_held) + list(_flash) + list(_chain) + list(_cf) + list(_bar) + list(_noboss)):
             _hist.pop(d, None)
             _held.pop(d, None)
             _flash.pop(d, None)
             _chain.pop(d, None)
             _cf.pop(d, None)
+            _bar.pop(d, None)
+            _noboss.pop(d, None)
 
 
 def _frame(dev: Any) -> Tuple[Any, Optional[int]]:
@@ -414,7 +463,7 @@ def hold(dev: Any, items: List[Dict[str, Any]], pick: Any, slot: Optional[int], 
     同一格同一輪（eyes.round＋slot；turn_id 會因為一張看不清楚就換，不用它）最多 STAGE2_HOLD_S 秒（截圖時間），過了回 False
     （這一發照常拉；auto 會寫為什麼沒放）。不是 stage2、不想放（want）、這一格不是 1～4、這台沒量過 SS 位置：回 False，什麼都不做。不點、不截圖。"""
     name = getattr(dev, "name", "?")
-    if SSMODE.normalize(enabled, default="off") != "stage2" or not want(items, pick, enabled) \
+    if SSMODE.normalize(enabled, default="off") != "stage2" or not want(items, pick, enabled, dev) \
             or type(slot) is not int or not 1 <= slot <= 4:
         return False
     fr, idx = _frame(dev)
@@ -589,13 +638,52 @@ def unlit_why(items: List[Dict[str, Any]], ss: Optional[Dict[str, Any]], slot: i
             f"這一格的字：{fmt(mine)}" + ("" if pix is None else f"；OK 圖形比對 {pix:.2f}（門檻 {OK_PIX_MIN}）"))
 
 
+def _note_noboss(dev: Any, items: List[Dict[str, Any]], pick: Any, slot: Any, enabled: Any, log: Any) -> None:
+    """這一格的 SS 亮了（stage2 要第 2 段），只因為判定不是 BOSS 戰才不放：寫一行，同一輪同一格只寫一次。
+    只寫日誌：不點、不截圖、不呼叫 dev.ss()，也不跑圖形比對（hud 看不清楚時只看文字）。"""
+    if not log or not _may(pick, enabled) or type(slot) is not int or not 1 <= slot <= 4:
+        return
+    name = getattr(dev, "name", "?")
+    fr, idx = _frame(dev)
+    lab, htxt = _hud_ss(fr, slot)
+    if SSMODE.normalize(enabled, default="off") == "stage2":
+        on = lab == "ok2"
+    elif lab is None:
+        from ms.core.devices import PROFILES
+        ss = (PROFILES.get(name) or {}).get("ss")
+        on = bool(ss) and _lit_ocr(items, ss, slot)
+    else:
+        on = lab in ("ok1", "ok2")
+    if not on:
+        return
+    key = png_key(getattr(dev, "last_png", "") or "")
+    t = key[1] / 1e9 if key else 0.0
+    with _hlock:
+        h = _hist.get(name) or []
+        e = h[idx] if idx is not None and idx < len(h) else None
+        rnd = None if e is None else ("round", e[4]) if e[4] is not None else ("turn", e[2])
+        old = _noboss.get(name)
+        if old and old[1] == slot and old[0] == rnd and (rnd is not None or t - old[2] < NOBOSS_GAP_S):
+            return
+        _noboss[name] = (rnd, slot, t)
+    bar, why = boss_bar(dev)
+    if bar == "none" and ss_boss([], pick):
+        why += "；智慧戰術的盤面有 boss，但只有它說的不算"
+    log(f"[{name}] SS：第 {slot} 顆 OK 亮了（{htxt or '文字'}），但判定不是 BOSS 戰，不放"
+        f"（{'上方血條是 ENEMY＝中頭目波' if bar == 'ENEMY' else '沒讀到「BOSS」字，也沒有 BOSS 血條'}；{why}）")
+
+
 def auto(dev: Any, items: List[Dict[str, Any]], pick: Any, slot: Optional[int], enabled: Any, log: Any = None) -> bool:
     """全自動 SS（拉弓之前呼叫）：want() 成立才看裝置和 OK 燈。回傳這一發有沒有放 SS（寫進 shots.jsonl 的 ss）。
     slot：戰鬥隊伍列第幾張卡（1～4，輪到的那顆）；不是 1～4 就不放。
     log：想放卻沒放時寫一行（unlit_why／hud 原因；None 就不寫）；點擊由 dev.tap 寫日誌。dev.ss() 只呼叫一次。
     段數（ss_mode）與 hud 的規則見檔頭：armed 絕不點；stage1 hud ok1／ok2 放、none 不放、看不清楚照舊規則；
     stage2 只在連續兩張 ok2 才放。圖形比對用 dev.last_png（items 就是從這張讀的）＋dev.rect；沒有就只看文字。"""
-    if not want(items, pick, enabled):
+    if not want(items, pick, enabled, dev):
+        try:
+            _note_noboss(dev, items, pick, slot, enabled, log)
+        except Exception:
+            pass                             # 只是日誌：出錯不影響出手
         return False
     if type(slot) is not int or not 1 <= slot <= 4:
         return False
@@ -607,6 +695,8 @@ def auto(dev: Any, items: List[Dict[str, Any]], pick: Any, slot: Optional[int], 
         return False
     fr, idx = _frame(dev)
     lab, htxt = _hud_ss(fr, slot)
+    # 文字沒讀到 BOSS、靠血條認的：寫進點擊日誌（bs）
+    bs = "" if _ocr_boss(items) or boss_bar(dev)[0] != "BOSS" else "；BOSS 字沒讀到，看上方血條認的"
     if lab == "armed":
         say(f"SS：第 {slot} 顆 {htxt}：GO! 已經出來（SS 已啟動），再點會取消，不點")
         return False
@@ -617,19 +707,19 @@ def auto(dev: Any, items: List[Dict[str, Any]], pick: Any, slot: Optional[int], 
         if dec == "wait" and cf and cf[2] and cf[0][1] == slot and cf[1] is not None and cf[1] == png_key(getattr(dev, "last_png", "") or ""):
             dec, why = "fire", cf[3]             # 這一張算路線前 confirm() 多拍確認過（同一張、同一格）
         if dec == "fire":
-            _tap(dev, ss, slot, None, f"等 2 段：{why}")
+            _tap(dev, ss, slot, None, f"等 2 段：{why}{bs}")
             return True
         say(f"SS：第 {slot} 顆設定等 2 段，{why}，不放")
         return False
     ok, pix = _lit_how(items, ss, slot, *_shot(dev))
     if lab in ("ok1", "ok2"):
         if ok:                               # hud 和舊規則（文字／圖形）都說亮
-            _tap(dev, ss, slot, pix, htxt)
+            _tap(dev, ss, slot, pix, (htxt + bs).lstrip("；"))
             return True
         # 舊規則說沒亮、只有 hud 說亮（2026-12-13 審查）：要 hud 連續兩張（不同截圖、0.25～1.5 秒、同一回合）都是 ok1／ok2 才放
         dec, why, _ = _confirm(name, idx, slot, ("ok1", "ok2"), False)
         if dec == "fire":
-            _tap(dev, ss, slot, pix, f"文字／圖形沒認出，hud {why}")
+            _tap(dev, ss, slot, pix, f"文字／圖形沒認出，hud {why}{bs}")
             return True
         say(unlit_why(items, ss, slot, pix) + f"；{htxt}，只有 hud 說亮、還沒連續兩張確認（{why}），這一張不放")
         return False
@@ -637,7 +727,7 @@ def auto(dev: Any, items: List[Dict[str, Any]], pick: Any, slot: Optional[int], 
         say(unlit_why(items, ss, slot, pix) + f"；{htxt}，不放")
         return False
     if ok:
-        _tap(dev, ss, slot, pix, htxt)
+        _tap(dev, ss, slot, pix, (htxt + bs).lstrip("；"))
         return True
     say(unlit_why(items, ss, slot, pix) + (f"；{htxt}" if htxt else ""))
     return False

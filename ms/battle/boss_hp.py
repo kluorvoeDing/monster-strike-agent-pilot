@@ -66,6 +66,15 @@ TRANS = 4                      # 兩段顏色之間容許的過渡欄（反鋸�
 OTHER_MAX = 6                  # 扣掉過渡欄後，軌道裡最多幾欄不認得的顏色
 LAYERS = ("yellow", "green", "cyan", "blue")
 VERIFIED = ("iphone7", "iphone8", "ipad", "main16pm")
+# label()（只看條種 BOSS／ENEMY，給全自動 SS 用；不看填色）。2026-12-22 用五台真圖量（BOSS 903 張、ENEMY 340 張）：
+# 白線右端 RIM_TAIL 的中位色 BOSS ≤(66,21,58) 的暗紫、ENEMY 三色都 ≥238；填色那幾列的白色端帽 BOSS 在 x 593～597（≥166，ENEMY 同一處 ≤113）、
+# ENEMY 在 603～606（≥209，BOSS 同一處 ≤51）。端帽是第二個依據：只看右端顏色時，ENEMY 右端被暗色蓋住就會變成 BOSS。
+# 裝置多開放 iPhone XS（條種逐張看圖驗過）。沒放進 VERIFIED：read／cleared 是友情試打在用的，放進去 XS 的書庫「極」會開始試打（沒驗過）。
+LABEL_DEVS = VERIFIED + ("iphonexs",)
+TAIL_DARK = (80, 36, 70)       # BOSS：白線右端每一色最多這麼亮
+TAIL_WHITE = 200               # ENEMY：白線右端每一色至少這麼亮
+CAP = {"BOSS": (593, 597), "ENEMY": (603, 606)}    # 填色那幾列（ROWS）的白色端帽 x 範圍（含）
+CAP_MIN = 140                  # 端帽最暗的一色至少這麼亮；另一種的端帽位置要比這暗
 H_TOL = 6                      # 圖高和 750／aspect 差這麼多以內算這台
 
 # damage() 的容差：同一場第 n 發的停球後（end）和第 n+1 發的出手前（before）中間沒有我方出手，血條應該一樣。
@@ -205,6 +214,48 @@ def read(img: Any, dev_name: str, allow_enemy: bool = False) -> Optional[Dict[st
     return r
 
 
+def label(img: Any, dev_name: str) -> Tuple[Optional[str], str]:
+    """上方大血條是哪一種 → ("BOSS"／"ENEMY"／None, 原因)。讀不到（沒有大血條、被擋住、沒驗證的裝置）是 None，不猜。
+    不看填色（XS 有些 BOSS 條填色偏紫、偏灰，explain 認不得），看四件事，全部符合才算：紫色外框在、共有的那段白線完整、
+    白線右端（RIM_TAIL）的中位色（BOSS 是外框的暗紫、ENEMY 是白）、填色那幾列的白色端帽在該在的位置（CAP）。
+    兩種都要正面符合：ENEMY 右端被塗暗、BOSS 右端被白光蓋住都是讀不到，不會變成另一種。"""
+    try:
+        if dev_name not in LABEL_DEVS:
+            return None, f"{dev_name} 沒有真圖驗證過血條版面"
+        import numpy as np
+        from ms.battle import view as V
+        from ms.core.devices import PROFILES
+        a = _load(img, dev_name)
+        h, w = int(a.shape[0]), int(a.shape[1])
+        if w != 750 or abs(h - 750 / PROFILES[dev_name]["aspect"]) > H_TOL:
+            return None, f"圖的大小 {w}x{h} 和 {dev_name} 不符"
+        sh = V.y_shift(h)
+        if sh is None:
+            return None, f"認不得圖高 {h}"
+        ry = int(round(RIM_Y + sh))
+        if ry + ROWS[1] >= h or ry + RIM_ROWS[0] < 0:
+            return None, "血條超出畫面"
+        rim = np.asarray(a[ry + RIM_ROWS[0]: ry + RIM_ROWS[1] + 1], dtype=np.int32)
+        white = (rim.min(-1) > 190) & (rim.max(-1) - rim.min(-1) < 35)
+        full = white[:, RIM_X[0]:RIM_X[1] + 1].mean(axis=1)
+        best = int(np.argmax(full))
+        if float(full[best]) < RIM_MIN:
+            return None, f"沒有完整的血條白線（{float(full[best]):.0%}）：沒有大血條、被擋住或動畫中"
+        if not V.top_bar(a):
+            return None, "有白線但沒有紫色外框：不是大血條"
+        tail = np.median(rim[best, RIM_TAIL[0]:RIM_TAIL[1] + 1], axis=0)
+        band = np.median(np.asarray(a[ry + ROWS[0]: ry + ROWS[1] + 1], dtype=np.int32), axis=0)
+        cap = {k: int(band[x0:x1 + 1].min()) for k, (x0, x1) in CAP.items()}
+        info = f"白線右端 {tuple(int(v) for v in tail)}、端帽 BOSS {cap['BOSS']}／ENEMY {cap['ENEMY']}"
+        if all(t <= m for t, m in zip(tail, TAIL_DARK)) and cap["BOSS"] >= CAP_MIN > cap["ENEMY"]:
+            return "BOSS", f"BOSS 條（{info}）"
+        if min(tail) >= TAIL_WHITE and cap["ENEMY"] >= CAP_MIN > cap["BOSS"]:
+            return "ENEMY", f"ENEMY 條（{info}）"
+        return None, f"血條右端兩種都不像（{info}）：被擋住或特效"
+    except Exception as e:              # 讀不到就是未知
+        return None, f"讀血條失敗（{type(e).__name__}: {e}）"
+
+
 def cleared(img: Any, dev_name: str) -> Optional[bool]:
     """停球後畫面上完全沒有紫色大血條外框（view.top_bar 是 False）→ True：這一段 BOSS 打完／換波了。
     有外框 → False（讀不到填色是被擋住，不是打完）。沒驗證的裝置、圖的大小不對、讀圖失敗 → None。
@@ -228,10 +279,10 @@ def cleared(img: Any, dev_name: str) -> Optional[bool]:
         return None
 
 
-def explain(img: Any, dev_name: str) -> Tuple[Optional[Dict[str, Any]], str]:
-    """同 read，另外回讀不到的原因（讀得到時是 why）。"""
+def explain(img: Any, dev_name: str, devices: Optional[Tuple[str, ...]] = None) -> Tuple[Optional[Dict[str, Any]], str]:
+    """同 read，另外回讀不到的原因（讀得到時是 why）。devices：接受哪些裝置（預設 VERIFIED；label 用 LABEL_DEVS）。"""
     try:
-        if dev_name not in VERIFIED:
+        if dev_name not in (VERIFIED if devices is None else devices):
             return None, f"{dev_name} 沒有真圖驗證過血條版面"
         import numpy as np
         from ms.battle import view as V

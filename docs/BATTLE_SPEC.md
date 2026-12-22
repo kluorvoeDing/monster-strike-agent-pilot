@@ -131,7 +131,7 @@
   - 來源：main16pm 是 farm_373 實測值；iPhone 7／8、iPad 是 2026-12-07 由 fixture 的 OCR 量的（見 `devices.py` 註解）。iPhone 7 只有 1 張實圖，沿用 iPhone 8 的值。三台的點擊位置尚未實機驗證。
   - `x_tol`：OK 框中心離該格 x 的容許距離，預設 0.10；四台都取 0.035，擋掉 x≈0.50 的對話框 OK。main16pm 是 2026-12-11 由 fixture OCR 量的：卡片 OK 19 張 45 個離該格 x 最大 0.0177（中位數 0.0109，全部偏左），x 0.50 離第 3 格 0.06（舊的 0.10 會誤認）。
   - 同一回合重拉不重複點：這顆這一回合已點過 SS，因為沒射出去而重拉時不再點（`ss.repeat`；再點可能取消已啟動的 SS，沒實機驗證）。「同一回合」的邊界和各腳本的重拉判斷相同：loop 的 `fired_slot`、連線的 `shot_slot`、刷羈絆的 `mem["shot_slot"]`，確定輪到別顆時清掉。
-  - BOSS 戰判定 `ss.ss_boss`（`loop.ss_boss` 是同一個）：畫面 OCR 有 "BOSS"，或這一發是 smart 且它看的盤面 targets 有 `boss=True`（含 ONNX 找到的書庫／活動 BOSS）。
+  - BOSS 戰判定 `ss.want`／`ss.ss_boss`（`loop.ss_boss` 是同一個）：畫面 OCR 有 "BOSS" → 是；否則看上方大血條的條種（`boss_hp.label`，不看填色），只有 BOSS 條算，ENEMY 條（中頭目波）、沒有大血條、被蓋住都不算；沒有截圖或該台不在 `boss_hp.LABEL_DEVS` 才看 smart targets 的 `boss=True`。每張圖重新看，不沿用同一波的結果。OK 亮了但不是 BOSS 戰會寫一行日誌（同一輪同一格一次）。
 - **敵人攻擊倒數**（`ms/battle/countdown.py`）：`attach_countdowns(a, targets)` 就地寫入每隻敵人的 `cd`（認不出是 None）、`cds`、`urgent`（cd==1）。
   - 顏色：紅＝1、黃＝2、青＝3 以上（兩位數只收 10～19）。只在 iPhone 7／8 驗證過；測試 `tools/test_countdown.py`，圖在 `tools/fixtures/countdown/`。
   - `plan_smart` 對倒數 1 的非 BOSS 怪呼叫 `smart.mark_threats` 設 `weight=2.5`（`THREAT_W`），`planner.plan` 把 `e["weight"]` 乘進該敵人的權重；不影響撞兩隊友那層。
