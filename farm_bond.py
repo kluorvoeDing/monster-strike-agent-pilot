@@ -84,7 +84,8 @@ DEFAULT_CONFIG = {
     "names": {"ipad": "K2", "main16pm": "K.L"},   # 底部隊伍列上的玩家名字（小帳用帳號暱稱）
     "pull_length": 0.18,
     "shot_ms": 160,
-    "round_timeout_s": 420,
+    "round_timeout_s": 600,               # 開打後這麼久還沒打完就算逾時；已過關（在結算、選果實）另給 CLEARED_EXTRA_S。開打前等人另有 WAIT_CAP_S
+    "keep_main_link": False,              # 主手機只是沒開怪物彈珠時，連接留著不釋放（紅線 4「結束必釋放」的例外，使用者同意才設 true）
 }
 
 # 反應速度（2026-11-05 檢討昨天的日誌：點完固定睡 1.5 秒＋截圖，每一步要 2.5～3 秒）
@@ -94,6 +95,11 @@ TAP_RETRY_S = 2.5       # 同一個動作（同畫面、同位置、同理由）
 SHOT_GAP_S = 1.2        # 戰鬥中兩次拉彈弓的最短間隔（不是自己的回合拉了不會射出）
 MAIN_JOIN_DELAY_S = 1.5 # 小帳按「出擊」後隔這麼久，主帳才點房間（主帳要排在小帳後面）
 MAIN_WAIT_SECOND_S = 60 # 兩台小帳時：第一個小帳進房後最多等第二個這麼久，主帳就先進
+CLEARED_EXTRA_S = 180   # 過關後多給的收尾時間（和 ms/battle/loop.py 一樣）：打贏了不能因為結算慢就不存回
+WAIT_CAP_S = 1800        # 從這一場開始到開打最多等這麼久（等小帳換帳號、等主帳進房都算在內）
+MAIN_JOIN_S = 180       # 輪到主帳進房之後這麼久還沒進（募集名單搜尋不到、進房又掉出來）：主帳退出，房主改等小帳
+IPAD_POKE_S = 30        # 等主手機連線時，隔這麼久讀一次 iPad 前景，免得它閒置被釋放
+MAIN_AWAY_S = 30        # 主手機前景不是怪物彈珠（或讀不到）連續這麼久：主帳退出，其他裝置繼續
 HOST_WAIT_S = 120       # 房主在房間等不齊人：等這麼久後，只要有主帳＋1 個小帳就開始
 
 STOP = threading.Event()
@@ -113,6 +119,7 @@ CLAIMED: set = set()
 TRIED: Dict[str, int] = {}
 STARTED: set = set()          # 這一輪拿過的帳號（round_limit 用；失敗重試不重複算）
 SMALLS_ALIVE = [0]
+SMALLS_ON: set = set()        # 執行緒還在跑的小帳裝置（含兩個帳號之間的存回、同步、換帳號）
 BUSY_LEFT: Dict[str, int] = {}   # 每台小帳上次認領時，有幾個帳號因為別的腳本正在用而跳過
 ROLE_OF = {"small": "small", "host": "host", "main": "main"}
 _log_lock = threading.Lock()
@@ -258,12 +265,17 @@ def role_key(dev: Device, role: str) -> str:
     return f"small:{dev.name}" if role == "small" else role
 
 
+def main_here() -> bool:
+    """這一間房要不要把主帳算進去：這輪有主帳，或主帳中途退出之前已經進了這一間（它的卡還在隊伍列上）。"""
+    return not NO_MAIN.is_set() or ROOM["id"] in ROOM.get("main_rooms", ())
+
+
 def role_names() -> Dict[str, str]:
     """這一間房各角色的名字（呼叫時要拿著 _team_lock）。"""
     c = cfg()
     rn = {f"small:{d}": n for d, n in TEAM["small_names"].items()
           if n and ROOM["entered"].get(d) == ROOM["id"]}
-    rn.update(host=c["names"]["ipad"], **({} if NO_MAIN.is_set() else {"main": c["names"]["main16pm"]}))
+    rn.update(host=c["names"]["ipad"], **({"main": c["names"]["main16pm"]} if main_here() else {}))
     return rn
 
 
@@ -287,9 +299,10 @@ def merge_lobby_names(ln: Dict[int, str]) -> None:
 
 
 def new_room() -> None:
+    smalls = smalls_coming()
     with _team_lock:
         ROOM["id"] += 1
-        ROOM["players"] = 1 + max(1, len(ACTIVE_SMALLS)) + (0 if NO_MAIN.is_set() else 1)    # 先估：房主＋小帳＋主帳（有的話）；按開始時再改成實際人數
+        ROOM["players"] = 1 + smalls + (0 if NO_MAIN.is_set() else 1)    # 先估：房主＋小帳＋主帳（有的話）；按開始時再改成實際人數
 
 
 def room_slots(role: str) -> List[int]:
@@ -305,7 +318,29 @@ def room_slots(role: str) -> List[int]:
         if rid == ROOM["id"] and pos:
             return [pos]                # 實際進房的順序（等太久先進時可能是 3P，不是 4P）
         return [4] if four else [3]
-    return [] if four or NO_MAIN.is_set() else [2]      # 沒有主帳的 3 人房＝兩台小帳
+    return [] if four or not main_here() else [2]      # 沒有主帳的 3 人房＝兩台小帳
+
+
+def fix_players(rn: Dict[str, str], role: str) -> None:
+    """開戰後核對人數（呼叫時要拿著 _team_lock）：隊伍列讀到幾個不同的人、哪幾台真的進了這一間的戰鬥，比房主按開始時數的多就改用多的。
+    2026-12-22 12:52 實機：房主少數 1 人（3P 標籤讀不到），三人房被當成兩人房，槽位錯了 1 分鐘。只會往上改，不會往下改。"""
+    if ROOM.get("fight") != ROOM["id"]:
+        ROOM["fight"], ROOM["fighters"] = ROOM["id"], set()
+    if ROOM.get("started") != ROOM["id"]:
+        return                          # 這一間還沒按開始：看到的是上一場的戰鬥畫面
+    if role != "main" and role in rn or role == "main" and ROOM["id"] in ROOM.get("main_rooms", ()):
+        ROOM["fighters"].add(role)      # 只算記錄進了這一間的（rn 的小帳都是）：還停在上一場戰鬥畫面的不算
+    who = {r for r, v in S.match_roles(TEAM["names"], rn).items() if v} | {"host"} | ROOM["fighters"]
+    if ROOM["players"] < len(who) <= 4:
+        log(f"這一間其實是 {len(who)} 人（{'、'.join(sorted(who))}），房主按開始時數成 {ROOM['players']} 人：照 {len(who)} 人房算")
+        ROOM["players"] = len(who)
+
+
+def smalls_coming() -> int:
+    """這一間要等幾台小帳：正在跑帳號的，加上兩個帳號之間（存回、同步中）而且還有帳號可以領的（至少算 1 台）。
+    以前只看正在跑的：第 2 台剛打完還在存回時，房主只等 1 台就開始，第 2 台那個帳號要多等一整場。"""
+    idle = len(SMALLS_ON - ACTIVE_SMALLS)
+    return max(1, len(ACTIVE_SMALLS) + (min(idle, accounts_left()) if idle else 0))
 
 
 def main_should_wait() -> bool:
@@ -317,7 +352,7 @@ def main_should_wait() -> bool:
         return True
     if time.time() - ROOM["last_t"] < MAIN_JOIN_DELAY_S:
         return True
-    need = max(1, len(ACTIVE_SMALLS))
+    need = smalls_coming()
     if len(entered) >= need:
         return False
     if time.time() - ROOM["first_t"] < MAIN_WAIT_SECOND_S:
@@ -332,14 +367,37 @@ def host_expected(mem: Dict[str, Any]) -> int:
     """房主要等幾個人加入：主帳（有的話）＋正在跑帳號的小帳。等太久就有主帳＋1 個小帳先開始；沒有主帳時有 1 個小帳就開始。"""
     if NO_MAIN.is_set():
         late = mem.get("lobby_t0") and time.time() - mem["lobby_t0"] > HOST_WAIT_S
-        return 1 if late else max(1, len(ACTIVE_SMALLS))
-    want = 1 + max(1, len(ACTIVE_SMALLS))
+        # 主帳退出了、人還留在這一間房：它那一格不能當成小帳，不然會少帶一台就開始
+        return (1 if late else smalls_coming()) + (1 if mem.get("main_ghost") else 0)
+    want = 1 + smalls_coming()
     if want > 2 and mem.get("lobby_t0") and time.time() - mem["lobby_t0"] > HOST_WAIT_S:
         # 只有主帳已經在房裡才提早開始：不然來的兩個可能都是小帳，開打後沒有主帳、羈絆白刷
         # （2026-11-18 00:06 房間 #5、06:17 房間 #1：主帳剛點進房，房主就只帶兩個小帳開始）
         if not MAIN_ACTIVE.is_set() or ROOM["main_used"] == ROOM["id"]:
             return 2
     return want
+
+
+def main_in_lobby(items: List[Dict[str, Any]]) -> bool:
+    """房間畫面上有沒有主帳的名字（徽章會多讀一個字：「OK.L」「2K.L」，標點會漏）。"""
+    clean = lambda t: re.sub(r"[^\w]", "", S.norm(t)).upper()
+    me = clean(cfg()["names"]["main16pm"])
+    return any(0.25 <= i["x"] <= 0.56 and 0.24 <= i["y"] <= 0.66 and clean(i["text"]).endswith(me) and len(clean(i["text"])) <= len(me) + 1 for i in items)
+
+
+def main_join_late(mem: Dict[str, Any], screen: str) -> bool:
+    """主帳是不是該進房卻一直沒進（這一間還沒開打）。計時從「輪到主帳可以進」（小帳都進了）那一刻起；進過房又掉出來也算。
+    沒有這個的話，主帳停在募集名單搜尋不到房間，房主會一直等它，600 秒後整輪停。"""
+    rid = ROOM["id"]
+    if screen in ("lobby", "battle") or ROOM.get("started") == rid:
+        mem.pop("go_t", None)
+        return False
+    if (mem.get("go_t") or (None,))[0] != rid:
+        mem.pop("go_t", None)
+        if not main_should_wait() or ROOM["main_used"] == rid:
+            mem["go_t"] = (rid, time.time())
+        return False
+    return time.time() - mem["go_t"][1] > MAIN_JOIN_S
 
 
 def note_main_joined(mem: Dict[str, Any], screen: str) -> None:
@@ -394,6 +452,19 @@ def check_name(mem: Dict[str, Any], screen: str, items: List[Dict[str, Any]], my
 # ---------- 單台裝置跑一場 ----------
 class RoundFailed(Exception):
     pass
+
+
+def keep_main_link() -> bool:
+    return cfg().get("keep_main_link") is True
+
+
+def not_in_game() -> str:
+    """主手機沒開遊戲時給使用者看的話：連接有沒有留著，下一步不一樣。"""
+    return f"主手機沒開{D.GAME_APP}：" + ("打開後再按開始" if keep_main_link() else "打開後，先按連接再開始")
+
+
+class MainAway(RoundFailed):
+    """主手機切到別的 App 太久：只退出主帳；手機還能操作的話連接留著（main_out 的 keep_link）。"""
 
 
 FOE_AFTER_S = 5.0         # 輪到自己、看不到任何隊友超過這麼久，才改打最近的敵人（一回合只有 30 秒）
@@ -466,7 +537,7 @@ def aim_pick(dev: Device, me: int, balls: Dict[int, Any], lucifers: Any, aim: st
 
     def smart() -> Any:
         try:
-            best, why = SM.plan_smart(dev, BOND_STAGE, me, balls)
+            best, why = SM.plan_smart(dev, BOND_STAGE, me, balls, combo_only=True)      # 只要「撞兩個隊友」，找不到就換下面的直接瞄
             if not best:
                 return None, why
             hit = allies_hit(best, me, balls, asp)
@@ -481,6 +552,43 @@ def aim_pick(dev: Device, me: int, balls: Dict[int, Any], lucifers: Any, aim: st
     if pick and pick["kind"] == "ally" and luc:
         pick = dict(TC.choose(me, balls, "lucifer", asp, (), lucifers=luc)[0], fallback=pick["fallback"])
     return pick, why
+
+
+# 各台戰鬥中看到的球 {裝置: {第幾顆: (x, 場地上緣往下幾 u, 看到的時間, 連兩張停住沒)}}（一間房一份，room_id 不同就作廢）
+SHARED: Dict[str, Any] = {}
+SHARE_STILL_U = 8.0        # 連續兩張差不到這麼多才算停住
+
+
+def share_balls(name: str, eyes: Any) -> None:
+    """記下這一張真的看到的球給別台用（消除法推的不算）。各台畫面都是寬 750 u，場地上緣（PROFILES["field"]）對齊後同一顆球的位置相同：
+    2026-12-22 用同一秒的 iPad／iPhone 8／主手機真圖比 37 組，停著的球差 1.3～3.2 u。"""
+    f, h = D.PROFILES[name].get("field"), 750 / D.PROFILES[name]["aspect"]
+    if not f:
+        return
+    old = SHARED.get(name) or {}
+    old = old["balls"] if old.get("room") == ROOM["id"] else {}
+    new = dict(old)
+    for n, b in eyes.pos.items():
+        if b[2] != eyes.seen_t or elim_used(b[3]):
+            continue
+        x, y, o = b[0], (b[1] - f[2]) * h, old.get(n)
+        new[n] = (x, y, b[2], bool(o) and math.hypot((o[0] - x) * 750, o[1] - y) <= SHARE_STILL_U)
+    SHARED[name] = {"room": ROOM["id"], "balls": new}
+
+
+def shared_balls(name: str, since: float) -> Dict[int, Any]:
+    """別台 since 之後看到、停住的球，換成這台的遊戲座標。只用在球號分不出來的房間：帳號設定顯示 1P～4P 時，2 人房每個人的兩顆都標同一個號碼
+    （3 人房只有房主的 1、4 號球）；房主 iPad 顯示 1st～4th，看得出是第幾顆。"""
+    want = {2: (1, 2, 3, 4), 3: (1, 4)}.get(ROOM["players"], ())
+    f, h = D.PROFILES[name].get("field"), 750 / D.PROFILES[name]["aspect"]
+    out: Dict[int, Any] = {}
+    for d, got in list(SHARED.items()):
+        if d == name or not f or got["room"] != ROOM["id"]:
+            continue
+        for n, (x, y, t, still) in got["balls"].items():
+            if n in want and still and t >= since and (n not in out or t > out[n][2]):
+                out[n] = (x, f[2] + y / h, t, f"另一台（{d}）", 1.0)
+    return out
 
 
 def shoot(dev: Device, items: List[Dict[str, Any]], mem: Dict[str, Any], slots: List[int]) -> bool:
@@ -523,6 +631,11 @@ def shoot(dev: Device, items: List[Dict[str, Any]], mem: Dict[str, Any], slots: 
             balls = eyes.ready(shot_t, AIM_FRESH_S, again)
         except Exception as e:
             log(f"[{dev.name}] 放大辨識失敗：{e}")
+    if not again and ROOM["players"] < 4:
+        # 自己分不出球號的，用別台這一回合看到、停住的位置補（重拉不用：要自己看到球真的停在哪）
+        # 優先序：自己真的看到的 > 別台看到的 > ONNX消除法推的
+        own = lambda guess: {n: b for n, b in balls.items() if elim_used(b[3]) is guess}
+        balls = {**own(True), **shared_balls(dev.name, eyes.turn_t), **own(False)}
     asp = dev.aspect()
     t_aim, aim = time.time(), "nearest" if c.get("aim") == "nearest" else "smart"        # 不認得的值當成預設
     if (mem.get("aim_turn") or (None,))[0] != eyes.turn_id:
@@ -578,7 +691,7 @@ def shoot(dev: Device, items: List[Dict[str, Any]], mem: Dict[str, Any], slots: 
     pull_ms, press_ms, gauge_ms = (int(c["shot_ms"]),) * 2 + (None,) if aim == "nearest" else GA.pull(dev, int(c["shot_ms"]))
     rec = mem.get("rec")
     if rec:
-        seen = {n: (b[0], b[1], b[2], dev.name) for n, b in balls.items()}
+        seen = {n: (b[0], b[1], b[2], dev.name) for n, b in balls.items() if not str(b[3]).startswith("另一台")}
         # seen 只放真的看到的球（消除法推的拿掉；出手用的位置照樣在 balls，來源在 src）
         rec.fire(me, (ax, ay), (ex, ey), pull_ms, text, seen, me, real_seen(seen, {str(n): b[3] for n, b in balls.items()}), True,
                  {"aim": "lucifer" if aim == "nearest" else "smart", "kind": pick["kind"], "target": pick["target"], "fallback": pick["fallback"],
@@ -614,7 +727,8 @@ def play_round(dev: Device, role: str, slots: List[int], expected_joiners: int =
 
 
 def _play_round(dev: Device, role: str, slots: List[int], expected_joiners: int, my_name: str, mem: Dict[str, Any]) -> Dict[str, Any]:
-    t_lobby: Optional[float] = None            # 進房後才開始計時（半自動時等使用者開房不算）
+    t_lobby: Optional[float] = None            # 第一次看到房間（或戰鬥）
+    t_fight: Optional[float] = None            # 開打：一場的逾時從這裡算起，等人的時間不算
     t_wait0 = time.time()
     last_key, same, unknown = None, 0, 0
     last_tap, same_tap = None, 0
@@ -624,12 +738,32 @@ def _play_round(dev: Device, role: str, slots: List[int], expected_joiners: int,
         mem["quick_exit"] = True     # 果實選完、離開結算就算打完，不用等回到主選單（每個帳號省約 4 秒）
     while not STOP.is_set():
         c = cfg()
-        if t_lobby and time.time() - t_lobby > c["round_timeout_s"]:
-            raise RoundFailed("進房後超過時間還沒打完")
-        if not t_lobby and time.time() - t_wait0 > 1800:
-            raise RoundFailed("等了 30 分鐘還沒進到房間")
+        if not t_fight and t_lobby and ROOM.get("started") == ROOM["id"]:
+            t_fight = time.time()                  # 房主已經按開始：這台卡在讀取也算開打了
+        if t_fight and time.time() - t_fight > c["round_timeout_s"] + (CLEARED_EXTRA_S if mem.get("cleared") else 0):
+            raise RoundFailed("開打後超過時間還沒打完")
+        if not t_fight and time.time() - t_wait0 > WAIT_CAP_S:
+            raise RoundFailed(f"等了 {WAIT_CAP_S // 60} 分鐘還沒{'開打' if t_lobby else '進到房間'}")
         t_cap = time.time()
-        items = dev.look()
+        # 主手機是日常用機：截圖前後都要在遊戲裡才看這一張（別的 App 不截圖；別的 App 上的「購買」也不能被當成危險畫面停掉整輪）
+        guard = role == "main" and getattr(dev, "guard_app", False)
+        items = dev.look() if not guard or dev.in_game() else None
+        if guard and (items is None or not dev.in_game()):
+            if items is not None and dev.last_png and os.path.exists(dev.last_png):
+                os.remove(dev.last_png)           # 截圖當下切走：可能拍到別的 App
+                dev.last_png = ""
+            mem["eyes"].away()
+            away = mem.setdefault("away_t", t_cap)
+            set_status(dev.name, screen=None, action=f"前景不是{D.GAME_APP}，等它回來（{MAIN_AWAY_S} 秒後這輪改成沒有主帳）")
+            if time.time() - away > MAIN_AWAY_S:
+                app = dev.front_app(reconnect=False)
+                late = f"前景超過 {MAIN_AWAY_S} 秒都不是{D.GAME_APP}"
+                if app and app != D.GAME_APP:      # 真的讀到別的 App 才算沒開遊戲；讀不到不算
+                    raise MainAway(f"{not_in_game()}（{late}）")
+                raise RoundFailed(f"{late}（或讀不到）")
+            time.sleep(2)
+            continue
+        mem.pop("away_t", None)
         looks_since_tap += 1
         screen = S.classify(items)
         if screen == "info_popup":
@@ -645,6 +779,8 @@ def _play_round(dev: Device, role: str, slots: List[int], expected_joiners: int,
             mem["pw_lock_on"] = None if rgb is None else S.lock_is_on(rgb)
         if screen in ("lobby", "battle") and not t_lobby:
             t_lobby = time.time()
+        if screen == "battle" and not t_fight:
+            t_fight = time.time()
         rk = role_key(dev, role)
         if screen == "lobby":
             ln = S.lobby_names(items)        # 房間畫面有完整的 1P～4P 名字，比戰鬥中被截斷的隊伍列可靠
@@ -662,6 +798,7 @@ def _play_round(dev: Device, role: str, slots: List[int], expected_joiners: int,
             except Exception:
                 pass
             eyes.see(dev.last_png, items, t_cap, strip)
+            share_balls(dev.name, eyes)
             if eyes.err and not mem.get("eyes_logged"):
                 mem["eyes_logged"] = True
                 log(f"[{dev.name}] 看盤失敗，這張不知道輪到誰：{eyes.err}")
@@ -689,6 +826,7 @@ def _play_round(dev: Device, role: str, slots: List[int], expected_joiners: int,
                     if old is None or (not _known(old) and _known(v)):   # 讀錯的名字會被認得的名字取代
                         TEAM["names"][k] = v
                 TEAM["lucifers"] |= set(luc_now)
+                fix_players(rn, rk)
                 roles = S.deduce_slots(TEAM["names"], rn, players=ROOM["players"], excl=TEAM["excl"])
                 luc = sorted(TEAM["lucifers"])
                 ex = set(TEAM["excl"].get(rk, set()))
@@ -741,9 +879,16 @@ def _play_round(dev: Device, role: str, slots: List[int], expected_joiners: int,
         if role == "main":
             mem["hold_join"] = main_should_wait()
             note_main_joined(mem, screen)
+            if mem.get("cleared"):
+                ROOM["main_ok"] = ROOM["main_used"]      # 主帳這一間打到過關了
+            if main_join_late(mem, screen):
+                dev.keep("main_late")
+                raise RoundFailed(f"輪到主帳進房後 {MAIN_JOIN_S} 秒還沒進這一間")
         if role == "host":
             if screen == "lobby":
                 mem.setdefault("lobby_t0", time.time())
+                # 主帳真的進過這一間才看名字：沒來的時候名字讀錯會白等 HOST_WAIT_S
+                mem["main_ghost"] = NO_MAIN.is_set() and ROOM["main_used"] == ROOM["id"] and main_in_lobby(items)
             expected_joiners = host_expected(mem)
         if role == "host":
             act = S.host_step(screen, items, mem, expected_joiners)
@@ -765,8 +910,9 @@ def _play_round(dev: Device, role: str, slots: List[int], expected_joiners: int,
         kind = act["kind"]
         if kind == "stop":
             dev.keep("stop")
-            # 小帳的一般問題（鎖、按鈕沒反應…）只算這個帳號失敗，換下一個；危險畫面或房主／主帳出問題才全部停
-            if role != "small" or act.get("fatal"):
+            # 小帳的一般問題（鎖、按鈕沒反應…）只算這個帳號失敗，換下一個；主帳的一般問題只退出主帳（main_loop）；
+            # 危險畫面或房主出問題才全部停
+            if role == "host" or act.get("fatal"):
                 STOP.set()
             raise RoundFailed(act["why"])
         if kind == "done":
@@ -790,6 +936,7 @@ def _play_round(dev: Device, role: str, slots: List[int], expected_joiners: int,
             if role == "host" and screen == "team_select" and "出擊開房" in act["why"]:
                 new_room()
             if role == "host" and screen == "lobby" and "到齊，開始" in act["why"]:
+                ROOM["started"] = ROOM["id"]
                 ROOM["players"] = mem.get("joined_count", 0) + 1   # 房主＋加入的人；決定房主 1 格還是 2 格
                 log(f"[{dev.name}] 這一間 {ROOM['players']} 人開始（房間 #{ROOM['id']}）")
             time.sleep(TAP_SETTLE_FAST_S if getattr(dev, "cheap_look", False) else TAP_SETTLE_S)
@@ -824,18 +971,30 @@ def guarded(fn):
     return run
 
 
+def claimable(group: Any, limit: int) -> List[Dict[str, Any]]:
+    """現在還可以領的帳號，照刷的順序（呼叫時要拿著 _claim_lock）。"""
+    todo = accounts_todo(group)
+    if limit > 0:
+        # 名額固定給清單最前面的帳號（已經開始的優先），第二台從尾端拿也不會超出這幾個
+        keep = [r for r in todo if r["path"] in STARTED]
+        keep += [r for r in todo if r["path"] not in STARTED and r["path"] not in CLAIMED][:max(0, limit - len(STARTED))]
+        todo = sorted(keep, key=lambda r: todo.index(r))
+    return [r for r in todo if r["path"] not in CLAIMED and r["path"] not in R.NO_RECLAIM and TRIED.get(r["path"], 0) < 2]
+
+
+def accounts_left() -> int:
+    """還有幾個帳號可以領（房主決定要不要等另一台小帳用）。"""
+    c = cfg()
+    with _claim_lock:
+        return len(claimable(groups_of(c), int(c.get("round_limit") or 0)))
+
+
 def claim_account(group: Any, dev_name: str, limit: int = 0) -> Optional[Dict[str, Any]]:
     """兩台小帳共用一份待刷清單：拿到的帳號先登記，另一台就不會選到同一個。
     每個帳號這次最多試 2 次；沒失敗過的先跑，失敗過的排最後再試一次。
     limit > 0：這一輪只拿前 limit 個帳號（兩台合計；失敗重試的不另外算）。"""
     with _claim_lock:
-        todo = accounts_todo(group)
-        if limit > 0:
-            # 名額固定給清單最前面的帳號（已經開始的優先），第二台從尾端拿也不會超出這幾個
-            keep = [r for r in todo if r["path"] in STARTED]
-            keep += [r for r in todo if r["path"] not in STARTED and r["path"] not in CLAIMED][:max(0, limit - len(STARTED))]
-            todo = sorted(keep, key=lambda r: todo.index(r))
-        pending = [r for r in todo if r["path"] not in CLAIMED and r["path"] not in R.NO_RECLAIM and TRIED.get(r["path"], 0) < 2]
+        pending = claimable(group, limit)
         if dev_name != cfg()["small_devices"][0]:
             # 第二台從尾端拿：相鄰帳號名字很像（3-01／3-02），同一間房會分不出誰是誰。
             # 只在同一層裡反過來：群組帳號（A 系列）全部拿完才輪到另加的 B 系列
@@ -878,6 +1037,7 @@ def small_loop(dev: Device, slots: List[int], once: bool) -> None:
     just_saved = False
     busy_waited = 0
     halted = False
+    SMALLS_ON.add(dev.name)
     try:
         while not STOP.is_set():
             while cfg().get("paused") and not STOP.is_set():
@@ -971,7 +1131,10 @@ def small_loop(dev: Device, slots: List[int], once: bool) -> None:
                     if once:
                         break
                     continue
-                ledger_mark(rec, "done", at=started, **r)
+                # 有沒有和主帳刷到：主帳要進了這一間，而且不是沒過關就中途退出（main_bad；寧可晚點多刷一場）；
+                # 半自動的主帳是使用者自己操作，照舊當作有
+                ledger_mark(rec, "done", at=started, with_main=main_in and rid not in ROOM.get("main_bad", ())
+                            or not (MAIN_ACTIVE.is_set() or NO_MAIN.is_set()), **r)
                 release_account(rec["path"], failed=False)
                 log(f"[{dev.name}] 完成 {rec['path']}：{r}")
                 # 每一台小帳都放同一批帳號：存檔同步過去（沒接上的記著，下次開始時補），避免下次用到舊存檔
@@ -981,6 +1144,7 @@ def small_loop(dev: Device, slots: List[int], once: bool) -> None:
             finally:
                 D.devlock().unlock_account(rec["path"])   # 存回＋同步完（或失敗關遊戲）才放帳號鎖：同步途中別的腳本不能換進這個帳號
     finally:
+        SMALLS_ON.discard(dev.name)
         with _claim_lock:
             SMALLS_ALIVE[0] -= 1
             last = SMALLS_ALIVE[0] <= 0
@@ -1020,20 +1184,51 @@ def close_host_room(dev: Device) -> None:
         log(f"[{dev.name}] 收掉房間失敗：{e}")
 
 
-@guarded
+CLOSED: set = set()        # 中途退出、已經釋放的裝置
+
+
+def main_out(dev: Device, why: str, keep_link: bool = False) -> None:
+    """主帳中途用不了：只退出主帳，釋放主手機；房主和小帳繼續（2026-12-22 使用者：沒有主帳也要能運作）。
+    已經開打的那一間，槽位照樣算有主帳（main_here）；帳本要主帳打到過關才算和主帳刷到（main_bad）。下一間起照沒有主帳算。"""
+    with _team_lock:
+        if ROOM.get("main_ok") != ROOM["main_used"]:
+            ROOM.setdefault("main_bad", set()).add(ROOM["main_used"])
+        if ROOM.get("started") != ROOM["id"]:
+            ROOM["main_rooms"].discard(ROOM["id"])      # 只到房間、還沒開打：這一間不算有主帳
+    no_main(f"主帳退出（{why}）")
+    MAIN_ACTIVE.clear()                 # 在 NO_MAIN 之後：小帳判斷「主帳沒進房」時兩個不會同時都沒有
+    CLOSED.add(dev.name)
+    dev.keep_link = keep_link           # 只是切到別的 App：還能操作就把連接留著
+    dev.quit_why = why                  # 收線時官方暫停，不留下一直要密碼的背景重試（ms_pilot client.settle）
+    try:
+        dev.close()
+    except Exception as e:
+        log(f"[{dev.name}] 釋放失敗：{e}")
+    finally:
+        D.devlock().release_device(dev.name)
+
+
 def main_loop(dev: Device, slots: List[int]) -> None:
+    """主帳：一般失敗（卡住、斷線、切到別的 App）只退出主帳；危險畫面（fatal）_play_round 已經設了 STOP，全部停。"""
     MAIN_ACTIVE.set()
     while not STOP.is_set():
         try:
             r = play_round(dev, "main", slots, my_name=cfg()["names"]["main16pm"])
             log(f"[{dev.name}] 主帳一場完成：{r}")
-        except RoundFailed as e:
+        except Exception as e:
             if FINISHED.is_set():
                 log(f"[{dev.name}] 收工：小帳的帳號都刷完了")
-                break
-            log(f"[{dev.name}] 主帳失敗：{e}")
-            if not STOP.is_set():
-                STOP.set()
+            elif STOP.is_set():
+                log(f"[{dev.name}] 主帳停止：{e}")
+            else:
+                if not isinstance(e, RoundFailed):
+                    log(f"[{dev.name}] 主帳未預期的錯誤：\n{traceback.format_exc()}")
+                    try:
+                        dev.keep("error")
+                    except Exception:
+                        pass
+                main_out(dev, str(e), keep_link=isinstance(e, MainAway) and keep_main_link())
+            break
 
 
 def small_reachable(name: str) -> bool:
@@ -1058,29 +1253,60 @@ def check_args(args: List[str]) -> None:
     CLI.check(args, (), ("--once",))
 
 
-def open_main() -> Optional[Device]:
+def open_main(ipad: Any = None) -> Optional[Device]:
     """全自動時開主手機；這次用不了（沒接上、被佔用、要解鎖、遊戲不在前景）就回 None，這輪沒有主帳，房主＋小帳照樣跑
     （2026-12-22 使用者：沒有主帳號也要能運作）。遊戲要先在主手機前景：它是日常用機，認不出的畫面會被當成開場動畫去點中央。"""
     dev = None
+    poke = [time.time()]
     try:
-        dev = open_device("main16pm", log, "刷羈絆", optional=True)
-        app = dev.front_app()
+        def say(text: str) -> None:
+            if ipad and time.time() - poke[0] >= IPAD_POKE_S:
+                poke[0] = time.time()
+                try:
+                    ipad.front_app(reconnect=False)        # 只讀，不截圖、不重連；真的不能用，開打時房主那條會停
+                except Exception as e:
+                    log(f"[ipad] 等主手機時讀不到狀態：{e}")
+            if STOP.is_set():
+                raise D.MainNotReady("已停止")
+            set_status("main16pm", role="main", control="auto", screen=None, action=text)
+        dev = open_device("main16pm", log, "刷羈絆", optional=True, say=say)
+        if hasattr(dev, "c"):
+            dev.c.no_wake = True                  # 只有開始時可以重連一次；之後斷線或被使用者關閉就退出主帳，不再叫醒（會要密碼）
+        app = ""
+        for n in range(3):                        # 剛連上可能第一次讀不到；不重連（wait_main 已經連過一次）
+            if n:
+                time.sleep(2)
+            app = dev.front_app(reconnect=False)
+            if app:
+                break
         if app == D.GAME_APP:
+            dev.guard_app = True                  # 日常用機：點擊、拉弓、截圖前先看前景是不是怪物彈珠
             return dev
-        why = f"主手機前景是「{app}」，不是{D.GAME_APP}" if app else "讀不到主手機前景是哪個 App"
+        why = not_in_game() if app else "讀不到主手機前景是哪個 App"
+        dev.keep_link = bool(app) and keep_main_link()      # 能操作、只是沒開遊戲：沒有在背景重試，可以把連接留著（預設不留）
     except (D.MainNotReady, D.devlock().Busy) as e:
         why = str(e)
     except Exception as e:
         why = f"主手機開不起來（{type(e).__name__}: {e}）"
     if dev:
+        dev.quit_why = why                        # 收線時官方暫停，不留下在背景重試的服務（ms_pilot client.settle）
         try:
             dev.close()
         except Exception as e:
             log(f"[main16pm] 釋放失敗：{e}")
         finally:
             D.devlock().release_device("main16pm")
-    log(f"[main16pm] {why}：這輪沒有主帳，房主和小帳照樣刷；完成的帳號下次有主帳時會再刷一次")
+    no_main(why)
     return None
+
+
+def no_main(why: str) -> None:
+    """這輪（從現在起）沒有主帳：日誌、狀態檔寫原因。"""
+    NO_MAIN.set()
+    log(f"[main16pm] {why}：這輪沒有主帳，房主和小帳照樣刷；完成的帳號下次有主帳時會再刷一次")
+    with _log_lock:
+        STATE["with_main"] = False
+    set_status("main16pm", role="main", control="auto", screen=None, action=f"這輪沒有主帳：{why}")
 
 
 def rename_running() -> bool:
@@ -1160,17 +1386,15 @@ def main() -> None:
                 devs["ipad"] = open_device("ipad", log, "刷羈絆")
             except D.devlock().Busy as e:
                 raise RuntimeError(f"{e}，刷羈絆需要這台（房主）")
-            D.guard_device(devs["ipad"])   # iPad：點擊、拉弓前先查前景是不是怪物彈珠（主手機不變）
+            D.guard_device(devs["ipad"])   # iPad：點擊、拉弓前先查前景是不是怪物彈珠（主手機在 open_main 打開）
             set_status("ipad", role=roles["ipad"]["role"], control="auto")
-            main_dev = open_main()         # 主帳可有可無，最後才開（等它的時候別台都準備好了）
+            main_dev = open_main(devs["ipad"])         # 主帳可有可無，最後才開（等它的時候別台都準備好了）
             if main_dev:
                 devs["main16pm"] = main_dev
                 set_status("main16pm", role=roles["main16pm"]["role"], control="auto")
-            else:
-                NO_MAIN.set()
-            with _log_lock:
-                STATE["with_main"] = main_dev is not None      # 指揮艙看 bond_status.json 頂層這個欄位
-                save_json(STATUS, STATE)
+                with _log_lock:
+                    STATE["with_main"] = True      # 指揮艙看 bond_status.json 頂層這個欄位；沒有主帳見 no_main
+                    save_json(STATUS, STATE)
             n_party = len(smalls) + (2 if main_dev else 1)
             log(f"這一輪：iPad 開房、小帳 {'、'.join(smalls)}、{'有主帳' if main_dev else '沒有主帳'}（最多 {n_party} 人房）")
         SMALLS_ALIVE[0] = len(smalls)
@@ -1192,6 +1416,8 @@ def main() -> None:
         STOP.set()
     finally:
         for d in devs.values():
+            if d.name in CLOSED:
+                continue                           # 中途退出的主帳已經釋放過
             try:
                 d.close()
             except Exception as e:

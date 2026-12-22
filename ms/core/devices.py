@@ -19,6 +19,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from ms import ROOT as HERE
+from ms_pilot.core.client import LINK_OFF
 MSCTL_DIR = os.path.join(os.path.dirname(os.path.dirname(HERE)), "msctl")
 OCR_BIN = os.path.join(MSCTL_DIR, "build", "ocr")
 SHOT_DIR = os.path.join(HERE, ".debug_captures", "bond")
@@ -617,6 +618,8 @@ def wait_drivable(c: Any, tries: int) -> Dict[str, Any]:
             break
         time.sleep(3)
         st = c.status()
+        if hasattr(c, "check_link"):
+            c.check_link(st)               # 等的時候使用者按了斷開：不等了、不再重連
         if (st.get("released") and not again and not st.get("drivable")
                 and not any(st.get(k) for k in ("releasing", "reconnecting", "warming"))):
             again = True
@@ -628,15 +631,26 @@ class MainNotReady(RuntimeError):
     """主手機這次用不了（沒接上、要解鎖、連不回來、被別的工作階段佔用）：刷羈絆照樣跑，只是沒有主帳。"""
 
 
-MAIN_WAIT_S = 60.0       # 主手機最多等這麼久（重連、等使用者解鎖）
+MAIN_WAIT_S = 60.0       # 主手機最多等這麼久；看到它有動靜（鎖著、暖機、重連中）就從那一刻再給 MAIN_ALIVE_S
+MAIN_ALIVE_S = 45.0
+MAIN_CAP_S = 150.0       # 不管怎樣的總上限
+MAIN_GONE_S = 20.0       # 重連之後（或剛有動靜之後）這麼久內讀到離線不算數：重連途中會短暫寫離線／沒接上
+MAIN_AWAY_CONFIRM_S = 5.0  # phone_link.present 說不在要撐這麼久才算（它有 4 秒快取，重連途中可能閃一下）
+MAIN_GONE_BUSY_S = 30.0  # 一邊寫「沒接上」一邊寫「重連中」最多等這麼久：人在外面時它會一直這樣寫（2026-12-22 12:47、12:49 兩次都等滿 60 秒）
 
 
-def wait_main(c: Any, log: Any, secs: float = MAIN_WAIT_S) -> None:
+def wait_main(c: Any, log: Any, say: Any = None) -> None:
     """主手機可有可無（2026-12-22 使用者）：可以操作才返回，不然丟 MainNotReady。
-    沒接上（離線）就馬上放棄、一次重連都不送；已釋放（正常狀態）只送一次 phone_reconnect；總共最多等 secs 秒。"""
-    t0, sent, off, said = time.time(), False, 0, False
+    沒接上（離線）就馬上放棄、一次重連都不送；已釋放（正常狀態）只送一次 phone_reconnect。
+    使用者沒有要連（指揮艙沒按連接，見 iPhoneClient.wanted）而且現在不能操作：馬上放棄，什麼都不送。
+    有要連時，手機在不在看 phone_link.present()：iphone-use 暫停後 setup_blocked_on 會停在舊的 not_connected，插著線也一樣。
+    鎖著＝手機在旁邊、等人輸入密碼：同時寫「沒接上」也不放棄。say：等待期間每次看狀態都叫一次（寫進狀態檔給指揮艙看）；丟例外就不等了。"""
+    t0 = time.time()
+    end, sent, alive, said, away = t0 + MAIN_WAIT_S, None, None, False, None
+    link = c.link() if hasattr(c, "link") else None
     while True:
         st = c.status()
+        now = time.time()
         hint = str(st.get("hint") or "")
         gone = st.get("setup_blocked_on") == "not_connected" or st.get("device_state") == "offline"
         busy = bool(st.get("reconnecting") or st.get("warming") or st.get("releasing"))
@@ -646,23 +660,47 @@ def wait_main(c: Any, log: Any, secs: float = MAIN_WAIT_S) -> None:
                 and isinstance(left, (int, float)) and left > 0)           # 點擊會被擋（phone_owned）
         if st.get("drivable") and not held:
             return
-        off = off + 1 if gone and not busy else 0
+        here = None
+        if link is not None and not held:
+            if not c.wanted():
+                raise MainNotReady(LINK_OFF)
+            try:
+                here = link.present("main16pm")
+            except Exception as e:
+                log(f"[main16pm] 查不到有沒有接上：{e}")
+            if getattr(link, "connecting", lambda n: False)("main16pm"):
+                busy = True                # 指揮艙正在連接：等它，不再多送一次重連
+            released = bool(st.get("released") or st.get("device_state") == "released")
+            stale = gone and here is True and not busy and not lock       # 接著線，狀態卻停在「沒接上」：和已釋放一樣要重連
+            if here is not None or released and not st.get("reconnecting"):
+                gone = False
+            away = (away or now) if here is False else None
+            if away and now - away >= MAIN_AWAY_CONFIRM_S:
+                raise MainNotReady("主手機沒有接上")
+        else:
+            stale = False
+        if lock or busy and not gone:       # 沒接上時的「重連中」不算手機有動靜
+            alive, end = now, max(end, now + MAIN_ALIVE_S)
+        end = min(end, t0 + MAIN_CAP_S)
         raw = "、".join(f"{k}={str(st.get(k))[:3] + '…' if k == 'owner' else st.get(k)}" for k in ("device_state", "setup_phase", "setup_blocked_on", "owner", "owner_lease_remaining_secs")
                         if st.get(k) not in (None, ""))          # 擁有者名稱只寫開頭（完整的不進日誌）
-        if off and (not sent or off >= 2):        # 重連之後第一次讀到離線可能只是還沒連上，再看一次
+        since = max((t for t in (sent, alive) if t is not None), default=t0 if busy else None)
+        if gone and not lock and (since is None or now - since >= (MAIN_GONE_BUSY_S if busy else MAIN_GONE_S)):
             raise MainNotReady(f"主手機沒有接上（離線；{raw}）")
-        if not sent and not held and not busy and not gone and (
-                st.get("released") or st.get("device_state") == "released" or ("released" in hint and "reconnect" in hint)):
-            sent = True
-            log("[main16pm] 主手機已釋放，重連一次")
+        if sent is None and not (held or busy or gone or lock or here is False) and (
+                stale or st.get("released") or st.get("device_state") == "released" or ("released" in hint and "reconnect" in hint)):
+            log("[main16pm] 主手機沒在連線，重連一次" if stale else "[main16pm] 主手機已釋放，重連一次")
             c.call_tool("phone_reconnect")
+            sent = time.time()
             continue
+        if now >= end:
+            why = "主手機被別的工作階段佔用" if held else "主手機要解鎖" if lock else f"主手機 {now - t0:.0f} 秒內連不上"
+            raise MainNotReady(f"{why}（{raw}）")
         if lock and not said:
             said = True
-            log(f"[main16pm] 主手機鎖著或要密碼，請解鎖（最多等 {secs:.0f} 秒，過了這輪就不帶主帳）")
-        if time.time() - t0 >= secs:
-            why = "主手機被別的工作階段佔用" if held else "主手機要解鎖" if lock else f"主手機 {secs:.0f} 秒內連不上"
-            raise MainNotReady(f"{why}（{raw}）")
+            log(f"[main16pm] 等主手機解鎖／輸入密碼（最多等到開始後 {MAIN_CAP_S:.0f} 秒，過了這輪就不帶主帳）")
+        if say:
+            say("等主手機解鎖／輸入密碼" if lock else "等主手機連線")
         time.sleep(3)
 
 
@@ -704,8 +742,8 @@ class IphoneUseDevice(Device):
     _conv = False        # 最近一次 to_screen 用的是不是直放（送出前和 _portrait 對不上＝座標是照舊方向算的）
     drag_hold_ms = 120   # 拖曳前按住多久。刷羈絆、訓練冒險用 120；統一引擎的關卡要聚能，farm_event 改成 30（和舊腳本 gauge_hold_ms 一樣）
 
-    def __init__(self, name: str, instance: str, log, optional: bool = False) -> None:
-        """optional：這台可有可無（刷羈絆的主手機）——很快就決定能不能用，不能用丟 MainNotReady（wait_main）。"""
+    def __init__(self, name: str, instance: str, log, optional: bool = False, say: Any = None) -> None:
+        """optional：這台可有可無（刷羈絆的主手機）——很快就決定能不能用，不能用丟 MainNotReady（wait_main，say 也見那裡）。"""
         super().__init__(name, log)
         sys.path.insert(0, HERE)
         from ms_pilot.core.client import iPhoneClient, resolve_mcp_binary
@@ -730,16 +768,40 @@ class IphoneUseDevice(Device):
             st = {"drivable": True}
         elif optional:
             try:
-                wait_main(self.c, log)
-            except Exception:
-                self.c.close()                   # 可能剛重連過：照紅線 4 釋放、收掉子行程
+                wait_main(self.c, log, say)
+            except Exception as e:
+                self._drop(e)                    # 可能剛重連過：照紅線 4 釋放、收掉子行程，不留下背景重試
                 raise
             st = {"drivable": True}
+        elif name == "main16pm":
+            try:
+                st = wait_drivable(self.c, 40)
+                if not st.get("drivable"):
+                    raise RuntimeError(f"{name} 無法控制：{st.get('hint')}")
+            except Exception as e:
+                self._drop(e)
+                raise
         else:
             st = wait_drivable(self.c, 40)
         if not st.get("drivable"):
             raise RuntimeError(f"{name} 無法控制：{st.get('hint')}")
         self.lock = threading.Lock()
+
+    def _drop(self, e: Exception) -> None:
+        """主手機開不起來：釋放、收掉子行程。沒按連接的什麼都沒送過，不用再暫停；其他一定 give_up（client.settle）。
+        指揮艙正在連接／續簽的不能動：釋放、give_up 會把使用者按的那次連接關掉，只收子行程。"""
+        if hasattr(self.c, "console_busy") and self.c.console_busy():
+            self.log(f"[{self.name}] 指揮艙正在連接主手機，不釋放、不關閉那次連接")
+            self.c.close(release=False)
+            return
+        self.c.quit_why = "" if LINK_OFF in str(e) else str(e)
+        if self.c.quit_why or not hasattr(self.c, "link") or self.c.link() is None:
+            self.c.close()
+        else:
+            self.c.close(release=False)
+
+    keep_link = False    # 主手機能操作、只是沒開遊戲就不帶主帳：close 時還能操作就把連接留著（見 _keep_linked）
+    quit_why = ""        # 不是正常收工（刷羈絆主帳退出）：close 時主手機一定 give_up
 
     def _awake(self) -> None:
         """MS_KEEP_IPAD=1 的 iPad：呼叫工具前先看狀態，不能操作就停。iphone-use 的截圖、元素、點擊碰到已釋放的手機會自己把它叫回來
@@ -788,6 +850,8 @@ class IphoneUseDevice(Device):
         """拿到新截圖：記下 iPad 的方向。要在 self.lock 裡叫（送出前的最後檢查也在 lock 裡，兩邊才不會交錯）；這裡不拿 lock。"""
         if self.name != "ipad":
             self._need_shot = False
+            if hasattr(self, "c"):
+                self.c.stale = False
             return
         p = ipad_portrait(img)             # 比例不對會丟例外：方向不更新、照樣算沒有新截圖
         self._need_shot = False
@@ -845,10 +909,10 @@ class IphoneUseDevice(Device):
             return False
         return True
 
-    def front_app(self) -> str:
+    def front_app(self, reconnect: bool = True) -> str:
         """前景 App 的名稱（iphone-use 元素清單第 1 行，不截圖；2026-11-30 主手機、iPad 各量 5 次都是 0.1～0.2 秒）。
         讀不到就回空字串。只讀名稱：iPad 橫放時元素座標是轉過的，不能拿來點。
-        讀不到又不能操作（被釋放、斷線）：和截圖一樣重連再讀一次，重連不了就丟例外。"""
+        讀不到又不能操作（被釋放、斷線）：和截圖一樣重連再讀一次，重連不了就丟例外；reconnect=False 就回空字串、不重連。"""
         def read() -> str:
             try:
                 r = self.c.call_tool("phone_elements", {"limit": 1})
@@ -859,7 +923,7 @@ class IphoneUseDevice(Device):
         with self.lock:
             self._awake()
             app = read()
-            if not app and not self.c.status().get("drivable"):
+            if not app and reconnect and not self.c.status().get("drivable"):
                 self._reconnect("讀不到前景 App")
                 app = read()
             return app
@@ -880,6 +944,7 @@ class IphoneUseDevice(Device):
     def _fresh(self) -> bool:
         """這一下的座標是不是照最近的畫面算的：重連後還沒截圖、螢幕剛轉方向、換算座標之後方向變了 → 不送，等下一張截圖重算。"""
         why = ("iphone-use 剛重連、還沒重新截圖" if self._need_shot else
+               "主手機剛恢復、還沒重新截圖" if getattr(getattr(self, "c", None), "stale", False) else
                "螢幕剛轉方向" if self._turned or self._conv != bool(self._portrait) else "")
         if why:
             self.log(f"[{self.name}] {why}，這一下沒有送出")
@@ -917,7 +982,20 @@ class IphoneUseDevice(Device):
         self._upright(img).save(png)
         return {"png": png, "t0": t0, "t1": t1, "cap": None}
 
+    def _keep_linked(self) -> bool:
+        """主手機沒開怪物彈珠而退出（keep_link）、使用者按過「連接」、現在還能操作：不釋放，不然下次又要輸密碼（2026-12-22 使用者抱怨一直要密碼）。
+        這是紅線 4（結束必釋放）的例外，要 bond_config.json 的 keep_main_link 打開才會用到（farm_bond，預設關）；指揮艙按「關閉」或閒置久了照樣會放開。其他情況（沒按連接、鎖著、斷線、查不到）都照舊釋放。"""
+        try:
+            return bool(self.name == "main16pm" and self.keep_link and self.c.link() is not None and self.c.wanted()
+                        and self.c.status().get("drivable"))
+        except Exception:
+            return False
+
     def close(self) -> None:
+        if self._keep_linked():
+            self.log(f"[{self.name}] 主手機還能操作，連接留著、不釋放（打開{GAME_APP}再按開始就能用，不用重輸密碼）")
+            self.c.close(release=False)
+            return
         if keep_ipad(self.name):
             # 使用者不在家時 iPad 釋放後重連可能要人輸密碼（2026-12-09 使用者要求）：只結束子行程，不送釋放
             if self._status_ms:
@@ -926,6 +1004,12 @@ class IphoneUseDevice(Device):
             self.log(f"[{self.name}] iPad 依使用者要求不釋放（MS_KEEP_IPAD=1）")
             self.c.close(release=False)
             return
+        if self.name == "main16pm":
+            self.c.quit_why = self.quit_why
+            if hasattr(self.c, "console_busy") and self.c.console_busy():
+                self.log(f"[{self.name}] 指揮艙正在連接主手機，不釋放、不關閉那次連接")
+                self.c.close(release=False)
+                return
         try:
             self.c.release_owner()
         finally:
@@ -949,7 +1033,7 @@ def devlock():
     return d
 
 
-def open_device(name: str, log, task: str = "", optional: bool = False) -> Device:
+def open_device(name: str, log, task: str = "", optional: bool = False, say: Any = None) -> Device:
     """打開一台裝置，並拿這台的裝置鎖。別的腳本在用就丟 devlock.Busy（訊息寫是誰在用）。
     optional：可有可無的主手機，見 IphoneUseDevice（越獄機沒有差別）。"""
     if name not in ("iphone8", "iphone7", "iphonexs", "main16pm", "ipad"):
@@ -962,7 +1046,7 @@ def open_device(name: str, log, task: str = "", optional: bool = False) -> Devic
     try:
         if name in ("iphone8", "iphone7", "iphonexs"):
             return JailbreakDevice(name, log)
-        return IphoneUseDevice(name, "default" if name == "main16pm" else "ipad", log, **({"optional": True} if optional else {}))
+        return IphoneUseDevice(name, "default" if name == "main16pm" else "ipad", log, **({"optional": True, "say": say} if optional else {}))
     except Exception:
         dl.release_device(name)
         raise

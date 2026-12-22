@@ -3,6 +3,8 @@
 只放現在有效的座標、常數、準度基線、已知盲點與出手規則；數字以程式為準，改程式常數要同步改這裡。
 推導過程與歷史量測在 `docs/archive/ROUTE_PLAN_LOG_202612.md`（程式註解裡的 `docs/ROUTE_PLAN.md` 就是它）。打法檢討見 `docs/STRATEGY_REVIEW.md`。
 
+**裝置現況（2026-12-22）**：小帳手機是 iPhone 8 和 iPhone XS（`iphonexs`）；iPhone 7 在 2026-12-16 退役，不再使用。下面寫「iPhone 7／8」的座標和數據是當時量的，iPhone 8 照用（兩台同為 750×1334）；XS 是另一種比例，只有明寫 XS 的項目量過。
+
 ## 1. 座標與常數（遊戲座標 750×1334）
 
 | 項目 | 值 | 程式位置／備註 |
@@ -30,7 +32,7 @@
 - 球上標 1st～4th 才是球號；1P～4P 是玩家編號（一人兩顆會重複），不能當球號。球號顯示是帳號設定，不是裝置差異。
 - 兩人房：房主 1、3 號球，加入者 2、4 號球。
 - 換關（BATTLE +1）球會重排（跨關中位數移 73 px），別人回合也可能被推開：只用這一回合看到的位置。
-- **各裝置 field**（`PROFILES[*]["field"]`）：main16pm `(0.04667, 0.95333, 0.19448, 0.66931)`、ipad `(0.04667, 0.95333, 0.0944, 0.69845)`。
+- **各裝置 field**（`PROFILES[*]["field"]`）：main16pm `(0.04667, 0.95333, 0.19448, 0.66931)`、ipad `(0.04667, 0.95333, 0.0944, 0.69845)`、iphonexs `(0.04667, 0.95333, 0.19280, 0.66952)`（2026-12-16：main16pm 往上 4 u；實機畫面量牆差 <2 u）。
   推導（2026-12-08，`tools/measure_device_fields.py`，只讀硬碟截圖）：兩台縮成寬 750 後大小與 iPhone 8 相同、只是上下平移；用同場同秒（bond 20261104-224806）背景配準量平移，main16pm +146.79 u（64 組）、iPad −49.31 u（54 組），三種方法交叉差 ≤1 u；iPhone 8 的 field 平移後即得。左右牆不變。
   `view.y_shift(h)`／`ball_y`／`label_dy` 把 iPhone 8 的 y 常數換成別台（球心固定在球號下方 40.02 u）；`TOP_Y`、`LABEL_Y`、`BALL_Y_MAX` 同理。三台都能用 `aim: "route"`／`smart`；**main16pm 的路線只用離線截圖驗證過，沒有實機；iPad 2026-12-08 書庫 `lib_warp`（極）實機 1 場過關（過關不代表路線準）。**
 
@@ -74,7 +76,7 @@
     - 既有規則認不出（沒有卡浮起、第 k 張是「?」）而且四張 turn 都 ≥ `HUD_SURE_P` 0.9：用 k，依據寫 `hud`。
     - **否決**：既有規則說別張（或兩張都像浮起、第 k 張確定在原位）：這一張不認輪到誰（不射），日誌每 `HUD_LOG_S` 5 秒最多一行。hud 沒把握時不會自己生出回合。
     - 連線另用 `hud_thinking`（四張都有把握、思考中最多一格）補 OCR 漏讀的「思考中」。
-    - **省 OCR**（`eyes.HudGate`，單人 loop、連線 farm_coop；只在越獄機 iPhone 7／8：`cheap_look`、真的 `Device`；主手機／iPad 走 iphone-use 截圖不用，紅線 4）：下面全部成立時這一張只截圖＋hud、不做全畫面文字辨識：連續跳過 < `HUD_SKIP_MAX` 2 張（至少每 3 張全文辨識一次；以張數為主，因為 iPhone 8 USB 截圖就要約 1 秒）而且離上一次全文辨識 < `FULL_OCR_MAX_S` 4 秒（保險）；四張 turn ≥0.9 而且 SS 都有把握（`hud_sure`）；四張 turn 和上一張完全一樣；沒有該出手的卡（單人四張都 idle、連線沒有 active）。跳過的那一張呼叫端什麼都不做。代價：結算、彈窗、接關畫面從出現到被看到，最壞約 3.5～4 秒（iPhone 8 每張截圖約 1 秒、最多連續跳 2 張）。
+    - **省 OCR**（`eyes.HudGate`，單人 loop、連線 farm_coop；只在越獄機 iPhone 8、XS：`cheap_look`、真的 `Device`；主手機／iPad 走 iphone-use 截圖不用，紅線 4）：下面全部成立時這一張只截圖＋hud、不做全畫面文字辨識：連續跳過 < `HUD_SKIP_MAX` 2 張（至少每 3 張全文辨識一次；以張數為主，因為 iPhone 8 USB 截圖就要約 1 秒）而且離上一次全文辨識 < `FULL_OCR_MAX_S` 4 秒（保險）；四張 turn ≥0.9 而且 SS 都有把握（`hud_sure`）；四張 turn 和上一張完全一樣；沒有該出手的卡（單人四張都 idle、連線沒有 active）。跳過的那一張呼叫端什麼都不做。代價：結算、彈窗、接關畫面從出現到被看到，最壞約 3.5～4 秒（iPhone 8 每張截圖約 1 秒、最多連續跳 2 張）。
     - `MS_USE_HUD_ONNX=0`（每次呼叫重讀）：hud 全部關掉，輪到誰、SS、OCR 都回到舊路徑；模型載入失敗也一樣。測試要測舊規則本身時用它（`tools/test_coop_think.py` ③、`tools/test_battle_rules.py` `rounds()`）。
   - **連線：隊友「思考中」交叉通報**（`farm_coop.think_turn`，2026-12-11；和圓牌／卡面並存，圓牌能認就照原本）：自己的圓牌被 SS 的 OK 蓋住時（12/11 02:26:51→02:27:54 主手機第 3 顆空等，`tools/fixtures/coop_think_1211`），用別台隊伍列上的「第 k 格思考中」確認輪到自己。
     - 前提（離線驗證，沒有實機）：(a) 自己的回合，自己的畫面不顯示思考中——12/9～12/11 三、四人房 413 張出手前畫面 0 張有思考中，312 張「別人回合」畫面讀到的格 0 次是自己的格；(b) 各台隊伍列格號一致——A 台讀到「第 k 格思考中」後 ±30 秒內出手的那一台，自己算的格號都是 k（303/312，其餘 9 次是那一發沒有紀錄），中間沒有別格出手；同一時間各台讀到的名字也對得上。格號每間房會變（加入順序），`new_room()` 清掉。讀到的思考中格記進 excl（推自己格號用）要有佐證：同一台連續 2 張、或別台 3 秒內也讀到同一格。
@@ -100,7 +102,7 @@
     - 位置記在截圖時間 −`ELIM_T_EPS` 1 ms：之後任何標籤、放大文字找到 k 一律蓋過它；只補空位，永遠不拿來重拉（`still()` 要 pos 時間＝seen_t）、不餵 `ball_tracker`。下一張沒有再確認（剩 0、2 個、框動了、偵測失敗）就收回，每張重新確認。
     - 連線：兩人房另一台這一回合真的看到的位置蓋過自己的消除法位置（`farm_coop`）。日誌（「暫用 ONNX消除法…」）寫進 event.log（連線、單人）／bond.log（刷羈絆）；這一發的 `why`／文字加「（位置：ONNX消除法）」（`loop.ELIM_NOTE`，`shots.jsonl` 的 `src` 也寫）。`shots.jsonl` 的 `seen` 不放消除法位置（`loop.real_seen`；`balls`／`src` 照寫），這些發不進 `score_route`、`compare_film` 這類乾淨樣本工具。
     - 驗證（離線，**沒有實機驗證**）：12/10 停下的 13 次「找不到自己的球」中 12 次有截圖（`tools/fixtures/top_ball_1210/`），救回 6 次事件（7 張，離人工球心 ≤18u），其餘 5 次安全放棄（疊球、已知 <3 顆、離已知球 <80u），1 次無截圖。留一法（12/9 20:00 後 453 張中 381 張四顆都找得到，1524 例單張；舊 80u 規則→一對一認領）：正確 1397→1429、放棄 123→90、偏 20～29u 4→5 例、認錯 0→0；擠球 112 例救回 21→66、最上排 28 例救回 1→7；全部 1908 例：正確 1700→1739、放棄 199→159、認錯 0。`tools/fixtures/top_ball_crowd_1210`（2026-12-10 20:57 四台第 4 顆球在最上排掉了）現在由兩張確認救回。兩張連續的離線樣本 0 對（兩張規則只有 03:43 iPad 一對驗證）。2026-12-10 iPhone 8 `xmas_queen` 實機 1 場球號都讀得到，消除法沒有觸發，仍無實機觸發樣本。`tools/eval_ally_elim.py`、`tools/test_ally_elim.py`。
-- **選目標**（`tactics.choose`）：設定的目標 → 最近隊友 → 最近小怪或 BOSS，換目標要寫原因。`aim` 可選 `ally`／`slot`／`lucifer`／`route`／`combo`；`route`／`smart` 只在有 `field` 的裝置（iPhone 7／8、main16pm、ipad）。
+- **選目標**（`tactics.choose`）：設定的目標 → 最近隊友 → 最近小怪或 BOSS，換目標要寫原因。`aim` 可選 `ally`／`slot`／`lucifer`／`route`／`combo`；`route`／`smart` 只在有 `field` 的裝置（iPhone 8、iPhone XS、main16pm、ipad；退役的 iPhone 7 也有）。
 - **撞兩隊友**（`route_planner.combo`，出手前就規劃）：
   - 第一層 short：前 700u、球心 ≤55u、前後 1° 都碰到同一組 ≥2 顆；反射或不知道球型只算到第一隻看得到的敵人。
   - 第二層 long：只有貫通球，算到 1200u。
@@ -128,12 +130,12 @@
   - 「OK 亮」（`ss.lit`，全自動／半自動共用）：文字 NFKC、去掉非文字字元、轉大寫後「OK 開頭且總長 ≤4」（`ss.ok_like`：亮著的 OK 右邊常疊回合數紅圈，OCR 讀成 OK3／OKE／OK！／OK®／OK12）；y 落在 `ok_y` 上下各放寬 `OK_PAD_Y`＝0.008；x 離該格 < `x_tol`。「ON？」這類沒有真實截圖的讀法不收。
   - 文字沒認出時再看圖（`ss.ok_pixel`，2026-12-11）：紅圈壓在 K 上，OCR 會讀成「ONO」「O1」「ON®」「ON2」「◎1」、只讀到紅圈數字或什麼都沒讀到，文字規則不放寬（「O 開頭」會碰到只有倒數紅圈的卡）。改看 `dev.last_png`（items 就是從這張讀的）：這一格 `ss.x` 往左 0.06～往右 0.08、`ok_y` 上緣往上 0.03～下緣往下 0.02，縮放成遊戲寬 750、取綠色通道，和白字 OK、黃字 OK 兩張樣板（ss.py 內嵌的 0～9 灰階）做正規化相關，最高分 ≥ `OK_PIX_MIN`＝0.63 算亮。量測：`tools/fixtures`＋`recordings`＋`.debug_captures/bond` 6312 張（iPhone 7／8、iPad、主手機）25248 格，只有倒數紅圈／GO／其他畫面最高 0.561、亮的 OK（白字＋紅圈、黃字星形底、變暗、紅色濾鏡）最低 0.690；整批存成 JPG q85、iPhone 750 圖縮成 375 再存 JPG，判斷都沒有改變（最高 0.583／最低 0.686）。沒有截圖（替身、`last_png` 空）只看文字。靠圖形才亮時點擊日誌寫「文字沒認出，OK 圖形比對 0.xx」，沒亮日誌附分數與門檻。測試：`tools/test_ss_all.py` ⑦（`tools/fixtures/ss_1211/` 逐格看圖標的真實畫面）。
   - 想放卻沒找到亮的格（`want()` 成立）：`auto` 經 `log` 寫一行，列出 SS 列像 OK 的字和這一格範圍內的字（各附 x,y），不會靜靜不放；沒量過的裝置也寫一行。半自動 `lit_tap` 不寫。
-  - 來源：main16pm 是 farm_373 實測值；iPhone 7／8、iPad 是 2026-12-07 由 fixture 的 OCR 量的（見 `devices.py` 註解）。iPhone 7 只有 1 張實圖，沿用 iPhone 8 的值。三台的點擊位置尚未實機驗證。
+  - 來源：main16pm 是 farm_373 實測值；iPhone 7／8、iPad 是 2026-12-07 由 fixture 的 OCR 量的（見 `devices.py` 註解）。iPhone 7（已退役）只有 1 張實圖，沿用 iPhone 8 的值。iPhone XS 沿用 main16pm 的位置，2026-12-16 四格都實點有效（`tools/fixtures/xs_1216/ss_slot*`）；iPhone 8、iPad 2026-12-22 各實機點過第 1 格，其他格沒有逐格驗。
   - `x_tol`：OK 框中心離該格 x 的容許距離，預設 0.10；四台都取 0.035，擋掉 x≈0.50 的對話框 OK。main16pm 是 2026-12-11 由 fixture OCR 量的：卡片 OK 19 張 45 個離該格 x 最大 0.0177（中位數 0.0109，全部偏左），x 0.50 離第 3 格 0.06（舊的 0.10 會誤認）。
   - 同一回合重拉不重複點：這顆這一回合已點過 SS，因為沒射出去而重拉時不再點（`ss.repeat`；再點可能取消已啟動的 SS，沒實機驗證）。「同一回合」的邊界和各腳本的重拉判斷相同：loop 的 `fired_slot`、連線的 `shot_slot`、刷羈絆的 `mem["shot_slot"]`，確定輪到別顆時清掉。
   - BOSS 戰判定 `ss.want`／`ss.ss_boss`（`loop.ss_boss` 是同一個）：畫面 OCR 有 "BOSS" → 是；否則看上方大血條的條種（`boss_hp.label`，不看填色），只有 BOSS 條算，ENEMY 條（中頭目波）、沒有大血條、被蓋住都不算；沒有截圖或該台不在 `boss_hp.LABEL_DEVS` 才看 smart targets 的 `boss=True`。每張圖重新看，不沿用同一波的結果。OK 亮了但不是 BOSS 戰會寫一行日誌（同一輪同一格一次）。
 - **敵人攻擊倒數**（`ms/battle/countdown.py`）：`attach_countdowns(a, targets)` 就地寫入每隻敵人的 `cd`（認不出是 None）、`cds`、`urgent`（cd==1）。
-  - 顏色：紅＝1、黃＝2、青＝3 以上（兩位數只收 10～19）。只在 iPhone 7／8 驗證過；測試 `tools/test_countdown.py`，圖在 `tools/fixtures/countdown/`。
+  - 顏色：紅＝1、黃＝2、青＝3 以上（兩位數只收 10～19）。只在 iPhone 7／8 驗證過，iPhone XS、主手機、iPad 沒有驗；測試 `tools/test_countdown.py`，圖在 `tools/fixtures/countdown/`。
   - `plan_smart` 對倒數 1 的非 BOSS 怪呼叫 `smart.mark_threats` 設 `weight=2.5`（`THREAT_W`），`planner.plan` 把 `e["weight"]` 乘進該敵人的權重；不影響撞兩隊友那層。
   - 已知限制：數字被球或畫面邊緣擋住就看不到（cd 可能是較大的值）；血條被蓋住的小怪沒有 cd；兩位數的 1 被擋住時 13 會讀成 3。
 - **連線 smart**：`farm_coop.py` 傳 `smart=`（`SM.plan_smart(dev, tgt, turn, balls, "", "")`），account、helper 為空字串，球型走關卡 `route.kinds[turn-1]`；SS 照上面「SS」規則放（2026-12-11 起）。
@@ -260,7 +262,7 @@
   2. 量傷害：出手前 vs 停球後、敵人還沒動的那一刻（loop 的 end 時刻＝四張卡都回原位，和 `shot_log.settled` 同一張畫面，`measure="end"`）；沒有 end（例如已經輪到別人）就用下一次決策的出手前畫面（`measure="next_turn"`）。
      - 進入下一波、`damage()=layer_change`、停球後畫面完全沒有大血條（`cleared=True`，友情打光一段時都是這樣）、停球後 BOSS 條還在但這一段整條黑（`layer=None`，`via=emptied`）→ 有效。
      - `damage()=ok`：`drop ≥ boss_hp.FRIEND_EFFECTIVE_DROP`（0.216，**暫定**，友情部分扣血 n=0）→ 有效，否則效果差；但出手前剩血已低於門檻時沒打光就量不出夠不夠力 → 未知（照未知規則補試）；這時完全沒扣（`drop ≤ boss_hp.TOL`＝沒碰到 BOSS）仍算效果差。end 已量到、不是 cleared 的結論，之後夾了別的出手也照用。
-     - 血條被擋、讀不到、試打那發放了 SS、中間夾了別的出手 → 未知（不當零傷）。`boss_hp` 驗證過 iPhone 7／8、iPad、main16pm（main16pm 只有離線真圖，沒有實機試打）；其他裝置讀值一律 None ⇒ 等於不試。
+     - 血條被擋、讀不到、試打那發放了 SS、中間夾了別的出手 → 未知（不當零傷）。`boss_hp` 驗證過 iPhone 7／8、iPad、main16pm（main16pm 只有離線真圖，沒有實機試打）；iPhone XS 不在 `boss_hp.VERIFIED`，讀值一律 None ⇒ 等於不試（XS 只開放看條種 BOSS／ENEMY 給 SS 用：`boss_hp.LABEL_DEVS`）。
      - 防畫面變暗誤判：end 量到 cleared 的，下一次決策若同一波又讀到**同一個層色**，改用那一張重算。
   3. 有效 → 本波有合理友情就繼續用（`phase="follow"`），沒有就 smart；效果差 → 本波照一般 smart、不再試；未知 → 本波最多補試 1 次（共 2 發），之後照一般 smart。同一顆球重拉不重算：loop 以 `fired_slot` 判重拉，中間夾了認不出輪到誰的畫面時 `eyes.turn_id` 會變，所以「同一顆球、之後沒再拉過（`mem["shots"]` 沒變）」也當重拉——回同一發試打（不放 SS）、不量，之前（例如球還沒飛時誤判 all_down）量到的作廢。沿用快取角度前一定核對球還在出手位置（每軸 ≤ `eyes.STILL` 0.012，和 `eyes.still` 判沒動同一個值），球動過就用這一張量、重新決策（紅線 5）。
 - **紀錄**：每發 `shots.jsonl` 多 `friend={wave, phase: trial|follow|skip, trial_n, before, layer, after, drop, result, reason, measure, ss, last}`（只在範圍內的 BOSS 波）；日誌寫試打、量到的結果與切換原因。

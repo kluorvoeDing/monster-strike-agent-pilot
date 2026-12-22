@@ -331,7 +331,7 @@ check("iPad+1 啟動失敗：close(release=False) 一次", (clear(e), StClient.m
 e, _ = run("init", [LOCK], keep=None)
 check("iPad 沒設、啟動失敗：和原本一樣不另外 close", (e is not None, StClient.made.closed), (True, []))
 e, _ = run("init", [LOCK], name="main16pm")
-check("主手機+1 啟動失敗：和原本一樣不另外 close", (e is not None, StClient.made.closed), (True, []))
+check("主手機+1 啟動失敗：釋放並收掉子行程，不留下背景重試（2026-12-22）", (e is not None, StClient.made.closed), (True, [True]))
 
 
 # 小修 D：收尾時一行寫狀態查詢的次數與中位耗時

@@ -96,6 +96,18 @@
   .bd-info .acc { flex: none; color: var(--muted); }
   .bd-info .age { flex: none; margin-left: auto; font-size: 11px; color: var(--faint); font-variant-numeric: tabular-nums; }
   .bd-info .acc:empty { display: none; }
+  /* 主手機、iPad 的連接／關閉（2026-12-22）：上排狀態、下排按鈕，兩張卡同高 */
+  .ph { display: flex; flex-direction: column; gap: 8px; margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line); min-width: 0; }
+  .ph-txt { margin: 0; min-height: 34px; font-size: 12px; line-height: 17px; color: var(--muted); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+  .ph-txt.on { color: var(--green); }
+  .ph-txt.wait { color: var(--yellow); font-weight: 600; }
+  .ph-txt.bad { color: var(--red); -webkit-line-clamp: 6; }      /* 失敗原因要看得完；按鈕貼齊卡片底部 */
+  .ph-cert { font-size: 11px; line-height: 16px; color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ph-cert.low { color: var(--yellow); font-weight: 600; }
+  .ph-btns { display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; }
+  .ph-btns .btn { padding: 0 4px; white-space: nowrap; }
+  .ph-btns .btn[hidden] { display: none; }
+  @media (max-width: 699px) { .ph-btns .btn { height: 36px; } }
   .hud span:has(#hudAngle:empty) { display: none; }
   .bd-head { display: flex; align-items: baseline; gap: 6px 14px; flex-wrap: wrap; margin-bottom: 10px; }
   .bd-head h3 { margin: 0; font-size: 13px; color: var(--ink); }
@@ -1054,7 +1066,7 @@
             <div class="ev-row" id="aimSlotRow" hidden><span class="lbl" id="aimSlotLbl">目標格</span>
               <span class="seg" id="aimSlots"><button data-n="1">1</button><button data-n="2">2</button><button data-n="3">3</button><button data-n="4">4</button></span>
               <small class="muted" id="aimSlotNote"></small></div>
-            <div class="ev-row" title="2026-12-11 起聚能的總按壓時間由每台裝置設定（ms/core/devices.py 的 GAUGE；iPhone 7／8 傳 480＝實際約 490、主手機／iPad 30＋455），每一發放手後看 FANTASTIC 記成功／失敗，關卡的 shot_ms 不再影響聚能"><span class="lbl">聚能時間</span>
+            <div class="ev-row" title="2026-12-11 起聚能的總按壓時間由每台裝置設定（ms/core/devices.py 的 GAUGE；iPhone 8 傳 480＝實際約 490、XS 傳 416、主手機／iPad 30＋455），每一發放手後看 FANTASTIC 記成功／失敗，關卡的 shot_ms 不再影響聚能"><span class="lbl">聚能時間</span>
               <input type="range" id="evShotMs" min="100" max="900" step="10" aria-label="聚能時間" hidden><b class="ev-ms" id="evShotMsOut">每台自動 約 485 ms</b>
               <small class="muted">每發看 FANTASTIC 記成敗</small></div>
             <div class="ev-row ss-row"><span class="lbl">自動 SS</span>
@@ -1514,6 +1526,7 @@ let starting = false;
 async function startRun(keep) {
     const acc = $('batAcc').hidden ? '' : $('batAcc').value;
     const coop = coopOn() ? {host: coopHostNow(), accounts: {iphone8: $('coopAcc8').value, iphonexs: $('coopAccXS').value}, dry: $('coopDry').checked, main: coopN() === 4, two: coopN() === 2} : null;
+    if (batDev === 'main16pm' && !coopOn() && (phS.main16pm || {}).state !== 'connected') toast('先連接主手機，請解鎖並看著手機', 6000);
     const d = await post('/api/battle/start', {stage: batStage, device: batDev, runs, account: acc, semi: scen === 'semi', ...(coop && {coop}), ...(keep && {keep_phone_save: true})});
     if (!d.ok) { toast((d.msg || '無法開始') + (keep ? '（「沿用手機存檔」已關掉，要用請重新勾）' : '')); return; }
     if (coop) { toast(coop.dry ? '連線演練：全員進房就取消' : `${coopN()} 台連線開始打 ${runs} 場`); return; }
@@ -1888,7 +1901,7 @@ function paintTactics() {
   const noBoss = !(((selMeta() || {}).guide || {}).boss);
   $('routeNote').textContent = '點球號切換貫通／反射，換隊伍要重設。' + (noBoss ? '這關只算小怪。' : '');
   // 技術細節（哪幾台量過牆、哪種已實測）留在 hover
-  $('routeNote').title = 'iPhone 7／8 單人和連線都能用；主手機和 iPad 還沒量過牆，會改撞最近隊友並寫進日誌。貫通型的反彈路線已實測；反射型和停球位置還沒驗證。'
+  $('routeNote').title = '四台都量過牆的位置，單人和連線都能用。貫通型的反彈路線已實測；反射型和停球位置還沒驗證。'
     + (noBoss ? '這一關還沒有 BOSS 位置，只會算小怪。' : '');
   const r = $('evShotMs');
   r.value = u.shot_ms || 440;     // 聚能改由裝置設定：滑桿隱藏、沒有 onchange，不會再改 shot_ms（欄位留給舊關卡檔相容）
@@ -1909,11 +1922,11 @@ function paintTactics() {
   const pauseHint = tacticsPausedEdit(ev) ? '暫停中可以調整，下一場生效（正在打的這場不變）。' : '';
   $('evPauseNote').textContent = pauseHint; $('evPauseNote').hidden = !pauseHint;
   $('evTogNote').textContent = pauseHint + (coopOn() ? '道具只有房主生效。' : batDev === 'main16pm' ? '' : '道具只有主手機會調。');
-  $('evTogNote').title = coopOn() ? '寶箱+2、HP−10% 僅房主生效：主手機、iPhone 7／8 當房主會調（iPhone 每個道具每場最多點 1 次）；iPad 當房主照遊戲裡現在的選擇；體力罐照上面的開關'
+  $('evTogNote').title = coopOn() ? '寶箱+2、HP−10% 僅房主生效：主手機、iPhone 8／XS 當房主會調（iPhone 8／XS 每個道具每場最多點 1 次）；iPad 當房主照遊戲裡現在的選擇；體力罐照上面的開關'
     : batDev === 'main16pm' ? '' : '其他台照遊戲裡現在的選擇';
   const ssKnown = coopOn() || ['main16pm', 'iphone8', 'iphonexs', 'ipad'].includes(batDev);
   $('evSSNote').textContent = !ssKnown ? '這台不會放 SS' : ssm === 'off' ? '不自動放 SS' : ssm === 'stage2' ? '只在黃字 OK／單段滿階時放' : 'BOSS 戰 SS 好了就放';
-  $('evSSNote').title = coopOn() ? '連線也放；iPhone 7／8、iPad 的 SS 位置是量測值，點擊位置還沒實機點過' : batDev === 'main16pm' ? '' : ssKnown ? '這台的 SS 位置是量測值，點擊位置還沒實機點過' : '這台還沒量過 SS 的位置，開了也不會放';
+  $('evSSNote').title = coopOn() ? '連線也放；iPhone 8／XS、iPad 的 SS 位置是量測值，點擊位置還沒實機點過' : batDev === 'main16pm' ? '' : ssKnown ? '這台的 SS 位置是量測值，點擊位置還沒實機點過' : '這台還沒量過 SS 的位置，開了也不會放';
 }
 document.querySelectorAll('#aimSeg button').forEach(b => b.onclick = () => setAim({aim: b.dataset.a}));
 document.querySelectorAll('#routeFocus button').forEach(b => b.onclick = () => setAim({route: {focus: b.dataset.f, kinds: (uni().route || {}).kinds || ['', '', '', '']}}));
@@ -3383,6 +3396,59 @@ async function bdOpts(body) {
   document.getElementById('bdMsg').textContent = r.ok ? '' : (r.msg || '');
   bdRender.gkey = null; bdPoll();
 }
+/* 主手機、iPad 的連接／關閉／續簽：狀態來自 /api/phones；連接在伺服器背景跑，這裡只顯示進度 */
+let phS = {}, phAsk = {}, phSay = '';
+const PH_API = {'連接': 'connect', '關閉': 'disconnect', '續簽': 'renew'}, PH_NAME = {main16pm: '主手機', ipad: 'iPad'};
+async function phPoll() {
+  try { phS = (await (await fetch('/api/phones')).json()).phones || {}; } catch (e) { return; }
+  phPaint();
+  // 不在每日頁時，連接的進度用提示顯示（例如在戰鬥頁按開始，會先連主手機）
+  const m = phS.main16pm || {}, say = m.job && m.job !== '關閉' ? `主手機：${m.text}` : '';
+  if (say && say !== phSay && document.getElementById('pane-bond').hidden) toast(say, 6000);
+  phSay = say;
+}
+function phPaint() {
+  Object.entries(phS).forEach(([n, s]) => {
+    const card = document.getElementById('bdDev-' + n);
+    if (!card) return;
+    let el = card.querySelector('.ph');
+    if (!el) {
+      el = document.createElement('div'); el.className = 'ph';
+      el.innerHTML = '<p class="ph-txt" role="status" aria-live="polite"></p><span class="ph-cert"></span><div class="ph-btns"></div>';
+      Object.keys(PH_API).forEach(k => { const b = document.createElement('button'); b.type = 'button'; b.className = 'btn sm'; b.dataset.k = k; b.onclick = () => phGo(n, k); el.lastChild.appendChild(b); });
+      card.appendChild(el);
+    }
+    const h = s.cert_left_h, low = h != null && h < 48, job = s.job, on = s.state === 'connected', ask = phAsk[n];
+    const fail = !job && !on && s.last && !s.last.ok ? s.last.msg : '';
+    const t = el.querySelector('.ph-txt');
+    t.textContent = t.title = ask ? ask.text : job === '關閉' ? '關閉中…' : fail || s.text;
+    t.className = 'ph-txt' + (ask || job || s.state === 'connecting' || s.state === 'need_unlock' ? ' wait' : on ? ' on' : fail || s.state === 'error' || s.state === 'expired' ? ' bad' : '');
+    const c = el.querySelector('.ph-cert');
+    c.textContent = h == null ? '簽署查不到' : h <= 0 ? '簽署已過期' : h < 48 ? `簽署剩 ${Math.floor(h)} 小時` : `簽署剩 ${Math.floor(h / 24)} 天`;
+    c.classList.toggle('low', low);
+    const busy = !!job || s.state === 'connecting' || s.state === 'need_unlock';
+    const show = {'連接': !on && !busy, '關閉': on || busy || s.state === 'error' && s.supervisor === 'on', '續簽': low && !job};
+    el.querySelectorAll('.btn').forEach(b => {
+      const k = b.dataset.k;
+      b.hidden = !show[k];
+      b.disabled = job === '關閉' || (job === '續簽' && k !== '關閉');
+      b.textContent = ask && ask.k === k ? '再按一次' : k;
+      b.classList.toggle('primary', k === '連接');
+      b.classList.toggle('danger', !!ask && ask.k === k);
+      b.setAttribute('aria-label', `${PH_NAME[n]}：${b.textContent}${ask && ask.k === k ? k : ''}`);
+    });
+  });
+}
+async function phGo(n, k) {
+  const ask = phAsk[n], sure = !!ask && ask.k === k;
+  if (ask) { clearTimeout(ask.t); delete phAsk[n]; }
+  if (k === '關閉' && phS[n]) { phS[n] = {...phS[n], job: sure || n !== 'ipad' ? '關閉' : phS[n].job}; phPaint(); }
+  let r;
+  try { r = await post('/api/phone/' + PH_API[k], {name: n, ...(sure && {confirm: true})}); } catch (e) { r = {ok: false, msg: '連不上指揮艙'}; }
+  if (r.ask) phAsk[n] = {k, text: r.ask, t: setTimeout(() => { delete phAsk[n]; phPaint(); }, 6000)};      // App 不支援 confirm()：6 秒內再按一次
+  else if (!r.ok || k !== '關閉') toast(r.msg || '失敗', r.ok ? 2500 : 5000);
+  phPoll();
+}
 /* 刷羈絆帳號點選：全部 A、B 帳號；有資格又沒點掉的用刷羈絆紀錄的狀態，點掉的 skip、沒資格的 na */
 function bdPoolRows(s) {
   const plan = Object.fromEntries((s.accounts || []).map(a => [a.path, a]));
@@ -3548,7 +3614,8 @@ async function trStop() {
   setTimeout(() => { document.getElementById('trMsg').textContent = ''; bdPoll(); }, 3000);
 }
 trNote();
-bdPoll();
+bdPoll().then(phPoll);
+setInterval(() => { if (!document.hidden || Object.values(phS).some(s => s.job)) phPoll(); }, 2500);
 setInterval(() => { if (document.getElementById('pane-bond').hidden) bdPoll(); }, 30000);   // 不在每日頁時也更新通知
 setInterval(() => {
   if (!document.getElementById('pane-bond').hidden || (bdLast && (bdLast.running || (bdLast.training || {}).running))) bdPoll();

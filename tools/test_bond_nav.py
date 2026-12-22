@@ -366,13 +366,14 @@ FB.STOP.clear()
 
 # --- 停止分兩種：危險畫面全部停；小帳一般問題只算這個帳號失敗（2026-11-05 晚：一個帳號出事就全部停，要手動重開） ---
 _ts = [{"text": "選擇隊伍", "x": 0.5, "y": 0.1}, {"text": "出擊", "x": 0.5, "y": 0.8}]   # 手動重建：不是從時之間進來的選擇隊伍
-for role, want_stop in (("small", False), ("main", True)):
+_enh = [{"text": "素材自動選擇", "x": 0.3, "y": 0.8}, {"text": "開始強化", "x": 0.5, "y": 0.9}]             # 手動重建：誤入怪物箱強化頁（誰看到都停、非危險）
+for role, want_stop in (("small", False), ("main", False), ("host", True)):       # 主帳只退出自己（2026-12-22，見 test_bond_nomain）
     FB.STOP.clear()
     try:
-        FB.play_round(FakeDev([_ts] * 3), role, [2])
+        FB.play_round(FakeDev([_enh if role == "host" else _ts] * 3), role, [2])
     except FB.RoundFailed:
         pass
-    check(f"一般停止：{role} -> {'全部停' if want_stop else '只算這個帳號失敗'}", FB.STOP.is_set() == want_stop, str(FB.STOP.is_set()))
+    check(f"一般停止：{role} -> {'全部停' if want_stop else '不停整輪'}", FB.STOP.is_set() == want_stop, str(FB.STOP.is_set()))
 FB.STOP.clear()
 try:
     FB.play_round(FakeDev([load("ipad", 16)] * 3), "small", [2])

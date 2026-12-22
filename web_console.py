@@ -15,6 +15,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlencode, urlparse
 
 from ms.battle import skills as SK          # 球能力代碼（關卡檔 route.skills；唯一的常數表）
+from ms.core import phone_link as PL          # 主手機、iPad 的連接／關閉／續簽
 from ms.battle import ss_mode as SSMODE     # 自動 SS 三段（off／stage1／stage2）的正規化
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -621,14 +622,22 @@ def ipad_blocked(st: Optional[Dict[str, Any]]) -> str:
     if st.get("reconnecting") or st.get("warming"):
         return "iPad 還在連線中，這次沒有開始；等連好再按一次"
     if kept_state(st) == "stop":
-        return "iPad 已釋放，這次沒有開始；重新連線可能要輸入密碼，所以不自動重連，先在 iPad 旁邊連好"
+        return "iPad 已釋放，這次沒有開始；人在 iPad 旁邊時，先按 iPad 的「連接」"
     return "iPad 暫時讀不到畫面、不能操作，這次沒有開始；等幾秒再按一次"
+
+
+class NeedMain(Exception):
+    """這個任務要用主手機，要先連接（按開始視同要連接一次）。"""
+
+
+_main_ready = threading.local()       # ok＝這個請求已經把主手機連好了
 
 
 def launch_env(devs: List[str]) -> Tuple[Optional[Dict[str, str]], str]:
     """啟動腳本要帶的環境變數 → (env, 不能開始的原因)；devs＝這次會用到的裝置。啟動腳本都要用這個。
     一律帶 MS_KEEP_IPAD=1（只影響 iPad）。IPHONE_USE_OWNER 只有用到 iPad、而且有人握著（租約還有效）時才帶，讓腳本沿用同一個擁有者；
-    其他任務絕不帶：代打、舊刷關腳本直接用 iPhoneClient()，會拿它當主手機的擁有者。
+    只用主手機的任務帶 ms-bond：按「連接」時就是用它，代打、舊刷關腳本直接用 iPhoneClient()，不帶的話擁有者不同會被擋。
+    用到主手機、這個請求還沒連過 → 丟 NeedMain：do_POST 先連主手機，連上了再重跑一次。
     只沿用認得的擁有者（IPAD_OWNERS）；別人握著就不開始。擁有者不是秘密，腳本自己會把它寫進日誌（ms.core.devices）。"""
     env = {**os.environ, "MS_KEEP_IPAD": "1"}
     env.pop("IPHONE_USE_OWNER", None)
@@ -642,14 +651,147 @@ def launch_env(devs: List[str]) -> Tuple[Optional[Dict[str, str]], str]:
             if not IPAD_OWNERS.fullmatch(owner):
                 return None, "iPad 正被別的工作階段使用，這次沒有開始；等對方用完再按"
             env["IPHONE_USE_OWNER"] = owner
+    if PL.MAIN in devs:
+        if not getattr(_main_ready, "ok", False):
+            raise NeedMain()
+        if "ipad" not in devs:
+            env["IPHONE_USE_OWNER"] = PL.OWNER
     return env, ""
 
 
-def no_main_note(users: Dict[str, str]) -> str:
-    """刷羈絆沒有主手機也能刷（2026-12-22）：確定用不到主手機時先說一聲，不擋。實際有沒有主帳看 bond_status.json 的 with_main。"""
-    st = None if "main16pm" in users else phone_state("default")
-    why = f"正在跑{users['main16pm']}" if "main16pm" in users else "離線" if st and not st["drivable"] and phone_offline(st) else ""
-    return f"主手機{why}，這輪可能沒有主帳，其他裝置照常刷" if why else ""
+def main_for_bond(users: Dict[str, str]) -> str:
+    """刷羈絆沒有主手機也能刷（2026-12-22）：確定用不到主手機時先說一聲，不擋。實際有沒有主帳看 bond_status.json 的 with_main。
+    要不要主帳只看使用者有沒有按「連接」（PL.intent）：剛好能操作也不自己拿來用。"""
+    if PL.MAIN in users:
+        return f"主手機正在跑{users[PL.MAIN]}，這輪可能沒有主帳，其他裝置照常刷"
+    if not PL.intent(PL.MAIN):
+        return "主手機沒有連接，這輪沒有主帳；要主帳先按連接主手機"
+    st = phone_state("default")
+    return "主手機離線，這輪可能沒有主帳，其他裝置照常刷" if st and not st["drivable"] and phone_offline(st) else ""
+
+
+# ---------- 主手機、iPad 的連接／關閉（ms/core/phone_link.py；2026-12-22） ----------
+PHONE_LOG = os.path.join(DATA_DIR, "phone_link.log")
+PHONE_LOCK, PHONE_READ = threading.Lock(), threading.Lock()
+PHONE_JOBS: Dict[str, str] = {}                     # {裝置: 正在做什麼}：連接、續簽、關閉同時只做一件
+PHONE_LAST: Dict[str, Dict[str, Any]] = {}          # {裝置: 最近一次的結果 {ok, msg}}；按下一次才清掉
+_phones_cache: Dict[str, Any] = {"t": 0.0, "data": {}}
+WATCH_SECS = 5.0
+
+
+def phone_log(msg: str) -> None:
+    with open(PHONE_LOG, "a", encoding="utf-8") as f:
+        f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {msg}\n")
+
+
+def phones_state() -> Dict[str, Any]:
+    """兩台的狀態（留 2 秒：每個分頁都會問）。只讀狀態，不碰手機。"""
+    with PHONE_READ:                                 # 查狀態可能要幾秒：不佔 PHONE_LOCK，按鈕才不會卡住
+        if time.time() - _phones_cache["t"] > 2:
+            _phones_cache["t"] = time.time()         # 先記時間：查的途中有人按按鈕（t 設回 0）下次就會再查
+            _phones_cache["data"] = {n: PL.status(n) for n in PL.DEVICES}
+    with PHONE_LOCK:
+        return {n: {**s, "job": PHONE_JOBS.get(n, ""), "last": PHONE_LAST.get(n)} for n, s in _phones_cache["data"].items()}
+
+
+def phone_begin(name: str, what: str) -> str:
+    """要開始連接／續簽／關閉：同一台已經在做就回原因。關閉可以打斷連接。"""
+    with PHONE_LOCK:
+        now = PHONE_JOBS.get(name)
+        if now and not (what == "關閉" and now != "關閉"):
+            return f"{DEV_LABEL[name]}正在{now}，等它好"
+        PHONE_JOBS[name] = what
+        PHONE_LAST.pop(name, None)
+        _phones_cache["t"] = 0.0
+        return ""
+
+
+def phone_end(name: str, what: str, ok: bool, msg: str) -> None:
+    with PHONE_LOCK:
+        if PHONE_JOBS.get(name) == what:             # 連接途中被「關閉」接手：結果看關閉的
+            PHONE_JOBS.pop(name)
+            PHONE_LAST[name] = {"ok": ok, "msg": msg}
+        _phones_cache["t"] = 0.0
+
+
+def phone_do(name: str, what: str, fn: Callable[[], Tuple[bool, str]]) -> Tuple[bool, str]:
+    """做完並記下結果（呼叫前要先 phone_begin）。"""
+    ok, msg = False, f"{what}時出錯"
+    try:
+        ok, msg = fn()
+    except Exception as e:  # noqa: BLE001
+        phone_log(f"[{name}] {what}出錯：{type(e).__name__}: {e}")
+    finally:
+        phone_end(name, what, ok, msg)
+    return ok, msg
+
+
+def phone_action(what: str, data: Dict[str, Any]) -> Dict[str, Any]:
+    """連接／續簽／關閉按鈕。連接、續簽在背景跑（頁面看 /api/phones）；ask＝要使用者再按一次確認。"""
+    name = data.get("name")
+    if name not in PL.DEVICES:
+        return {"ok": False, "msg": "沒有這台裝置"}
+    since = PL.ticket(name)                          # 按下當下：之後有人按關閉，這次連接就作廢
+    label, use = DEV_LABEL[name], device_users().get(name)
+    sure = data.get("confirm") is True
+    if what == "關閉":
+        ask = [f"正在跑{use}，關閉會中斷"] if use else []
+        if not sure and not use and PL.holder(name):
+            ask.append("別的工作階段（例如 Claude）正在用，關閉會中斷")
+        if name == "ipad":
+            ask.append("下次連接要在 iPad 輸入密碼")
+        if ask and not sure:
+            return {"ok": False, "ask": "；".join(ask)}
+        err = phone_begin(name, what)
+        if err:
+            return {"ok": False, "msg": err}
+        ok, msg = phone_do(name, what, lambda: PL.disconnect(name, confirm=sure, log=phone_log))
+        return {"ok": ok, "msg": msg}
+    if use:
+        return {"ok": False, "msg": f"{label}正在跑{use}，等它結束再{what}"}
+    if what == "續簽" and not sure:
+        return {"ok": False, "ask": "續簽會先斷線，要在手機旁輸入密碼"}
+    err = phone_begin(name, what)
+    if err:
+        return {"ok": False, "msg": err}
+    fn = PL.renew if what == "續簽" else PL.connect
+    threading.Thread(target=phone_do, args=(name, what, lambda: fn(name, log=phone_log, since=since)), name=f"phone-{name}", daemon=True).start()
+    return {"ok": True, "msg": f"{label}{what}中，請看著手機解鎖"}
+
+
+def connect_main_for(seen: Dict[str, int], kinds: Tuple[str, ...]) -> str:
+    """只有主手機連好才能開始的任務：先連（可能要一兩分鐘）。連上回 ''，不然回原因。途中按停止就不連了。"""
+    since = PL.ticket(PL.MAIN)
+    stopped = lambda: any(STOPS.get(k, 0) != seen.get(k, 0) for k in kinds)
+    err = phone_begin(PL.MAIN, "連接")
+    if err:
+        return err + "再開始"
+    ok, msg = phone_do(PL.MAIN, "連接", lambda: PL.connect(PL.MAIN, log=phone_log, cancel=stopped, since=since))
+    return "" if ok else STOPPED_MSG if stopped() else f"主手機沒有連上，這次沒有開始：{msg}"
+
+
+def housekeeping() -> None:
+    """背景雜事，每分鐘看一次：每天一份本機備份（ms/core/backup.py；今天做過就馬上回來，不碰手機，失敗只寫它自己的日誌）。"""
+    from ms.core import backup
+    while True:
+        backup.run_if_due()
+        time.sleep(60)
+
+
+def watch_phones() -> None:
+    """看守：主手機連上後被強制關閉、拔線、或腳本用完放開 → 關掉自動重連（規則在 PL.watch_once）。"""
+    mem: Dict[str, float] = {}
+    while True:
+        time.sleep(WATCH_SECS)
+        try:
+            why = "" if PHONE_JOBS.get(PL.MAIN) else PL.watch_once(mem, phone_log)
+            if why:
+                phone_log(f"[{PL.MAIN}] {why}")
+                with PHONE_LOCK:
+                    PHONE_LAST.pop(PL.MAIN, None)
+                    _phones_cache["t"] = 0.0
+        except Exception as e:  # noqa: BLE001  看守不能因為一次讀檔失敗就停掉
+            phone_log(f"看守出錯：{type(e).__name__}: {e}")
 
 
 def smalls_blocked(smalls: List[str], users: Dict[str, str]) -> str:
@@ -2393,6 +2535,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             self._bond_shot(dev)
         elif p == "/api/bond/state":
             self._json(bond_state())
+        elif p == "/api/phones":
+            self._json({"phones": phones_state()})
         elif p == "/api/battle/state":
             self._json(battle_state())
         elif p == "/api/event/board.png":
@@ -2476,8 +2620,21 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "msg": err})
                 return
         if p.endswith("/start") or p == "/api/start_farm":
-            with START_LOCK:
-                self._post_action(p, raw, seen)
+            _main_ready.ok = False
+            try:
+                with START_LOCK:
+                    self._post_action(p, raw, seen)
+            except NeedMain:                   # 檢查都過了、還沒啟動任何東西：先連主手機（不佔 START_LOCK，別台照樣能開始）
+                why = connect_main_for(seen, {"/api/battle/start": ("event", "farm"), "/api/event/start": ("event",), "/api/start_farm": ("farm",)}.get(
+                    p, (p.split("/")[2],)))
+                if why:
+                    self._json({"ok": False, "msg": why})
+                    return
+                _main_ready.ok = True
+                with START_LOCK:
+                    self._post_action(p, raw, seen)
+            finally:
+                _main_ready.ok = False
         else:
             self._post_action(p, raw, seen)
 
@@ -2488,7 +2645,9 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         self._json({"ok": False, "msg": err} if err else {"ok": True, **extra})
 
     def _post_action(self, p: str, raw: str, seen: Dict[str, int]) -> None:
-        if p == "/api/config":
+        if p in ("/api/phone/connect", "/api/phone/renew", "/api/phone/disconnect"):
+            self._json(phone_action({"connect": "連接", "renew": "續簽", "disconnect": "關閉"}[p.rsplit("/", 1)[1]], json.loads(raw or "{}")))
+        elif p == "/api/config":
             data = json.loads(raw)
             cur_cfg = _read_json(CONFIG_PATH) if os.path.isfile(CONFIG_PATH) else {}
             for k, v in data.items():
@@ -2692,7 +2851,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             if err:
                 self._json({"ok": False, "msg": err})
                 return
-            note = no_main_note(users) if auto else ""
+            note = main_for_bond(users) if auto else ""
             if STOPS.get("bond", 0) != seen.get("bond", 0):
                 self._json({"ok": False, "msg": STOPPED_MSG})      # 先看一次：不啟動就不要解除暫停（launch_script 會再看一次）
                 return
@@ -2827,6 +2986,9 @@ class ConsoleHandler(BaseHTTPRequestHandler):
 def main():
     port = int(os.environ.get("MS_CONSOLE_PORT", "8765"))
     server = ThreadingHTTPServer(("127.0.0.1", port), ConsoleHandler)
+    if not PL.sandboxed():
+        threading.Thread(target=watch_phones, name="phone-watch", daemon=True).start()
+        threading.Thread(target=housekeeping, name="housekeeping", daemon=True).start()
     print(f"MS/PILOT console running at http://127.0.0.1:{port}", flush=True)
     server.serve_forever()
 

@@ -954,6 +954,7 @@ def quest_title(items: List[Item]) -> str:
 # 不會經過的關卡頁（左上標題）：看到就是走錯了。冒險分類、英雄神殿、選擇遊玩類型不在這裡
 WRONG_PAGE = re.compile(r"追憶書庫|選擇幫手|活動冒險|訓.{1,2}險|霸者之塔|禁忌之獄|未開之|破界星墓|守護獸之森|絕級淘汰賽|訓練場|遊技場|歷戰遺址|神獸聖域|天魔的孤城")
 WRONG_MAX = 3           # 同一場走錯關回主選單這麼多次還是錯：停
+WRONG_STUCK_S = 20.0    # 點了底部分頁還停在錯的頁面這麼久：再算一次
 
 
 def wrong_quest(items: List[Item], mem: Dict[str, Any], why: str) -> Action:
@@ -962,9 +963,9 @@ def wrong_quest(items: List[Item], mem: Dict[str, Any], why: str) -> Action:
     HOST_NAV["shortcut_bad"] = True
     mem["no_shortcut_n"] = 0
     mem.pop("quest_ok", None)
-    if time.time() - mem.get("wrong_t", 0) >= 4:        # 剛點過、畫面還沒換的不重複算
-        mem["wrong_n"] = mem.get("wrong_n", 0) + 1
-    mem["wrong_t"] = time.time()
+    if not mem.get("wrong_on") or time.time() - mem.get("wrong_t", 0) >= WRONG_STUCK_S:
+        # 回到主選單之前只算一次（剛點過、畫面還沒換）；一直回不去，每 WRONG_STUCK_S 秒再算一次
+        mem["wrong_n"], mem["wrong_t"], mem["wrong_on"] = mem.get("wrong_n", 0) + 1, time.time(), True
     if mem["wrong_n"] > WRONG_MAX:
         return stop(f"{why}：回主選單改走冒險 {WRONG_MAX} 次還是走不到時之間 壹，停止")
     hm = find(items, "主選單", y0=0.90)
@@ -1030,14 +1031,15 @@ def host_nav_step(items: List[Item], mem: Dict[str, Any]) -> Optional[Action]:
 
 # ---------- 房主（iPad 副帳） ----------
 # 房間裡 1P～4P 四列的位置：(第 1 列標籤的 y, 列距)。由 tools/fixtures 的房間真圖量（iPad 橫放、直放相同；列距都約 128.6 u）
-LOBBY_ROWS = {"ipad": (0.281, 0.1000), "iphone8": (0.307, 0.0964), "iphone7": (0.307, 0.0964), "main16pm": (0.327, 0.0795)}
+LOBBY_ROWS = {"ipad": (0.281, 0.1000), "iphone8": (0.307, 0.0964), "iphone7": (0.307, 0.0964), "main16pm": (0.327, 0.0795),
+              "iphonexs": (0.327, 0.0793)}     # XS：12/22 實機房間圖 live1222/iphonexs_lobby4p
 
 
 def lobby_joined(items: List[Item], dev: Optional[str]) -> int:
     """房間裡加入了幾個人（不含房主那一列）。每一列有「nP」標籤或玩家名字就算有人（取聯集）；空的列寫「參加者受理中」。
     標籤的號碼是加入順序、不是第幾列（真圖有 3P 在第 4 列），所以用位置分列。什麼都沒讀到的列不算有人。
     2026-12-22 iPad 直放綠色「3P」讀不到，只數標籤會少算。dev 沒有列位置（LOBBY_ROWS）就照舊只數標籤。"""
-    is_label = lambda i: bool(re.fullmatch(r"[2-4Z]P", norm(i["text"]).upper()))
+    is_label = lambda i: i["x"] < 0.2 and bool(re.fullmatch(r"[2-4Z]P", norm(i["text"]).upper()))
     if (dev or "") not in LOBBY_ROWS:
         return sum(1 for i in items if is_label(i))
     y1, step = LOBBY_ROWS[dev or ""]
@@ -1047,7 +1049,7 @@ def lobby_joined(items: List[Item], dev: Optional[str]) -> int:
         row = [i for i in items if y - 0.25 * step <= i["y"] <= y + 0.30 * step]      # 標籤 +0、名字 +0.012 上下；稱號和下一列不在內
         # 名字靠左（中心 x ≤0.54）；「參加者受理中」在 0.57～0.61，讀錯幾個字也認得（6 個字對到 3 個）
         name = any(0.25 <= i["x"] <= 0.56 and len(norm(i["text"])) >= 2 and sum(c in norm(i["text"]) for c in "參参加者受理中") < 3
-                   for i in row)
+                   and not re.search(r"最終確認|將以目前|確定要", norm(i["text"])) for i in row)      # 最終確認框蓋在第 3、4 列上
         n += name or any(is_label(i) for i in row)
     return n
 
@@ -1060,6 +1062,7 @@ def host_step(screen: str, items: List[Item], mem: Dict[str, Any], expected_join
         return tap((0.5, 0.55), "標題畫面：點一下開始")
     if screen == "home":
         mem.pop("quest_ok", None)
+        mem.pop("wrong_on", None)
         if mem.get("finished"):
             return {"kind": "done", "why": "打完回到主選單"}
         if mem.get("battled"):

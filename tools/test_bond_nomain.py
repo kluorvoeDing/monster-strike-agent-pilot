@@ -13,6 +13,7 @@ os.environ["MS_ORB_LEDGER"], os.environ["MS_RANK_FILE"] = os.path.join(TMP, "orb
 import datetime
 import json
 import sys
+import threading
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -128,12 +129,30 @@ WARM = {"drivable": False, "warming": True, "device_state": "reconnecting"}
 LOCK = {"drivable": False, "setup_phase": "lock-wait", "device_state": "blocked"}
 clock = [1000.0]
 real_sleep, real_time = time.sleep, time.time
+ME = threading.get_ident()
+
+
+# 假時鐘只給主執行緒用：前面跑過 main() 的 watchdog 執行緒還在背景睡，它們也撥的話時間會亂跳（Mac 忙的時候逾時測試偶發失敗，2026-12-22）
+def fake_sleep(s):
+    if threading.get_ident() != ME:
+        return real_sleep(s)
+    clock[0] += s
+
+
+def fake_now():
+    return clock[0] if threading.get_ident() == ME else real_time()
+
+
+def fake_tick():
+    if threading.get_ident() == ME:
+        clock[0] += 0.01
+    return fake_now()
 
 
 def try_main(states):
     c = Client(states)
     t0, msg = clock[0], ""
-    time.sleep, time.time = (lambda s: clock.__setitem__(0, clock[0] + s)), (lambda: clock[0])
+    time.sleep, time.time = fake_sleep, fake_now
     try:
         D.wait_main(c, LOGS.append)
     except D.MainNotReady as e:
@@ -153,9 +172,9 @@ check("主手機已釋放 -> 重連一次就連上", m == "" and n == 1, (m, n, 
 m, n, s = try_main([REL])
 check("主手機已釋放、連不回來 -> 最多重連 1 次、60 秒左右放棄", m and n == 1 and s <= 66, (m, n, s))
 m, n, s = try_main([REL, WARM, OFF])
-check("重連後變離線 -> 不等滿、不再重連", m and n == 1 and s < 30, (m, n, s))
+check("重連後變離線 -> 看 20 秒還是離線就放棄、不再重連", m and n == 1 and 15 <= s < 35, (m, n, s))
 m, n, s = try_main([LOCK])
-check("主手機要密碼 -> 等一下，之後放棄，原因寫解鎖", "解鎖" in m and n == 0 and s <= 66, (m, n, s))
+check("主手機要密碼 -> 等到總上限（約 150 秒）才放棄，原因寫解鎖", "解鎖" in m and n == 0 and 140 <= s <= 156, (m, n, s))
 m, n, s = try_main([LOCK, LOCK, READY])
 check("主手機等的時候解鎖了 -> 照常用", m == "", (m, n, s))
 m, n, s = try_main([dict(READY, owner="mcp-1", owner_lease_remaining_secs=500)])
@@ -169,7 +188,8 @@ class Dev:
     can_switch = cheap_look = False
     def __init__(self, name, app="怪物彈珠"):
         self.name, self.app, self.closed, self.guard_app = name, app, 0, False
-    def front_app(self):
+    def front_app(self, reconnect=True):
+        self.asked = getattr(self, "asked", []) + [reconnect]
         return self.app
     def close(self):
         self.closed += 1
@@ -222,6 +242,7 @@ for name, md in (("離線", D.MainNotReady("主手機沒有接上")), ("被別�
     check(f"主手機{name}：開過的裝置都有關", all(d.closed == 1 for d in op.values()), {k: d.closed for k, d in op.items()})
 ran, op = start(Dev("main16pm"))
 st = json.load(open(FB.STATUS))
+check("主手機在：打開前景檢查；開起來時查前景不會再重連", op["main16pm"].guard_app is True and set(op["main16pm"].asked) == {False}, op["main16pm"].asked)
 check("主手機在：照舊加入、with_main＝True", {r[0] for r in ran} == {"small", "host", "main"} and st.get("with_main") is True and not FB.NO_MAIN.is_set(), (ran, st))
 ran, op = start(Dev("main16pm"), ipad=False)
 check("iPad 開不起來：不跑（房主一定要）", not ran and op.get("main16pm") is None, (ran, list(op)))
@@ -466,7 +487,20 @@ check("設定 aim＝nearest：舊瞄準（最近隊友、160 ms、不聚能）",
 json.dump({"mode": "auto"}, open(FB.CONFIG, "w"))
 d, items, e = table("iphone8", "152")
 p_, _ = FB.aim_pick(d, 1, e.ready(0.0, FB.AIM_FRESH_S, False), [], "smart")
-check("智慧戰術的線碰不到隊友 -> 改瞄最近隊友（一定觸發友情）", p_["kind"] == "ally" and "碰不到隊友" in p_["fallback"], p_)
+check("撞不到兩個隊友 -> 改瞄最近隊友（一定觸發友情）", p_["kind"] == "ally" and "撞兩個隊友" in p_["fallback"], p_)
+# combo_only：刷羈絆只要「撞兩個隊友」，找不到就不往下算清怪／打 BOSS 線（那些線碰不到隊友，本來就會丟掉）
+from ms.battle import planner as RP  # noqa: E402
+calls, rp = [], RP.plan
+RP.plan = lambda *a, **k: calls.append(1) or rp(*a, **k)
+bl = e.ready(0.0, FB.AIM_FRESH_S, False)
+FB.aim_pick(d, 1, bl, [], "smart")
+check("　刷羈絆：找不到就停，沒有再跑模擬", not calls, len(calls))
+full, _ = FB.SM.plan_smart(d, FB.BOND_STAGE, 1, bl)
+check("　平常（單人、連線）預設照舊往下算", calls and full and full["mode"] == "clear_balance", (len(calls), full and full["mode"]))
+RP.plan = rp
+import inspect  # noqa: E402
+check("　參數預設關閉、只有刷羈絆打開", all(inspect.signature(f).parameters["combo_only"].default is False for f in (FB.SM.decide, FB.SM.plan_smart))
+      and not any("combo_only" in open(os.path.join(ROOT, f), encoding="utf-8").read() for f in ("ms/battle/loop.py", "farm_coop.py", "farm_event.py", "farm_training.py")))
 real_ps = FB.SM.plan_smart
 FB.SM.plan_smart = lambda *a, **k: 1 / 0
 d, items, e = table("ipad", "084")
@@ -509,6 +543,517 @@ open(FB.STOPFILE, "w").close()
 os.utime(FB.STOPFILE, (FB.T_START - 60,) * 2)
 ran, op = start(Dev("main16pm"))
 check("上一輪留下的停止檔：刪掉、照常開始", {r[0] for r in ran} == {"small", "host", "main"} and not os.path.exists(FB.STOPFILE), ran)
+
+# ======================================================================= F. 主手機重連、中途失敗（2026-12-22 第二批）
+class Timeline:
+    """審查者的狀態序列：[(從第幾秒起, 狀態)]。"""
+    def __init__(self, tl):
+        self.tl, self.rec = tl, 0
+    def status(self):
+        clock[0] += 0.1
+        return dict([st for t, st in self.tl if clock[0] >= t][-1])
+    def call_tool(self, name, args=None):
+        self.rec += name == "phone_reconnect"
+        clock[0] += 0.5
+    def close(self, release=True):
+        pass
+
+
+OK_, RL, OF, NC = {"drivable": True}, {"released": True, "hint": "released after inactivity — reconnect"}, {"device_state": "offline"}, {"setup_blocked_on": "not_connected"}
+RC, LK, WM = {"reconnecting": True}, {"locked": True, "setup_phase": "lock-wait"}, {"warming": True}
+SAID = []
+for name, tl, want, lo, hi, rec_n in (
+        ("離線", [(0, OF)], False, 0, 5, 0), ("釋放 → 連上", [(0, RL), (.3, RC), (8, OK_)], True, 0, 15, 1),
+        ("釋放 → 短暫離線 5 秒 → 連上", [(0, RL), (.3, OF), (5, OK_)], True, 0, 12, 1),
+        ("釋放 → 沒接上 10 秒 → 連上", [(0, RL), (.3, NC), (10, OK_)], True, 0, 16, 1),
+        ("釋放 → 離線＋重連中 → 連上", [(0, RL), (.3, dict(OF, reconnecting=True)), (20, OK_)], True, 0, 26, 1),
+        ("鎖 40 秒 → 暖機 25 秒 → 連上", [(0, RL), (.3, LK), (40, WM), (65, OK_)], True, 0, 72, 1),
+        ("鎖 70 秒才解", [(0, RL), (.3, LK), (70, OK_)], True, 0, 76, 1),
+        ("鎖著、同時寫沒接上", [(0, RL), (.3, dict(LK, **NC)), (20, OK_)], True, 0, 26, 1),
+        ("一開始就鎖＋沒接上，60 秒後解", [(0, dict(LK, **NC)), (60, OK_)], True, 0, 66, 0),
+        ("釋放一直沒清掉", [(0, RL)], False, 50, 70, 1), ("一開始就鎖", [(0, LK), (30, OK_)], True, 0, 36, 0),
+        ("人不在：釋放 → 離線", [(0, RL), (.3, RC), (6, OF)], False, 15, 40, 1),
+        ("人不在（12/22 12:47 實況）：釋放 → 沒接上＋重連中一直寫著", [(0, RL), (.3, dict(NC, reconnecting=True, device_state="blocked"))], False, 25, 40, 1),
+        ("人不在、一開始就沒接上＋重連中", [(0, dict(NC, reconnecting=True))], False, 25, 40, 0),
+        ("鎖 100 秒 → 暖機 → 連上", [(0, RL), (.3, LK), (100, WM), (125, OK_)], True, 0, 132, 1),
+        ("一直鎖著", [(0, RL), (.3, LK)], False, 140, 158, 1), ("一直暖機", [(0, RL), (.3, WM)], False, 140, 158, 1)):
+    c, t0, got = Timeline(tl), 0.0, True
+    clock[0] = 0.0
+    SAID.clear()
+    time.sleep, time.time = fake_sleep, fake_now
+    try:
+        D.wait_main(c, LOGS.append, SAID.append)
+    except D.MainNotReady as e:
+        got = False
+    finally:
+        time.sleep, time.time = real_sleep, real_time
+    check(f"主手機狀態「{name}」-> {'可用' if want else '放棄'}（{lo}～{hi} 秒、重連 {rec_n} 次）", got is want and lo <= clock[0] <= hi and c.rec == rec_n, (got, round(clock[0], 1), c.rec))
+    if "一直鎖著" in name:
+        check("　鎖著時一直回報「等主手機解鎖／輸入密碼」（狀態檔看得到）", len(SAID) > 20 and all("解鎖" in x and "密碼" in x for x in SAID[2:]), SAID[:4])
+
+fd = D.IphoneUseDevice.__new__(D.IphoneUseDevice)
+fd.name, fd.log, fd.lock, fd._recon = "main16pm", LOGS.append, __import__("threading").Lock(), 0
+fd.c = type("C", (), {"call_tool": lambda s, *a: "", "status": lambda s: {"drivable": False}})()
+fd._reconnect = lambda why: setattr(fd, "_recon", fd._recon + 1)
+check("front_app(reconnect=False)：讀不到就回空字串、不重連", fd.front_app(reconnect=False) == "" and fd._recon == 0, fd._recon)
+fd.front_app()
+check("front_app()：平常照舊（讀不到又不能操作會重連）", fd._recon == 1, fd._recon)
+
+
+def main_out(err, entered=("iphone8", "iphonexs"), in_room=False, started=True):
+    """跑 main_loop，play_round 丟 err；回傳裝置。"""
+    room(True, entered, players=4, main_rooms={5} if in_room else set(), started=5 if started else 4)
+    FB.STOP.clear(); FB.FINISHED.clear(); FB.MAIN_ACTIVE.clear(); LOGS.clear()
+    FB.STATE.clear(); FB.STATE.update({"devices": {}, "with_main": True})
+    d, old = Dev("main16pm"), FB.play_round
+    def boom(*a, **k):
+        if isinstance(err, FB.RoundFailed) and "危險" in str(err):
+            FB.STOP.set()                    # 和 _play_round 的 fatal 一樣
+        raise err
+    FB.play_round = boom
+    try:
+        FB.main_loop(d, [3])
+    finally:
+        FB.play_round = old
+    return d
+
+
+for err in (FB.RoundFailed("畫面卡住（menu_other）"), FB.RoundFailed("前景超過 30 秒都不是怪物彈珠"), RuntimeError("main16pm 重連後仍無法控制")):
+    d = main_out(err)
+    st = json.load(open(FB.STATUS))
+    check(f"主帳中途失敗（{type(err).__name__}：{str(err)[:14]}）：只退出主帳、不停整輪", not FB.STOP.is_set() and FB.NO_MAIN.is_set() and d.closed == 1, (FB.STOP.is_set(), FB.NO_MAIN.is_set(), d.closed))
+    check("　狀態檔 with_main＝False、寫原因；日誌寫原因", st["with_main"] is False and "沒有主帳" in st["devices"]["main16pm"]["action"] and any("主帳退出" in x and str(err) in x for x in LOGS), (st, LOGS))
+    check("　房主馬上只等 2 台小帳", FB.host_expected({"lobby_t0": time.time()}) == 2)
+FB.new_room()
+check("　下一間房：照沒有主帳算（3 人房、角色沒有 main）", FB.ROOM["players"] == 3 and "main" not in FB.role_names() and FB.room_slots("small") == [])
+main_out(FB.RoundFailed("x"), ("iphone8",), in_room=True)
+FB.ROOM["players"] = 3
+check("主帳已經進了這一間才失敗：這一間的槽位照舊有主帳", "main" in FB.role_names() and FB.room_slots("small") == [2] and FB.room_slots("host") == [1, 4], FB.role_names())
+FB.ROOM["started"] = -1
+main_out(FB.RoundFailed("x"), ("iphone8",), in_room=True, started=False)
+check("主帳進了房、還沒開打就退出：這一間不算有主帳", 5 not in FB.ROOM["main_rooms"] and "main" not in FB.role_names(), FB.ROOM)
+d = main_out(FB.RoundFailed("危險畫面（接關／購買／寶珠）：不點、停止"))
+check("主帳看到危險畫面：全部停", FB.STOP.is_set() and not FB.NO_MAIN.is_set())
+FB.STOP.clear()
+
+
+# _play_round：主帳一般問題不設 STOP；前景是別的 App 就不截圖、超過時間退出
+class MainDev(Dev):
+    rect, last_png, orbs = (0, 0, 1, 1), "", None
+    profile = D.PROFILES["main16pm"]
+    def __init__(self, items, game=True):
+        super().__init__("main16pm"); self.items, self.game, self.looks, self.taps, self.guard_app = items, game, 0, [], True
+    def in_game(self):
+        return self.game
+    def look(self):
+        self.looks += 1
+        return self.items
+    def tap(self, *a):
+        self.taps.append(a)
+    def keep(self, t):
+        return t
+    def aspect(self):
+        return 0.46
+
+
+def main_round(dev):
+    room(True, ["iphone8"])
+    FB.STOP.clear()
+    clock[0] = 1000.0
+    time.sleep, time.time = fake_sleep, fake_tick
+    try:
+        FB.play_round(dev, "main", [3])
+    except FB.RoundFailed as e:
+        return str(e)
+    finally:
+        time.sleep, time.time = real_sleep, real_time
+
+
+json.dump({"mode": "auto"}, open(FB.CONFIG, "w"))
+LINE = [{"text": t, "x": .5, "y": .3 + k * .1} for k, t in enumerate(("購買", "使用寶珠", "OK"))]
+md = MainDev(LINE, game=False)
+why = main_round(md)
+check("主手機在別的 App：不截圖、不點、30 秒左右退出、不停整輪", "前景" in why and md.looks == 0 and not md.taps and not FB.STOP.is_set() and clock[0] - 1000 < 45, (why, md.looks, clock[0]))
+md = MainDev([{"text": "選擇隊伍", "x": .5, "y": .1}, {"text": "出擊", "x": .5, "y": .8}])
+why = main_round(md)
+check("主帳一般停止（不是從時之間進來）：不停整輪", "選擇隊伍" in why and not FB.STOP.is_set(), why)
+md = MainDev(LINE)
+why = main_round(md)
+check("主帳在遊戲裡看到寶珠字樣：全部停", "危險" in why and FB.STOP.is_set(), why)
+FB.STOP.clear()
+
+# 帳本 with_main：以那一場主帳真的有進房為準
+class SmallPhone:
+    state = os.path.join(TMP, "none.state")
+    def switch(self, *a, **k):
+        return False
+    def saveback(self, p):
+        pass
+    def kill_game(self):
+        pass
+
+
+def small_done(main_active, no_main, in_room):
+    room(not no_main, [], main_rooms={5} if in_room else set())
+    (FB.MAIN_ACTIVE.set if main_active else FB.MAIN_ACTIVE.clear)()
+    FB.STOP.clear(); FB.CLAIMED.clear(); FB.STARTED.clear(); FB.TRIED.clear()
+    json.dump({"mode": "auto", "account_groups": ["測試"], "extra_accounts": ["1 羈絆主力/A01"]}, open(FB.CONFIG, "w"))
+    if os.path.exists(FB.LEDGER):
+        os.remove(FB.LEDGER)
+    old = FB.play_round, FB.ACCOUNTS_JSON, FB.R.sync_safe, FB.SMALLS_ALIVE[0], time.sleep
+    json.dump(ACC, open(os.path.join(TMP, "acc.json"), "w"))
+    def played(dev, *a, **k):
+        FB.ROOM["entered"][dev.name] = 5
+        return {"shots": 1, "secs": 9, "name_ok": True, "started": time.time()}
+    FB.play_round, FB.ACCOUNTS_JSON, FB.R.sync_safe, FB.SMALLS_ALIVE[0], time.sleep = played, os.path.join(TMP, "acc.json"), lambda *a, **k: None, 2, lambda s: None
+    d = Dev("iphone8"); d.m = SmallPhone(); d.orbs = None
+    try:
+        FB.small_loop(d, [2], True)
+    finally:
+        FB.play_round, FB.ACCOUNTS_JSON, FB.R.sync_safe, FB.SMALLS_ALIVE[0], time.sleep = old
+    return next((r for day in FB.load_json(FB.LEDGER, {}).values() for r in day.values()), {})
+
+
+FB.ROOM["main_bad"] = set()
+r = small_done(True, False, True)
+check("有主帳、主帳有進房 -> done、with_main＝True", (r.get("status"), r.get("with_main")) == ("done", True), r)
+r = small_done(True, False, False)
+check("有主帳、主帳沒進這一間 -> 照舊不算完成（稍後重刷）", r.get("status") == "failed", r)
+FB.ROOM["main_bad"] = set()
+r = small_done(False, True, True)
+check("主帳打到過關之後才退出 -> done、with_main＝True", (r.get("status"), r.get("with_main")) == ("done", True), r)
+FB.ROOM["main_bad"] = {5}
+r = small_done(False, True, True)
+check("主帳進了房、沒打到過關就退出 -> done、with_main＝False（晚點和主帳再刷一次）", (r.get("status"), r.get("with_main")) == ("done", False), r)
+FB.ROOM["main_bad"] = set()
+r = small_done(False, True, False)
+check("主帳沒進房就退出（或整輪沒有主帳）-> done、with_main＝False", (r.get("status"), r.get("with_main")) == ("done", False), r)
+r = small_done(False, False, False)
+check("半自動（主帳是使用者自己操作）-> 照舊當作有主帳", (r.get("status"), r.get("with_main")) == ("done", True), r)
+
+# ======================================================================= G. 走錯關的計數、逾時、房主等人的空檔、兩人房的球
+m = fresh()
+hs(WRONG["選擇幫手"], m)
+for _ in range(5):
+    hs(WRONG["選擇幫手"], m)
+check("走錯關：同一次停在同一頁只算 1 次", m["wrong_n"] == 1, m["wrong_n"])
+clock[0] = real_time()
+ks = []
+time.time = fake_now
+for _ in range(60):
+    clock[0] += 2
+    ks.append(hs(WRONG["選擇幫手"], m)["kind"])
+    if ks[-1] == "stop":
+        break
+time.time = real_time
+check("走錯關：回不了主選單、一直停在那頁 -> 每 20 秒再算一次，約 60 秒後停", ks[-1] == "stop" and 25 <= len(ks) <= 35, len(ks))
+m = fresh()
+for _ in range(2):
+    hs(WRONG["選擇幫手"], m)
+    hs(HN("134355"), m)
+check("走錯關：回過主選單、又走錯 -> 算第 2 次", m["wrong_n"] == 2, m["wrong_n"])
+
+
+class SlowDev(MainDev):
+    """iPad 房主：wait 秒前在房間等人，然後看到戰鬥，at 秒時過關，之後一直在結算；end 秒回主選單。"""
+    wait = 0
+    def __init__(self, at, end):
+        super().__init__([]); self.name, self.at, self.end, self.guard_app = "ipad", at, end, False
+        self.profile = D.PROFILES["ipad"]
+    def look(self):
+        clock[0] += 3
+        t = clock[0] - 1000
+        T = lambda *ts: [{"text": x, "x": .5, "y": .2 + k * .06} for k, x in enumerate(ts)]
+        if t < self.wait:
+            return [dict(i) for i in LOBBY1] + [{"text": f"{int(t)}", "x": .5, "y": .95}]
+        if t < self.at:
+            return T("BATTLE", f"別人思考中{int(t)}")
+        if t < self.at + 4:
+            return T("STAGE CLEAR")
+        if t < self.end:
+            return T("破關情報", f"獲得經驗值{int(t)}")
+        return [{"text": "主選單", "x": .09, "y": .99}, {"text": "冒險", "x": .5, "y": .8}]
+    def lucifer_slots(self):
+        return []
+
+
+LOBBY1 = load("bond/lobby_1222/ipad_portrait_3p_label_missing.vision.json", "ipad")
+
+
+def host_round(at, end, wait=0):
+    room(False, ["iphone8"])
+    FB.ROOM["started"], SlowDev.wait = -1, wait
+    FB.STOP.clear()
+    clock[0] = 1000.0
+    time.sleep, time.time = fake_sleep, fake_now
+    try:
+        return FB.play_round(SlowDev(at, end), "host", [1, 4])
+    except FB.RoundFailed as e:
+        return str(e)
+    finally:
+        time.sleep, time.time = real_sleep, real_time
+
+
+check("一場上限預設 600 秒", FB.DEFAULT_CONFIG["round_timeout_s"] == 600)
+r = host_round(580, 700)
+check("580 秒過關、結算到 700 秒：不算逾時", isinstance(r, dict), r)
+r = host_round(99999, 99999)
+check("沒過關：600 秒逾時", "超過時間" in str(r) and 600 <= clock[0] - 1000 < 620, (r, clock[0] - 1000))
+r = host_round(300, 99999)
+check("過關後一直回不來：600＋180 秒逾時", "超過時間" in str(r) and 780 <= clock[0] - 1000 < 800, (r, clock[0] - 1000))
+he, FB.host_expected = FB.host_expected, lambda mem: 9          # 一直等不到人
+r = host_round(900, 960, wait=500)
+check("等人 500 秒、打 400 秒：從開打算起，不算逾時", isinstance(r, dict), r)
+r = host_round(99999, 99999, wait=500)
+check("等人 500 秒後開打、一直打不完：開打後 600 秒逾時", "超過時間" in str(r) and 1100 <= clock[0] - 1000 < 1125, (r, clock[0] - 1000))
+r = host_round(99999, 99999, wait=99999)
+check("一直等不到人：有總上限（30 分鐘），不會無限等", "30 分鐘" in str(r) and 1800 <= clock[0] - 1000 < 1830, (r, clock[0] - 1000))
+FB.host_expected = he
+t_bg = threading.Thread(target=lambda: [time.sleep(0.001) for _ in range(50)])
+clock[0], time.sleep, time.time = 1000.0, fake_sleep, fake_now
+t_bg.start(); t_bg.join()
+time.sleep, time.time = real_sleep, real_time
+check("（測試本身）背景執行緒睡覺不會撥快假時鐘", clock[0] == 1000.0, clock[0])
+
+now = time.time()
+real_left = FB.accounts_left
+for main, base_n in ((False, 0), (True, 1)):
+    room(main, ["iphone8"])
+    FB.SMALLS_ON.clear(); FB.SMALLS_ON.update({"iphone8", "iphonexs"})
+    FB.accounts_left = lambda: 3
+    check(f"主帳 {main}：第 2 台在存回、還有帳號要刷 -> 一樣等 2 台", FB.host_expected({"lobby_t0": now}) == base_n + 2, FB.host_expected({"lobby_t0": now}))
+    check(f"主帳 {main}：等超過 {FB.HOST_WAIT_S} 秒 -> 放寬", FB.host_expected({"lobby_t0": now - FB.HOST_WAIT_S - 1}) == base_n + 1)
+    FB.accounts_left = lambda: 0
+    check(f"主帳 {main}：沒有帳號了 -> 只等正在跑的那台", FB.host_expected({"lobby_t0": now}) == base_n + 1)
+    FB.accounts_left = lambda: 3
+    FB.SMALLS_ON.discard("iphonexs")
+    check(f"主帳 {main}：第 2 台已經收工 -> 不等它", FB.host_expected({"lobby_t0": now}) == base_n + 1)
+FB.SMALLS_ON.clear()
+FB.accounts_left = real_left
+json.dump({"mode": "auto", "account_groups": ["1 羈絆主力"], "round_limit": 2, "small_devices": ["iphone8", "iphonexs"]}, open(FB.CONFIG, "w"))
+json.dump(ACC, open(os.path.join(TMP, "acc.json"), "w"))
+aj, FB.ACCOUNTS_JSON = FB.ACCOUNTS_JSON, os.path.join(TMP, "acc.json")
+if os.path.exists(FB.LEDGER):
+    os.remove(FB.LEDGER)
+FB.CLAIMED.clear(); FB.STARTED.clear(); FB.TRIED.clear()
+got = [FB.accounts_left()]
+FB.CLAIMED.add("1 羈絆主力/A01"); FB.STARTED.add("1 羈絆主力/A01"); got.append(FB.accounts_left())
+FB.CLAIMED.add("1 羈絆主力/A02"); FB.STARTED.add("1 羈絆主力/A02"); got.append(FB.accounts_left())
+check("還有幾個帳號可以領（這輪上限 2 個、共 4 個）：2 → 1 → 0", got == [2, 1, 0], got)
+FB.CLAIMED.clear(); FB.STARTED.clear()
+FB.ACCOUNTS_JSON = aj
+
+# 12/22 12:53 實機第一場（iPad＋iPhone 8＋XS、沒有主帳；fixtures/bond/live1222）：房主少數 1 人，ROOM["players"]＝2，
+# 開戰時 iPhone 8 算成 [2, 4]、iPad 算成 [1]，1 分鐘後讀到第 4 格名字才修正
+L22 = lambda n: load(f"bond/live1222/{n}.vision.json", n.split("_")[0])
+WANT22 = {"ipad": ("host", [1, 4]), "iphone8": ("small", [2]), "iphonexs": ("small", [3])}
+
+
+class Live(MainDev):
+    """照順序給畫面；最後一張一直重複，看滿就停。"""
+    def __init__(self, name, frames):
+        super().__init__([]); self.name, self.frames, self.guard_app = name, frames, False
+        self.rect, self.profile = D.GAME_RECTS[name], D.PROFILES[name]
+    def look(self):
+        self.looks += 1
+        if self.looks > len(self.frames) + 3:
+            FB.STOP.set()
+        f = self.frames[min(self.looks, len(self.frames)) - 1]
+        self.last_png = f[1] or ""
+        return f[0]
+    def tap(self, x, y, why):
+        self.taps.append(why)
+    def drag(self, *a, **k):
+        return True
+    def lucifer_slots(self):
+        return [1]
+    def ss(self):
+        return None
+
+
+def live(name, players, names_only=None, lobby=False):
+    """真圖跑 _play_round；回傳日誌裡第一次、最後一次的「我是 …P」和假裝置。"""
+    room(False, ["iphone8", "iphonexs"], players=players, main_rooms=set(), started=5, fight=-1)
+    # 照真圖：房間畫面讀到的名字（XS 那張）已經併進來了，和實況一樣；names_only 那幾種當作房間名字也沒讀到
+    FB.TEAM.update(seq=5, names={} if names_only else S.lobby_names(L22("iphonexs_lobby4p")), lucifers=set(), excl={}, small_names={"iphone8": "A03", "iphonexs": "A28"})
+    FB.SHARED.clear(); FB.STOP.clear(); LOGS.clear()
+    b = L22(f"{name}_battle4p")
+    if names_only is not None:          # 隊伍列只讀到這幾格的名字
+        y0, y1 = D.TEAM_NAME_Y[name]
+        b = [i for i in b if not y0 <= i["y"] <= y1]
+        b = b + [{"text": t, "x": x, "y": (y0 + y1) / 2} for k, (t, x) in {1: ("K2", .11), 2: ("A03", .30), 3: ("A28", .49)}.items() if k in names_only]
+    fr = [(b, os.path.join(FIX, "bond", "live1222", f"{name}_battle4p.jpg"))] * 2
+    if lobby:
+        fr = [(load("bond/lobby_1222/ipad_portrait_3p_label_missing.vision.json", "ipad"), None)] + fr
+    dev = Live(name, fr)
+    z, D.zoom_items, sl, time.sleep = D.zoom_items, lambda *a, **k: [], time.sleep, lambda s: None
+    try:
+        FB.play_round(dev, WANT22[name][0], [1, 4], my_name="")
+    except FB.RoundFailed:
+        pass
+    finally:
+        D.zoom_items, time.sleep = z, sl
+    FB.STOP.clear()
+    me = [x.split("我是 ")[1].split("P")[0] for x in LOGS if "我是 " in x]
+    return me, dev
+
+
+me, dv = live("ipad", 3, lobby=True)
+check("實機第一場：房主在房間就數到 2 人、按開始、記成 3 人房", any("2 人到齊" in t for t in dv.taps) and FB.ROOM["players"] == 3, (dv.taps, FB.ROOM["players"]))
+check("實機第一場：房主一開戰就是 [1, 4]", me and me[0] == "[1, 4]", me)
+for name, (_, want) in WANT22.items():
+    for only in (None, (1, 2, 3)):
+        me, _d = live(name, 3, only)
+        check(f"實機第一場 {name}（名字{'照真圖' if only is None else '只讀到前 3 格'}）：一開戰就是 {want}", me and me[0] == str(want), (me, LOGS[-4:]))
+        me, _d = live(name, 2, only)
+        check(f"　人數又少記成 2：讀到 3 個不同的名字就改成 3 人房、{name} 是 {want}", me and me[-1] == str(want) and (only is None or me[0] == str(want)), (me, LOGS[-4:]))
+room(False, ["iphone8"], players=2, fight=-1, started=5)
+FB.TEAM["names"] = {1: K, 2: "A05", 3: K, 4: "A05"}
+FB.fix_players(FB.role_names(), "small:iphone8")
+check("真的 2 人房：名字只有 2 個人，不會被改成 3 人房", FB.ROOM["players"] == 2, FB.ROOM["players"])
+
+room(False, ["iphone8", "iphonexs"], players=2, fight=-1, started=5)
+FB.TEAM["names"] = {}
+got = []
+for rk in ("host", "small:iphone8", "small:iphonexs"):
+    FB.fix_players(FB.role_names(), rk)
+    got.append(FB.ROOM["players"])
+check("名字都沒讀到：三台都進了這一間的戰鬥，也會改成 3 人房", got == [2, 2, 3], got)
+FB.new_room()
+FB.ROOM["players"] = 2
+FB.fix_players(FB.role_names(), "host")
+check("　下一間重新算", FB.ROOM["players"] == 2, FB.ROOM["players"])
+# 只有 iPhone 8 進了這一間；XS 還停在上一場的戰鬥畫面 → 不能把 2 人房改成 3 人房
+room(False, ["iphone8", "iphonexs"], players=2, fight=-1, started=5)
+FB.ROOM["entered"] = {"iphone8": 5, "iphonexs": 4}
+FB.TEAM["names"] = {}
+for rk in ("host", "small:iphone8", "small:iphonexs"):
+    FB.fix_players(FB.role_names(), rk)
+check("還停在上一場戰鬥畫面的小帳不算進這一間", FB.ROOM["players"] == 2, FB.ROOM["players"])
+room(False, ["iphone8", "iphonexs"], players=2, fight=-1, started=4)
+for rk in ("host", "small:iphone8", "small:iphonexs"):
+    FB.fix_players(FB.role_names(), rk)
+check("這一間還沒按開始：不改人數", FB.ROOM["players"] == 2, FB.ROOM["players"])
+
+# 主帳一直沒進這一間（停在募集名單搜尋不到）：房主不能死等
+RL22 = [i for i in load("bond_slide_1210/main16pm_settled_222.vision.json") if "時之間" not in i["text"]]
+
+
+def main_stuck(smalls, step=3.0, used=4, frames=None):
+    """小帳都進了房，主帳一直看到 frames；回傳 (主帳失敗原因, 過了幾秒)。"""
+    room(True, smalls, players=4, main_used=used, main_rooms=set(), started=4, first_t=1000.0, last_t=1000.0)
+    FB.STOP.clear()
+    dv = MainDev(frames or RL22)
+    lk = dv.look
+    def look():
+        clock[0] += step
+        if clock[0] > 3000:
+            FB.STOP.set()
+        return [dict(i) for i in lk()] + [{"text": f"{int(clock[0])}", "x": .5, "y": .95}]
+    dv.look = look
+    clock[0] = 1000.0
+    time.sleep, time.time = fake_sleep, fake_now
+    try:
+        FB.play_round(dv, "main", [3])
+    except FB.RoundFailed as e:
+        return str(e), clock[0] - 1000, dv
+    finally:
+        time.sleep, time.time = real_sleep, real_time
+        FB.STOP.clear()
+
+
+for sm in (["iphone8"], ["iphone8", "iphonexs"]):
+    why, secs, dv = main_stuck(sm)
+    check(f"{len(sm)} 台小帳都進房了、主帳搜尋不到房間：約 180 秒後主帳退出（不停整輪）", "沒進" in why and 175 <= secs <= 215 and not FB.STOP.is_set(), (why, secs))
+why, secs, dv = main_stuck(["iphone8"], used=5)
+check("主帳進過房又掉出來（還沒開打）：一樣 180 秒後退出", "沒進" in why and 175 <= secs <= 215, (why, secs))
+room(True, ["iphone8"], main_used=4, main_rooms=set(), started=4)
+t0_ = time.time() - 300
+check("　主帳退出前：1 台小帳時房主等 2 人（主帳＋小帳）", FB.host_expected({"lobby_t0": t0_}) == 2)
+FB.NO_MAIN.set(); FB.MAIN_ACTIVE.clear()
+check("　主帳退出後：房主只等 1 台小帳，馬上開始", FB.host_expected({"lobby_t0": t0_}) == 1)
+room(True, ["iphone8", "iphonexs"], main_used=4, main_rooms=set(), started=4)
+FB.ROOM["entered"] = {}
+clock[0] = 1000.0
+time.time = fake_now
+m = {}
+for k in range(100):
+    clock[0] += 10
+    FB.main_join_late(m, "room_list")
+time.time = real_time
+check("小帳還沒進房（主帳本來就要等）：不計時", not m.get("go_t"), m)
+
+# 主帳中途退出：還留在房間裡的那一格要扣掉；有沒有打到過關
+LM = load("bond/20261104-224806/ipad/122.vision.json", "ipad")      # 房間真圖：6-1、OK.L（主帳 K.L 讀錯一個字）
+check("房間裡看得到主帳的名字（讀成 OK.L 也認得）", FB.main_in_lobby(LM) and not FB.main_in_lobby(load("bond/lobby_1222/ipad_portrait_3p_label_missing.vision.json", "ipad")))
+room(False, ["iphone8", "iphonexs"])
+now = time.time()
+check("主帳退出、人還留在房間：2 台小帳＋它那一格＝等 3 人（不會少帶一台小帳）", FB.host_expected({"lobby_t0": now, "main_ghost": True}) == 3)
+check("　等太久：1 台小帳＋它那一格就開始", FB.host_expected({"lobby_t0": now - 999, "main_ghost": True}) == 2)
+for ok_room, want in ((5, set()), (4, {5})):
+    main_out(FB.RoundFailed("x"), ("iphone8",), in_room=True)
+    FB.ROOM.update(main_bad=set(), main_ok=ok_room, main_used=5)
+    FB.main_out(Dev("main16pm"), "x")
+    check(f"主帳{'打到過關後' if not want else '沒過關就'}退出：{'算' if not want else '不算'}和主帳刷到", FB.ROOM["main_bad"] == want, FB.ROOM["main_bad"])
+
+# 等主手機的時候 iPad 不能閒置（會被釋放）：每 30 秒讀一次前景
+ip = Dev("ipad")
+def slow_open(n, log, task="", optional=False, say=None):
+    for _ in range(50):
+        clock[0] += 3
+        say("等主手機解鎖／輸入密碼")
+    raise D.MainNotReady("主手機要解鎖")
+oo, FB.open_device = FB.open_device, slow_open
+clock[0] = 1000.0
+time.time = fake_now
+FB.open_main(ip)
+ip2 = Dev("ipad")
+ip2.front_app = lambda reconnect=True: 1 / 0
+FB.open_main(ip2)
+FB.open_device, time.time = oo, real_time
+check("等主手機 150 秒：iPad 每 30 秒看一次、不觸發重連；讀不到也不影響", len(ip.asked) == 5 and set(ip.asked) == {False}, getattr(ip, "asked", None))
+FB.NO_MAIN.clear()
+
+# 兩人房：帳號顯示 1P～4P 時自己兩顆都是「2P」，分不出第幾顆 → 用另一台（顯示 1st～4th）這一回合看到、停住的位置換算
+# 同一秒 iPad／iPhone 8／主手機的真圖 37 組換算後差 1.3～3.2 u；兩組差 28、36 u 是球正在動（所以要連兩張停住）
+json.dump({"mode": "auto"}, open(FB.CONFIG, "w"))
+def two_p(ipad_frames, t_ipad, src="iphone8", f="099"):
+    """小帳看不到任何球號、輪到第 2 顆；iPad 照 ipad_frames 看過幾張。回傳 (有沒有拉, 裝置)。"""
+    room(False, ["iphone8"], players=2)
+    FB.SHARED.clear()
+    for k, fr in enumerate(ipad_frames):
+        di, ii, ei = table("ipad", fr, 2)
+        ei.pos = {n: (*b[:2], t_ipad + k * 0.1, *b[3:]) for n, b in ei.pos.items()}
+        ei.seen_t = t_ipad + k * 0.1
+        FB.share_balls("ipad", ei)
+    d, it, e = table(src, f, 2)
+    e.slot, e.how, e.n, e.turn_t, e.pos = 2, "圓牌", 3, time.time() - 5, {}
+    z, D.zoom_items = D.zoom_items, lambda *a, **k: []
+    mb, FB.my_balls = FB.my_balls, lambda *a, **k: None
+    try:
+        return FB.shoot(d, it, {"my_slots": [2, 4], "lucifers": [], "eyes": e}, [2, 4]), d
+    finally:
+        D.zoom_items, FB.my_balls = z, mb
+
+
+ok, d = two_p(["079", "079"], time.time())
+check("兩人房分不出自己的球：用 iPad 這一回合看到的位置出手", ok and "2P ->" in d.drags[0][3], d.drags)
+di, ii, ei = table("ipad", "079", 2)
+d8, i8, e8 = table("iphone8", "099", 2)
+FB.SHARED.clear()
+for k in range(2):
+    ei.pos = {n: (*b[:2], 100.0 + k, *b[3:]) for n, b in ei.pos.items()}; ei.seen_t = 100.0 + k
+    FB.share_balls("ipad", ei)
+sh = FB.shared_balls("iphone8", 99.0)
+check("　換算後和 iPhone 8 自己看到的差不到 5 u", len(sh) == 4 and all(abs(sh[n][0] - e8.pos[n][0]) * 750 < 5 and abs(sh[n][1] - e8.pos[n][1]) * 1334 < 5 for n in e8.pos), (sh, e8.pos))
+check("　這一回合之前看到的不用", FB.shared_balls("iphone8", 105.0) == {})
+ok, d = two_p(["079"], time.time())
+check("　另一台只看到一張（可能還在動）-> 不射", not ok and not d.drags, d.drags)
+ok, d = two_p(["079", "082"], time.time())
+check("　另一台前後兩張位置不同（球在動）-> 不用那顆", not ok or "2P" in d.drags[0][3], d.drags)
+room(False, ["iphone8"], players=4)
+check("四人房：編號不重複，不用別台的位置", FB.shared_balls("iphone8", 99.0) == {})
+FB.SHARED.clear()
 
 print("全部通過" if not FAILS else f"失敗 {len(FAILS)} 項：{FAILS}")
 sys.exit(1 if FAILS else 0)

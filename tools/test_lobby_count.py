@@ -74,6 +74,27 @@ for p in sorted(set(glob.glob(os.path.join(F, "bond", "**", "*.vision.json"), re
     if S.lobby_joined([i for i in items if not LABEL(i)], dev) > got:
         check(f"{rel}：標籤漏讀不會多算", False)
 check(f"房間真圖人數都對：{dict(sorted(n.items()))}（人數：張數）", sum(n.values()) >= 60 and {0, 1, 2, 3} <= set(n), n)
+from ms.screens import coop as C  # noqa: E402
+from ms.core import devices as D  # noqa: E402
+xl = load(os.path.join(F, "bond", "live1222", "iphonexs_lobby4p.vision.json"), "iphonexs")
+check("XS 房間真圖（2 人加入）：標籤漏讀也照名字數", S.lobby_joined(xl, "iphonexs") == 2 and S.lobby_joined([i for i in xl if not LABEL(i)], "iphonexs") == 2)
+# 連線（farm_coop）用同一套：房間、「最終確認」框
+n = 0
+for p in sorted(glob.glob(os.path.join(F, "coop*", "**", "*.vision.json"), recursive=True)):
+    dev = next((d for d in ("ipad", "iphone8", "iphone7", "main16pm") if d in p), None)
+    items = load(p, dev) if dev else []
+    if dev and S.classify(items) == "lobby" and (any(LABEL(i) for i in items) or "host_lobby" in p or "first" in p):
+        n += 1
+        if C.joined_count(items, dev) != old(items):
+            check(f"連線 {os.path.basename(p)}：{old(items)} 人", False, C.joined_count(items, dev))
+check(f"連線房間真圖 {n} 張人數不變", n >= 9, n)
+check("連線：直放 iPad 3P 標籤漏讀 -> 2 人", C.joined_count(it, "ipad") == 2)
+m = {"acc": {"target": {}, "joiners": 2, "ready": True, "host_name": "K2"}, "dev": "ipad"}
+acts = [C.host_step("lobby", it, m) for _ in range(2)]
+check("連線：直放 iPad 3P 標籤漏讀 -> 兩張後按開始", acts[-1]["kind"] == "tap" and acts[-1]["why"] == C.START_WHY, acts)
+cf = load(os.path.join(F, "coop", "ipad_start_confirm.vision.json"), "ipad")
+no_label = [i for i in cf if not LABEL(i)]
+check("最終確認框的字（最終確認、將以目前的成員…）不會被算成玩家", C.joined_count(cf, "ipad") == 2 and C.joined_count(no_label, "ipad") == 1, (C.joined_count(cf, "ipad"), C.joined_count(no_label, "ipad")))
 four = load(os.path.join(F, "bond", "live1106", "main16pm_lobby4p.vision.json"), "main16pm")
 check("4 人房、標籤全部讀不到：照名字也是 3 人加入", S.lobby_joined([i for i in four if not LABEL(i)], "main16pm") == 3)
 check("裝置不知道（沒有列位置）：照舊只數標籤", S.lobby_joined(four, None) == 3 and S.lobby_joined([i for i in four if not LABEL(i)], None) == 0)

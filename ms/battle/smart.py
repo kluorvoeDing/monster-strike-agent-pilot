@@ -517,7 +517,7 @@ def _stats(p: Dict[str, Any]) -> str:
 def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: str, skills: Sequence[str], me: int,
            balls: Dict[int, Any], field: Sequence[float], aspect: float, priority: str = "auto",
            rule_src: str = "", hp: Optional[Dict[str, Any]] = None,
-           dw: Optional[Dict[str, Any]] = None) -> Tuple[Optional[Dict[str, Any]], str]:
+           dw: Optional[Dict[str, Any]] = None, combo_only: bool = False) -> Tuple[Optional[Dict[str, Any]], str]:
     """拿到盤面之後的純決策。
     targets：view.targets 格式（遊戲座標，BOSS 有 boss=True）；land：terrain.find_universal 的結果（像素＝u）；
     kind：pierce／bounce／""（不知道）；skills：tactics.ball_kind 的能力；me：第幾顆；balls：{第幾顆: (x, y, …)}（遊戲座標、球心）；
@@ -528,6 +528,8 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
     除非 land 有愛心板（kind＝"panel"）而且 HP 讀值確定 < HEAL_PANEL_LOW（只看愛心板試 heal_heart）。
     dw：傷害壁血量預算 {damage（撞一次扣多少血）, now（目前血量）, src（血量怎麼來的，hp.now）}。None、盤面沒有傷害壁、或球有 dw／super_dw 時
     整段不啟用、結果逐字相同。啟用時結果多 dw_long（預估平均撞幾次）、dw_p75、dw_dmg（p75 次的傷害）、dw_die（扣光血的機率）、hp_now、hp_src。
+    combo_only（刷羈絆用，預設關）：球型未知時「撞兩個隊友」找不到就到此為止，不往下模擬清怪／打 BOSS 的線（1～3 秒；那些線多半碰不到隊友，
+    farm_bond 會丟掉）。關著時和沒有這個參數完全相同。
     回 ({deg, mode, why, path, kind, me, targets, target, others, …}, "")，或 (None, 為什麼沒有穩健的路線)。
     plan 來的模式另外帶 planner.plan(robust=True) 的 p25_hits／p25_boss／p25_score／best_boss／best_boss_hits（球型未知再加 by_kind）。"""
     from ms.battle import planner as RP
@@ -868,6 +870,8 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
 
         order = ((clear, lambda: try_combo("小怪清場：")) if act == "panels_first" else
                  (multi, clear, lambda: try_combo("小怪清場：")) if act == "weakpoint_first" else (lambda: try_combo("小怪清場："), clear))
+        if combo_only and not kind and act == "auto":
+            order = order[:1]
         for step in order:
             got = step()
             if got:
@@ -938,6 +942,8 @@ def decide(targets: List[Dict[str, Any]], land: Optional[Dict[str, Any]], kind: 
         got = try_combo("球型未知先找友情：")
         if got:
             return got
+        if combo_only:
+            return give_up()
     p, path, others, ps, ok = layer("", "balance", lambda q: q["boss"] >= BOSS_HITS_MIN and q["reach"] >= BOSS_REACH_MIN
                                     and both_kinds(q, "boss", BOSS_HITS_MIN, BOSS_REACH_MIN), "boss")
     if p:
@@ -1037,7 +1043,8 @@ def decide_image(a: Any, stage: str, me: int, balls: Dict[int, Any], kind: str =
 
 
 def plan_smart(dev: Any, stage: Dict[str, Any], me: int, balls: Dict[int, Any], account: str = "",
-               helper: str = "", items: Any = None, hp_state: Optional[Dict[str, Any]] = None) -> Tuple[Optional[Dict[str, Any]], str]:
+               helper: str = "", items: Any = None, hp_state: Optional[Dict[str, Any]] = None,
+               combo_only: bool = False) -> Tuple[Optional[Dict[str, Any]], str]:
     """智慧戰術：回 ({deg, mode, why, path, …}, "")；沒有穩健的路線回 (None, 原因)，tactics.choose 會走安全退路。
     只用在量過牆的裝置（devices 的 field）。單人主迴圈（loop.py）、連線（farm_coop.py）用。
     敵人另外寫入攻擊倒數（countdown.attach_countdowns 的 cd／cds／urgent；失敗不影響決策），倒數 1 的非 BOSS 敵人 weight＝THREAT_W
@@ -1066,7 +1073,7 @@ def plan_smart(dev: Any, stage: Dict[str, Any], me: int, balls: Dict[int, Any], 
         except Exception:            # HP 讀不到＝未知，照沒有 HP 決策
             hp = None
         dmg = stage_dw_damage(stage)
-        kw = {}
+        kw: Dict[str, Any] = {"combo_only": True} if combo_only else {}
         if dmg:
             from ms.battle import hp as HP
             kw["dw"] = dict(HP.now(hp_state, items, int(a.shape[0]), hp), damage=dmg)

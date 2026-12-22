@@ -983,7 +983,7 @@ def test_launch_env_keeps_ipad():
                     owner_lease_remaining_secs=0)
     del released["owner"]
     down = dict(ready, drivable=False)
-    phones, probes, started = {}, [], []
+    phones, probes, started, linked, link = {}, [], [], [], {"r": (True, "")}
 
     def run(args, **k):
         assert args[0] != "pkill", args
@@ -1011,8 +1011,9 @@ def test_launch_env_keeps_ipad():
                 patch.object(W, "usb_ids", lambda: list(W.BOND_DEVICE_UDIDS.values())), patch.object(W, "usb_error", lambda: ""), patch.object(W, "gacha_active", lambda *a: True),
                 patch.object(W, "battle_accounts", lambda: [{"path": A01, "name": "A01", "rank": 130, "busy": ""}]),
                 patch.object(W, "stage_ended", lambda *a, **k: False), patch.object(W, "stage_script", lambda *a: "farm_373.py"),
-                patch.object(W, "blocked_reason", lambda *a: ""),
-                patch.dict(os.environ, {"IPHONE_USE_OWNER": "leftover", "MS_KEEP_IPAD": "0"})]      # 指揮艙自己環境裡殘留的不可以傳下去
+                patch.object(W, "blocked_reason", lambda *a: ""), patch.object(W, "PHONE_JOBS", {}), patch.object(W, "PHONE_LAST", {}),
+                patch.object(W.PL, "connect", lambda name, **k: linked.append(name) or link["r"]),
+                patch.dict(os.environ, {"IPHONE_USE_OWNER": "leftover", "MS_KEEP_IPAD": "0", "MS_PHONE_LINK": os.path.join(d, "link.json")})]      # 指揮艙自己環境裡殘留的不可以傳下去
     for p in patches:
         p.start()
     srv = ThreadingHTTPServer(("127.0.0.1", 0), W.ConsoleHandler)
@@ -1031,7 +1032,7 @@ def test_launch_env_keeps_ipad():
             assert r["ok"] is True and len(started) == 1 and started[0][0][1] == script, (path, body, r, started)
             env = started[0][1]
             assert env["MS_KEEP_IPAD"] == "1" and env.get("IPHONE_USE_OWNER") == owner and env.get("PATH") == os.environ.get("PATH"), (path, body, env.get("IPHONE_USE_OWNER"))
-            assert "IPHONE_USE_INSTANCE" not in env and sorted(probes) == sorted(probed), (path, body, probes)
+            assert "IPHONE_USE_INSTANCE" not in env and set(probes) == set(probed) - (set() if W.PL.intent("main16pm") else {"default"}), (path, body, probes)      # 同時用主手機的，連好之後會再查一次 iPad；沒按「連接」就不查主手機
 
         def no(path, body, *words):
             started.clear()
@@ -1080,13 +1081,28 @@ def test_launch_env_keeps_ipad():
                 no(path, body, "iPad", word)
             assert W._read_json(W.BOND_CONFIG)["paused"] is True and all(map(os.path.exists, (W.BOND_STOPFILE, W.EVENT_STOPFILE, W.TRAINING_STOPFILE))), st
         # 不用 iPad 的：連問都不問，iPad 壞掉也照樣開始；擁有者絕不傳下去
+        uses_main = lambda path, body: path in ("/api/assist/start", "/api/start_farm") or "main16pm" in (body.get("device"), *body.get("devices", []))
         for path, body, script in no_ipad:
-            go(path, body, script, None, [])
+            linked.clear()
+            m = uses_main(path, body)
+            go(path, body, script, "ms-bond" if m else None, [])       # 用到主手機：先連一次，擁有者和連接時一樣
+            assert linked == (["main16pm"] if m else []), (path, linked)
+            if m:                                                      # 連不上：回原因、不啟動；下一次再按會重新連
+                link["r"] = (False, "手機沒有接上")
+                no(path, body, "主手機沒有連上", "手機沒有接上")
+                link["r"] = (True, "")
+                go(path, body, script, "ms-bond", [])
         W._write_json(W.BOND_CONFIG, {"mode": "semi"})
         go("/api/bond/start", {}, W.BOND_SCRIPT, None, [])            # 半自動：iPad、主手機是使用者自己操作
         # 主手機（2026-12-22 更正：沒有主帳也能刷）：離線、釋放、要密碼、忙碌都不擋刷羈絆；確定不能用時在回應裡先說
         W._write_json(W.BOND_CONFIG, {"mode": "auto", "small_devices": ["iphone8", "iphonexs"]})
         phones["ipad"] = ready
+        phones["default"] = released
+        note = post("/api/bond/start", {})["note"]
+        assert note == "主手機沒有連接，這輪沒有主帳；要主帳先按連接主手機" and not W.PL.intent("main16pm"), note
+        phones["default"] = dict(ready, owner="ms-bond")                # 剛好能操作也一樣：使用者按了關閉就不可以自己拿來用
+        assert "沒有連接" in post("/api/bond/start", {})["note"] and not W.PL.intent("main16pm")
+        W.PL.set_intent("main16pm", True, up=True)                      # 使用者按過連接
         for st, word in ((released, ""), (dict(released, hint="the phone was handed to a person"), ""), (dict(down, device_state="locked", runner_locked=True), ""),
                          (dict(down, device_state="blocked", setup_blocked_on="trust"), ""), ("", ""), (OSError("x"), ""), (ready, ""),
                          (dict(down, device_state="offline"), "離線"), (dict(released, setup_blocked_on="not_connected"), "離線")):

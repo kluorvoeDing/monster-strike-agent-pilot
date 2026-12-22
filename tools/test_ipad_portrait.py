@@ -490,7 +490,7 @@ def guard_on():
 
     def fakes():
         return {n: types.SimpleNamespace(name=n, guard_app=False, can_switch=n == "iphone8", close=lambda: None,
-                                         front_app=lambda: D.GAME_APP) for n in names}      # farm_bond 開主手機後先看前景是不是遊戲
+                                         front_app=lambda **k: D.GAME_APP) for n in names}      # farm_bond 開主手機後先看前景是不是遊戲
 
     old, argv = {}, sys.argv
 
@@ -521,7 +521,7 @@ def guard_on():
         patch(msctl, sync_pending=lambda **k: 0)
         sys.argv = ["farm_bond.py"]
         FB.main()
-        check("farm_bond：只有 iPad 打開前景檢查，主手機、小帳不變", seen == want, seen)
+        check("farm_bond：iPad、主手機都打開前景檢查，小帳不變", seen == dict(want, main16pm=True), seen)
     finally:
         sys.argv = argv
         FB.STOP.set()                      # 收掉 main 開的看門執行緒

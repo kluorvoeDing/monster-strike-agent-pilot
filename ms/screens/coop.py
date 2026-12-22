@@ -245,15 +245,15 @@ def step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Action:
     return E.step(screen, items, mem)
 
 
-def joined_count(items: List[Item]) -> int:
-    """房間左邊有幾個 2P～4P 標籤（有人加入的格子才有）。"""
-    return sum(1 for i in items if re.fullmatch(r"[2-4Z]P", norm(i["text"]).upper()) and i["x"] < 0.2)
+def joined_count(items: List[Item], dev: Optional[str] = None) -> int:
+    """房間裡加入了幾個人（標籤或名字，和刷羈絆同一套；直放 iPad 的 3P 標籤會讀不到）。"""
+    return S.lobby_joined(items, dev)
 
 
 def confirm_start(items: List[Item], mem: Dict[str, Any]) -> Action:
     """「最終確認：確定要開始冒險？」：按「是」前再數一次人。對話框不會蓋到左邊的 1P～4P（真實：ipad_start_confirm），
-    但會蓋住空位的字，所以這裡只看標籤。多一個人就停；少讀或按鈕讀不到就多看幾張，還是不對才停。"""
-    joined, need = joined_count(items), mem["acc"].get("joiners", JOINERS)
+    但會蓋住空位的字和第 3、4 列的名字，那兩列主要看標籤。多一個人就停；少讀或按鈕讀不到就多看幾張，還是不對才停。"""
+    joined, need = joined_count(items, S.mem_dev(mem)), mem["acc"].get("joiners", JOINERS)
     if joined > need:
         return stop(f"最終確認：房間有 {joined} 人加入（應該是 {need} 人），可能有別人進來，不按「是」")
     n = mem["confirm_n"] = mem.get("confirm_n", 0) + 1
@@ -337,7 +337,7 @@ def host_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Optional[A
             return confirm_start(items, mem)
         if not any(norm(i["text"]).upper() in ("1P", "IP") for i in items):
             return wait("房間載入中")
-        joined = mem["joined"] = joined_count(items)
+        joined = mem["joined"] = joined_count(items, S.mem_dev(mem))
         need = acc.get("joiners", JOINERS)
         # 三台時第 4 格還開著：要讀到剛好的空位（「參加者受理中」），連續兩張都一樣才開始，免得漏讀陌生人的「4P」
         empty = sum(1 for i in items if "加者受理中" in norm(i["text"]))
