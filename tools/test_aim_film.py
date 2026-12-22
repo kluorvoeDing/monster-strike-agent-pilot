@@ -2,7 +2,7 @@
 離線、不碰手機、不連 iphone-use。
 
 1. 挑圖：實機錄影的按下前／按住（tools/fixtures/aim_arrow_1222）排成一次探測，搬到 iPad 橫放／直放／沒轉正、主手機版面，重壓成 28 fps、
-   1.5 Mbps 的 H.264，再走 open_strip → pick → arrow.find。大量的量測在 tools/eval_aim_film.py。
+   1.5 Mbps 的 H.264，再走 open_strip → pick → arrow.find。大量的量測在 tools/eval_aim_film.py。BOSS 會動的那次在 tools/fixtures/aim_film_1223。
 2. 裝置：假的 iphone-use（會吐真的 mp4）：送出的手勢、座標、每一種失敗都有停錄影、什麼時候算沒碰螢幕。
 3. 保險程式：腳本被 kill -9 也會停錄影（真的開子程序，對假的 mcp）。
 4. 開關：預設關、只設 MS_AIM_PROBE 不會打開 iPad／主手機、關著時一個呼叫都不多。5. Prober 接得上。"""
@@ -68,10 +68,10 @@ def film(i, lay, lead=13, hold=20, tail=10, arrow=True, back=True, again=False):
     return path, b, p1, p2, (m["ball"][0], (m["ball"][1] * h + P["field"][2] * H - S["field"][2] * h) / H)
 
 
-def read(lay, path, ref, p1, p2):
+def read(lay, path, ref, p1, p2, call_s=0):
     dst = EV.LAYOUT[lay][0]
     f, t, how = F.open_strip(path, ref, D.film_views(dst))
-    four, say = F.pick(f, t, p1, p2, D.PROFILES[dst]["field"], D.FILM["hold_ms"] / 1000, D.film_most(0))
+    four, say = F.pick(f, t, p1, p2, D.PROFILES[dst]["field"], D.FILM["hold_ms"] / 1000, D.film_most(call_s))
     return (A.find(four[0], four[1:3], four[3], p1, p2, D.PROFILES[dst]["field"]) if four else (None, "capture")) + (say, how)
 
 
@@ -102,6 +102,59 @@ for _d in (90, -90):
     check(f"影片帶旋轉標記（{_d} 度）也讀得到", _r[0] is not None, _r)
 path, ref, p1, p2, _ = film(I, LAY, lead=1)
 check("沒錄到按下前 → 不用", read(LAY, path, ref, p1, p2)[0] is None, read(LAY, path, ref, p1, p2))
+
+# 2026-12-23 03:07 iPad 實戰：第 1 顆和第 3 顆完全疊在一起，箭形裡有會動的 BOSS。四張是當時存下來的真圖（影片已刪；戰場以下塗黑），2hold、3back 其實箭頭已經消失。
+# 下面用它們重排成影片（BOSS 的姿勢都是真的，先後是排的）；「合成」＝按住時箭頭後面的 BOSS 也在動（箭頭顏色取自 1hold、不透明度 0.6）
+B0, HOLD, B2, B3 = (np.asarray(Image.open(os.path.join(ROOT, "tools", "fixtures", "aim_film_1223", q + ".jpg")).convert("RGB")) for q in ("0base", "1hold", "2hold", "3back"))
+BALL3, P_IPAD = (341.7, 135.5), D.PROFILES["ipad"]                  # 第 3 顆的球心：同一回合 5 張截圖的球號（view.find_labels，寬 375 的點）
+B1, B2_ = pull_deg(180, P_IPAD["aspect"])                           # 往右拉、箭頭朝左
+_yy, _xx = np.mgrid[:B0.shape[0], :375]
+_deg, _L = A.pull_vec(B1, B2_, 375, B0.shape[0])
+IN = np.abs(_yy - BALL3[1])[..., None] <= np.vectorize(lambda s: A.halfwidth(s, _L))(BALL3[0] - _xx)[..., None]
+RED = np.median((HOLD - 0.4 * B0)[IN[..., 0]] / 0.6, 0)
+
+
+def moving(hold, tail, real=False):
+    """按下前 13 張 → 箭頭 hold 張 → 箭頭消失後 tail 張（BOSS 換到別的姿勢約 0.9 秒才回來）。"""
+    mix = lambda a, b, r: (1 - r) * a + r * b
+    bg = [mix(B0, B2, i / 26) for i in range(13)] + [mix(B2, B3, abs(i % 16 - 8) / 8) for i in range(hold)]
+    bg += [mix(B3, B2, (i % 4) / 12) if i < 26 else B0 for i in range(tail)]
+    bg = [b.astype("u1") for b in bg]
+    arrow = lambda b: HOLD if real else np.where(IN, 0.4 * b + 0.6 * RED, b).clip(0, 255).astype("u1")
+    path = os.path.join(TMP, f"boss_{len(os.listdir(TMP))}.mp4")
+    EV.encode([arrow(b) if 13 <= i < 13 + hold else b for i, b in enumerate(bg)], "ipad橫放", path)
+    return path
+
+
+for name, real in (("真圖", True), ("合成", False)):
+    path = moving(22, 38, real)
+    for call_s in (0, 2.6):                                         # 當時兩種結果：時間太長；放寬後挑到沒有箭頭的那張（分數不到 1000）
+        got, why, say, how = read("ipad橫放", path, B0, B1, B2_, call_s)
+        e = np.hypot(got["x"] * 375 - BALL3[0], got["y"] * B0.shape[0] - BALL3[1]) * 2 if got else None
+        check(f"箭頭後面的 BOSS 一直在動（{name}、上限 {D.film_most(call_s):.2f} 秒）：讀得到，球心離第 3 顆 ≤30 u" + (f"（{e:.1f}）" if got else ""), got is not None and e <= 30, (e, why, say))
+_r = read("ipad橫放", moving(45, 20), B0, B1, B2_)
+check("BOSS 在動、箭頭真的拉住太久才消失 → 照樣不用（時間太長）", _r[1] == "capture" and "太長" in _r[2], _r)
+_r = read("ipad橫放", moving(45, 0), B0, B1, B2_)
+check("BOSS 在動、箭頭到最後都沒消失 → STAYED", _r[1] == A.STAYED, _r)
+_r = read("ipad橫放", moving(0, 60), B0, B1, B2_)
+check("只有 BOSS 在動、沒有箭頭 → 不用", _r[0] is None and _r[1] != A.STAYED, _r)
+
+
+def two(frames, x):
+    """同一顆連續探測兩次（之前回合看過的位置 x），每次都拿到 frames；回兩次箭頭朝哪邊。"""
+    went = []
+    d = types.SimpleNamespace(name="ipad", profile=P_IPAD, aspect=lambda: P_IPAD["aspect"], keep=lambda *a: None,
+                              aim_probe=lambda p1, p2, why: (went.append("右" if p2[0] < p1[0] else "左"), (frames, {"mode": "ok"}))[1])
+    pr = AP.Prober()
+    pr._keep = lambda *a: None
+    for _ in range(2):
+        pr._probe(d, types.SimpleNamespace(pos={1: (x, 0.2, 0, "球號", 1)}, dev="ipad"), 1, {}, None, lambda m: None)
+    return "".join(went)
+
+
+BAD = [B0, HOLD, B2, B3]                                            # 當時挑錯的四張：沒有結果，但第一張看得出箭頭在右牆邊
+check("球靠右牆、第一次朝左沒結果 → 第二次還是朝左（朝右箭尖一定頂到牆）", two(BAD, 0.91) == "左左", two(BAD, 0.91))
+check("完全沒看到箭頭 → 照舊換邊", two([B0] * 4, 0.91) == "左右" and two([B0] * 4, 0.3) == "右左", (two([B0] * 4, 0.91), two([B0] * 4, 0.3)))
 
 
 def refuse(name, fn):

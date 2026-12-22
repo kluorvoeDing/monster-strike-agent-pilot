@@ -2,7 +2,7 @@
 iPad／主手機「拉弓看箭頭」用的：從探測那兩秒的錄影挑出和越獄機 ~/bin/aimprobe 一樣的四張圖（2026-12-22）。只讀影片、純計算，不碰手機。
 
 iphone-use 的拖曳是一個同步呼叫，按住期間不能另外截圖，所以 devices.IphoneUseDevice.aim_probe 是「開始錄影 → 一次多點拖曳（中央 → 拉到底停住 →
-回中央停住 → 放手）→ 停止錄影」。影片時間和手勢對不齊（串流有延遲、張距不固定），**哪一張是按住中只看畫面**：箭頭出現到消失的那一段。
+回中央停住 → 放手）→ 停止錄影」。影片時間和手勢對不齊（串流有延遲、張距不固定），**哪一張是按住中只看畫面**：箭頭出現到消失的那一段（看箭頭分數，不看畫面有沒有變：BOSS 會動）。
 
 1. open_strip：影片是什麼方向不能猜（iPad 橫放時串流可能沒轉正，沒有 iPad 錄影可以確認）→ 四個方向都試，和探測前那張截圖的遊戲直條比，
    只有一個像才用；都不像就不用（只是這次沒有結果）。
@@ -95,14 +95,26 @@ def open_strip(path: str, ref: Any, views: Sequence[Tuple[float, Sequence[float]
     return f, t, f"{w}x{h} 轉 {got[0][1]} 度（相似 {got[0][0]:.2f}）"
 
 
-def _mask(H: int, x: float, y: float, deg: float, L: float) -> Any:
-    """以 (x, y) 為球心的箭形（每 3 點一格）。"""
+def _scores(f: Any, x: float, y: float, deg: float, L: float, field: Sequence[float]) -> Any:
+    """每一張在 (x, y) 這個球心的箭頭分數：arrow._score 同一條算式，但只算這一個位置、每 3 點取一點、全部的張一起算（逐張叫 arrow.locate 要多 1 秒）。
+    不能只比「箭形裡面和按下前差多少」：會動的 BOSS 在箭形裡時，箭頭消失後還有一半以上的差（2026-12-23 03:07 iPad：69 → 42，分數是 4072 → 198）。"""
     import numpy as np
-    yy, xx = np.mgrid[1:H:3, 1:W:3].astype(float)
+    H = f.shape[1]
+    yy, xx = np.mgrid[1:H:3, 1:W:3]
     c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
     u, v = (xx - x) * c - (yy - y) * s, np.abs((xx - x) * s + (yy - y) * c)
-    hw = np.where(u < AR.BARB * L, AR.NECK * (u + L) / ((1 + AR.BARB) * L), AR.HEAD * (L - u) / ((1 - AR.BARB) * L))
-    return (np.abs(u) <= L) & (v <= hw * 0.8)
+    col = np.floor(u / 3).astype(int)                                           # 離球心一樣遠的一段：同一個顏色
+    m = (np.abs(u) <= L) & (v <= np.vectorize(AR.halfwidth)(u, L)) & (yy >= field[2] * H - AR.PAD_TOP) & (yy <= field[3] * H + AR.PAD_BOT)
+    o = np.argsort(col[m], kind="stable")
+    I = f[:, yy[m][o], xx[m][o]].astype("f4")
+    at = np.flatnonzero(np.diff(col[m][o], prepend=-9999))
+    num = np.diff(np.append(at, len(o)))
+    got = np.minimum(((I - I[1]) ** 2).mean(-1), AR.CLIP ** 2).mean(1) - AR.TAU ** 2
+    left = []
+    for al in AR.ALPHAS:
+        e = I - (1 - al) * I[1]
+        left.append(((e ** 2).mean(-1).sum(1) - ((np.add.reduceat(e, at, 1) ** 2).mean(-1) / num).sum(1)) / len(o))      # 同一段裡的散亂程度
+    return got - np.min(left, 0)
 
 
 def pick(f: Any, t: Sequence[float], p1: Sequence[float], p2: Sequence[float], field: Sequence[float], hold_s: float, most_s: float
@@ -126,11 +138,9 @@ def pick(f: Any, t: Sequence[float], p1: Sequence[float], p2: Sequence[float], f
         q = [min(range(n), key=lambda i: abs(t[i] - t[0] - (t[-1] - t[0]) * r)) for r in (0.45, 0.6)]
         return [f[1], f[q[0]], f[q[1]], f[-1]], f"{n} 張裡沒看到箭頭（最高 {g[0]['score']:.0f}）"
     top = g[1]
-    m = _mask(H, g[0]["x"], g[0]["y"], deg, L)
-    z = f[:, 1::3, 1::3].astype("i2")
-    tr = np.array([np.abs(a[m] - z[1][m]).mean() for a in z])                  # 箭形裡面和按下前差多少
-    ref = float(np.median([tr[i] for i in range(n) if abs(t[i] - t[top]) <= 0.1]))
-    on = tr >= ref / 2
+    sc = _scores(f, g[0]["x"], g[0]["y"], deg, L, field)
+    ref = float(np.median([sc[i] for i in range(n) if abs(t[i] - t[top]) <= 0.1]))
+    on = sc >= min(ref / 4, AR.BACK_MAX)                                       # 分數是色差的平方：1/4＝顏色淡到一半；而且 arrow.find 也認為「消失了」才算消失
     a = b = top
     while a > 0 and on[a - 1]:
         a -= 1

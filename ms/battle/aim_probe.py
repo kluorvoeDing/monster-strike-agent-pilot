@@ -82,6 +82,7 @@ class Prober:
         self.start = 0.0                 # 這一回合從哪一張開始
         self.t0, self.seen, self.n = 0.0, 0.0, 0
         self.tries, self.looks, self.said = 0, 0, False
+        self.same = False                    # 第二次探測沿用第一次的方向（見 _wall）
         self.pend: Any = None            # 找到、還沒確認的球心 (x, y, 說明)
         self.sent: Any = None            # 還沒確認的那次探測：(放手時間, 第幾顆, 探測前別的球, 探測前自己的球或 None)
         self.at: Any = None              # 判成「可能射出去了」時，探測前的球心（fired_at）
@@ -118,6 +119,7 @@ class Prober:
         now = time.time()
         if k != self.k:                          # 新的一回合（observe 看到別顆會清掉 k）。只看 turn_id 不行：認不出一張又變回來也會加 1
             self.k, self.start, self.n, self.tries, self.looks, self.pend, self.said = k, eyes.turn_t, 0, 0, 0, None, False
+            self.same = False
         if self.sent and self.sent[1] == k and eyes.fired_id != (k, eyes.turn_id):
             # 沒確認過之前不出手、不再探測（剛被關掉、這一張認不出輪到誰也一樣）
             if eyes.seen_t < self.sent[0] or (eyes.slot != k and now - self.sent[0] < FIRED_S):
@@ -247,13 +249,27 @@ class Prober:
         except Exception:
             return None
 
+    @staticmethod
+    def _wall(dev: Any, frames: Any, p1: Any, p2: Any) -> bool:
+        """沒結果、但第一張按住的圖看得出箭頭大概在哪，而且這個方向的箭尖沒頂到邊緣、換邊一定頂到 → 第二次不要換邊
+        （2026-12-23 03:07 iPad：球在 x 342／375，朝左可以、朝右箭尖會到 457）。只用來選方向，不當球心。"""
+        try:
+            h, w = frames[0].shape[:2]
+            deg, L = AR.pull_vec(p1, p2, w, h)
+            g = AR.locate(frames[0], frames[1], deg, L, dev.profile["field"])
+            dx = L * math.cos(math.radians(deg))
+            ok = lambda tip: AR.EDGE_PT <= tip <= AR.W_PT - AR.EDGE_PT
+            return g["score"] >= AR.SCORE_MIN and ok(g["x"] + dx) and not ok(g["x"] - dx)
+        except Exception:
+            return False
+
     def _probe(self, dev: Any, eyes: Any, k: int, others: Dict[int, Any], before: Any,
                log: Callable[[str], None]) -> str:
         from ms.battle.loop import pull_deg
         old = eyes.pos.get(k)                    # 之前回合看過的位置只拿來選先往哪邊拉（箭尖離牆遠的那邊），不當球心
         first = 180 if old and old[0] > 0.6 else 0
-        deg = first if self.tries == 0 else 180 - first
-        self.tries += 1
+        deg = first if self.tries == 0 or self.same else 180 - first
+        self.tries, self.same = self.tries + 1, False
         p1, p2 = pull_deg(deg, dev.aspect())
         t = time.time()
         self.sent, self.looks = (t, k, others, before), 0
@@ -286,6 +302,8 @@ class Prober:
             return "fired"
         if got:
             self.pend = (got["x"], got["y"], why)
+        else:
+            self.same = self._wall(dev, frames, p1, p2)
         return "wait"
 
 
