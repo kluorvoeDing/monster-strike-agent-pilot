@@ -339,6 +339,12 @@ with World(hours=5, setup=(0, "", None)) as w:
 with World(hours=30) as w:
     r = w.connect(P.renew)
     check("主手機沒有要連、只按續簽：續完放開", (r, w.did(), w.sup, P.intent(M)), ((True, "主手機續簽完成"), ["setup", "pause"], "off", False))
+with World(hours=30, setup=(1, FAILOUT, 0)) as w:                       # 2026-12-24：第一次失敗、第二次成功，頁面還寫著「續簽失敗」
+    w.connect(P.renew)
+    before = P.status(M)["text"]
+    w.setup = (0, "", 168)
+    r = w.connect(P.renew)
+    check("續簽失敗後再續成功：不再顯示舊的失敗原因", ("續簽失敗" in before, r[0], P.status(M)["state"], P.status(M)["text"], P.intent(M)), (True, True, "off", "續簽完成；要用再按連接", False))
 with World(hours=30, up=True, sup="on") as w:
     P.set_intent(M, True, up=True)
     r = w.connect(P.renew)

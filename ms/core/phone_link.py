@@ -605,6 +605,7 @@ def _attempt(name: str, log: Callable[[str], None], deadline: float, renew_first
                 log(f"[{name}] 已連接")
                 return True, f"{label}已連接" + ("，簽署已更新" if "setup" in touched else "")
             ok = _pause(name, log)                     # 主手機本來就沒有要連：續簽完放開
+            set_intent(name, False, "續簽完成" + ("；要用再按連接" if ok else NOT_STOPPED), since=since)      # 蓋掉上次失敗的原因；有人按過關閉就不蓋
             return ok, "主手機續簽完成" + ("" if ok else NOT_STOPPED)
         except Exception as e:  # noqa: BLE001
             why = str(e) if isinstance(e, _Stop) else f"{label}連接時出錯（{type(e).__name__}）"
