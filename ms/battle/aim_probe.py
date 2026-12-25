@@ -115,6 +115,12 @@ class Prober:
         if eyes.slot is not None and eyes.slot != self.k:
             self.k = None                        # 確定換人：下次輪到（就算又是同一顆）是新的一回合
 
+    def interrupted(self) -> None:
+        """Eyes.interrupt（暫停、太久沒看）：下一次 step 當成新的一回合，重新計時、算次數（不然接回後不再探測，單人 40 秒就停整場）。
+        還有沒確認的探測（sent）時不清：要先確認沒射出去。"""
+        if not self.sent:
+            self.k = None
+
     def step(self, dev: Any, eyes: Any, k: int, have: bool, log: Callable[[str], None], sure: bool) -> str:
         now = time.time()
         if k != self.k:                          # 新的一回合（observe 看到別顆會清掉 k）。只看 turn_id 不行：認不出一張又變回來也會加 1

@@ -29,6 +29,7 @@ SETTLE_MIN_S = 2.0          # 拉完至少這麼久才看停球位置
 REST_TOL = 0.012            # 兩張截圖的球位置差這麼少，才算停住
 MAX_IMAGES = 1600           # 全部裝置加起來最多留幾張圖（約 0.5 GB），超過刪最舊的
 _lock = threading.Lock()
+_full_said = False           # 「錄影已滿」一次執行只寫一行
 _active: List["Recorder"] = []          # 正在打的這一場，各台的記錄器（互相補飛行中的位置）
 MAX_SIGHT = 40
 FILM_S, FILM_FPS = 8.0, 60   # 每一發錄幾秒、每秒幾張（球最快每秒 3400 u，每秒 30 張時一張就飛 110 u；60 張每一發約 240 MB）
@@ -58,19 +59,26 @@ def prune(limit: int = MAX_IMAGES) -> int:
     fs = sorted(glob.glob(os.path.join(DIR, "*", "*.jpg")), key=os.path.getmtime)
     for f in fs[:max(0, len(fs) - limit)]:
         os.remove(f)
+    _prune_films()
+    return max(0, len(fs) - limit)
+
+
+def _prune_films(more: int = 0) -> bool:
+    """原始錄影超過上限時，從最舊的刪起（只刪追過路線的）。more=1：騰出再錄一段的空間。回傳：刪完有沒有在上限內。"""
     raws = sorted(glob.glob(os.path.join(DIR, "*", "*.raw")), key=os.path.getmtime)
     total, left = sum(os.path.getsize(f) for f in raws), len(raws)
+    ok = lambda: left + more <= MAX_FILMS and total + more <= MAX_FILM_BYTES
     for f in raws:
-        if left <= MAX_FILMS and total <= MAX_FILM_BYTES:
+        if ok():
             break
         if not os.path.exists(f[:-4] + ".track.json"):
-            continue          # 還沒追路線的不刪（追完下一次再刪）；空間真的不夠時 FILM_FREE 會先停止錄影
+            continue          # 還沒追路線的不刪（追完下一次再刪）；都沒追又滿了，film() 就先不錄
         total -= os.path.getsize(f)
         left -= 1
         os.remove(f)
         if os.path.exists(f[:-4] + ".log"):
             os.remove(f[:-4] + ".log")
-    return max(0, len(fs) - limit)
+    return ok()
 
 
 KIND_NAME = {"ally": "撞隊友", "enemy": "撞小怪", "boss": "撞 BOSS", "route": "自動選路線", "combo": "撞兩個隊友", "semi": "半自動"}
@@ -195,22 +203,38 @@ class Recorder:
         if self.pend and "t_end" not in self.pend:
             self.pend["t_end"] = round(time.time(), 2)
 
-    def film(self, dev: Any) -> None:
-        """拉弓前開始錄這一發（背景執行）：每秒 FILM_FPS 張，存成 <裝置>/<時間>_<第幾發>_film.raw（格式見 msctl/src/grab.c）。"""
+    def film(self, dev: Any) -> bool:
+        """拉弓前開始錄這一發（背景執行）：每秒 FILM_FPS 張，存成 <裝置>/<時間>_<第幾發>_film.raw（格式見 msctl/src/grab.c）。
+        回傳：畫面是不是（可能）正被錄影佔用。確定沒有開始錄（空間不夠、錄影已滿）才回 False，那一發的聚能照常驗證。"""
         s = self.pend
         if not s or len(s["pulls"]) != 1:
-            return
+            return True                              # 同一顆又拉一次：上一次的錄影可能還在跑
         dst = self._img("film")[:-4] + ".raw"
         s["film_want"] = True                        # 這一發應該要錄：錄不成也要留下紀錄，不能從資料裡消失
+        last = getattr(dev, "_film", None)
+        if last is not None and last.poll() is None:  # 要排在「錄影已滿」前面：上一段還在用畫面，不能說沒佔用
+            s["film_err"] = "上一段錄影還沒結束"
+            self.log(f"[{self.dev.name}] 這一發沒錄到（不影響戰鬥）：{s['film_err']}")
+            return True
         try:                                         # 錄不了只少一段錄影，這一發照樣記錄
             if shutil.disk_usage(DIR).free < FILM_FREE:
-                raise RuntimeError(f"Mac 剩不到 {FILM_FREE / 1e9:.0f} GB，不錄")
+                s["film_err"] = f"Mac 剩不到 {FILM_FREE / 1e9:.0f} GB，不錄"
+                self.log(f"[{self.dev.name}] 這一發沒錄到（不影響戰鬥）：{s['film_err']}")
+                return False
+            if not _prune_films(1):                  # 沒追過的不能刪，只好先不錄
+                global _full_said
+                s["film_err"] = "錄影已滿，先不錄"
+                if not _full_said:
+                    _full_said = True
+                    self.log(f"[{self.dev.name}] 錄影已滿（上限 {MAX_FILM_BYTES / 1e9:.0f} GB／{MAX_FILMS} 段），先不錄；用 tools/track_film.py 追完路線或手動清掉才會再錄")
+                return False
             dev.film(dst, FILM_S, FILM_FPS)
             s["film"], s["film_t"] = os.path.relpath(dst, DIR), round(time.time(), 3)
             self.films.append(s["film"])
         except Exception as e:
             s["film_err"] = str(e)[:200]
             self.log(f"[{self.dev.name}] 這一發沒錄到（不影響戰鬥）：{e}")
+        return True
 
     def _safe(self, fn: Any, *a: Any) -> None:
         try:

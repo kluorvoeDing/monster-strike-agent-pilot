@@ -77,13 +77,42 @@ ELIM_FIELD_PAD_U = 10.0   # 球心可到範圍（PROFILES field）往外放寬�
                           # 這是相對規格「框中心在 field 內」的放寬（暫定，v3 出來後用 tools/eval_ally_elim.py 量框中心偏差再訂）
 
 
+def battle_label(items: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """左下角的 BATTLE 字；沒看到回 None。"""
+    return next((i for i in items if S.norm(i["text"]).upper().startswith("BATTLE") and i["x"] < 0.15 and i["y"] > 0.75), None)
+
+
 def battle_no(items: List[Dict[str, Any]]) -> Optional[int]:
     """左下角 BATTLE 下面的數字（第幾關）。讀不到回 None。"""
-    b = next((i for i in items if S.norm(i["text"]).upper().startswith("BATTLE") and i["x"] < 0.15 and i["y"] > 0.75), None)
+    b = battle_label(items)
     if not b:
         return None
     n = next((S.norm(i["text"]) for i in items if i is not b and i["x"] < 0.15 and 0 < i["y"] - b["y"] < 0.035), "")
     return int(n) if re.fullmatch(r"[0-9]{1,2}", n) and 1 <= int(n) <= 20 else None      # 「①」的 isdigit() 也是 True
+
+
+def battle_zoom(png: str, items: List[Dict[str, Any]], rect: Any) -> Optional[int]:
+    """看得到 BATTLE 字、數字沒讀到（iPhone XS 的 1、4）：同一張截圖把那一小塊放大 3 倍再辨識一次（不多截圖）。讀不到回 None。"""
+    b = battle_label(items)
+    if not b:
+        return None
+    import tempfile
+    from PIL import Image
+    from ms.core import devices as D
+    x0, y0, x1, y1 = rect
+    top, bot = b["y"] - 0.02, min(1.0, b["y"] + 0.045)
+    im = Image.open(png).convert("RGB")
+    W, H = im.size
+    c = im.crop((int(x0 * W), int((y0 + top * (y1 - y0)) * H), int((x0 + 0.15 * (x1 - x0)) * W), int((y0 + bot * (y1 - y0)) * H)))
+    fd, tmp = tempfile.mkstemp(suffix=".png")
+    os.close(fd)
+    try:
+        c.resize((c.width * 3, c.height * 3), Image.LANCZOS).save(tmp)
+        got = D.vision_ocr(tmp)
+    finally:
+        os.remove(tmp)
+    got = [dict(i, x=i["x"] * 0.15, y=top + i["y"] * (bot - top)) for i in got]
+    return battle_no(got if battle_label(got) else [b] + got)
 
 
 WAVE_JUMPS = (1, 2)      # 換波只收比目前大 1 或 2（4 讀不到時 3→5 合法）
@@ -470,6 +499,8 @@ class Eyes:
         self.opening, self.fresh, self.cut = False, False, True
         self.matched = set()
         self.tracker.restart()
+        if self.prober and self.solo:            # 連線、刷羈絆一回合只有 30 秒：中斷後不重算，免得拉到換人之後（aim_probe.LATE_S）
+            self.prober.interrupted()
 
     def _forget(self) -> None:
         self.slot, self.how, self.n, self.turn_t, self.all_down = None, "", 0, NEVER, False

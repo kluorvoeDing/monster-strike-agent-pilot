@@ -241,6 +241,25 @@ def play_stage(dev: Device, mem_acc: Dict[str, Any], my_name: str, *, screens: A
             os.replace(eyes_file(dev, mem_acc), last_eyes_file(dev, mem_acc))
 
 
+def battle_rec(dev: Any, eyes: Any, items: List[Dict[str, Any]], mem: Dict[str, Any], battle: Optional[int]) -> Optional[int]:
+    """紀錄用的 BATTLE 數字：看得到 BATTLE 字、數字沒讀到時才補（iPhone XS 讀不到「1」，「4」也常讀不到）。
+    自己按出擊、還沒人射過＝1；其他每回合最多把這張截圖那一小塊放大辨識一次。不可以拿來決定怎麼出手。"""
+    if battle is not None or not BE.battle_label(items):
+        return battle
+    if mem.get("wave_fresh") and eyes.fresh:
+        return 1
+    if eyes.slot is None or eyes.n < 2:
+        return None
+    key = (eyes.round, eyes.slot)
+    if (mem.get("battle_zoom") or (None,))[0] != key:
+        mem["battle_zoom"] = (key, None)
+        try:
+            mem["battle_zoom"] = (key, BE.battle_zoom(dev.last_png, items, GAME_RECTS[dev.name]))
+        except Exception:
+            pass                             # 只少一個紀錄用的數字
+    return mem["battle_zoom"][1]
+
+
 def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: Any, my_name: str, screens: Any,
                 timeout_s: float, stopped_: Any, log_: Any, paused_fn: Any, on_shot: Any, semi_fn: Any) -> str:
     target = mem_acc.get("target") or {}
@@ -414,6 +433,7 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
                 t0 += time.time() - mem.get("pause_t", now)      # 暫停的時間（含看畫面）不算進這一關，也不算「沒出手」的時間
                 mem["pause_t"] = time.time()
                 eyes.interrupt()             # 暫停時使用者可能自己打過：之前看到的球和輪次都不能用
+                mem.pop("battle_zoom", None)
                 save_eyes()
                 battle_prev = 0.0
                 gate.arm(False)              # 暫停中每張照舊全文辨識（不空轉截圖）
@@ -432,6 +452,7 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
             SM.dw_ctx(target, items, mem, dev, shooting=False)      # 關卡有 dw_damage：記住這張的 HP 數字（沒有就什麼都不做）
             slot = eyes.see(dev.last_png, items, t_cap, strip, wave=wave)
             save_eyes()
+            battle = battle_rec(dev, eyes, items, mem, battle)      # 從這裡起只寫進紀錄；出手判斷用上面的 wave（沒有補）
             if eyes.used_old and not mem.get("old_logged"):
                 mem["old_logged"] = True
                 log_(f"[{dev.name}] 四張卡面都和上次一樣：啟用上次記住的樣子")
@@ -633,9 +654,8 @@ def _play_stage(dev: Device, mem_acc: Dict[str, Any], mem: Dict[str, Any], rec: 
             eyes.opening = eyes.fresh = False
             save_eyes()                      # 拉之前就存：拉完馬上當掉，也不會再當成開場
             film = mem_acc.get("film")           # True＝每一發；清單＝只錄這幾顆
-            filmed = bool(film and dev.can_switch and (film is True or slot in film))
-            if filmed:
-                rec.film(dev)                # 錄這一發的飛行（驗證反射路線用；失敗不影響戰鬥）
+            # 錄這一發的飛行（驗證反射路線用；失敗不影響戰鬥）。確定沒開始錄就不算在錄影，聚能照常驗證
+            filmed = bool(film and dev.can_switch and (film is True or slot in film)) and rec.film(dev) is not False
             # 聚能那一發才帶 gauge=True（越獄機開 closed_loop 時改走 gshot：看聚能條、滿格就放）；其他拖曳照舊
             sent = dev.drag(a, b, pull_ms, f"發射：第 {slot} 顆，{deg}°，{how}，位置看{src or '不到'}，輪到誰看{eyes.how}{gtext}{retry}",
                             **({"gauge": True} if gx else {}))
