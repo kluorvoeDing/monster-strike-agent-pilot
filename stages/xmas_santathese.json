@@ -26,7 +26,7 @@
   "smart_rules": {
     "priority": "weakpoint_first"
   },
-  "notes": "2026-12-10 20:00 iPhone 8（A02）實機盤點：活動冒險清單「期間限定！ 神聖反律 聖塔鐵桀」，持有時間 3 小時、清單寫「還有7日」；只有「超究極」一列，消耗體力 40。四台 1P～4P 隊伍使用者已在遊戲裡排好，全部反射角；不寫 team、不換隊。iPhone 8＝A02（房主）、iPhone 7＝A03。ended 沒寫（台版結束時間未確認，不猜）。",
+  "notes": "2026-12-10 20:00 iPhone 8（A02）實機盤點：活動冒險清單「期間限定！ 神聖反律 聖塔鐵桀」，持有時間 3 小時、清單寫「還有7日」；只有「超究極」一列，消耗體力 40。四台 1P～4P 隊伍使用者已在遊戲裡排好，全部反射角；不寫 team、不換隊。iPhone 8＝A02（房主）、iPhone 7＝A03。ended：2026-12-20 21:45 主手機實際捲活動冒險清單，已找不到這關。",
   "guide": {
     "gimmicks": {
       "傷害護罩": "設置在敵人周圍或關卡中，碰到就受傷（陷阱詳情原文）。",
@@ -38,5 +38,6 @@
       "第 2 關：4 隻小怪各帶弱點、會互相復活，要盡量同一輪內打倒；反射球優先撞不同小怪的弱點側（smart_rules.priority＝weakpoint_first）。"
     ],
     "source": "2026-12-10 iPhone 8 實機盤點（tools/fixtures/event_santathese_1210/11_santathese_open、12_detail、13_gimmick）；第 2 關機制為使用者提供"
-  }
+  },
+  "ended": true
 }

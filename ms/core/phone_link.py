@@ -368,10 +368,13 @@ def status(name: str) -> Dict[str, Any]:
 LOGIN = "Xcode 的 Apple ID 登入失效：打開 Xcode › Settings › Accounts 重新登入"
 TRUST = "手機還沒信任開發者憑證：設定 › 一般 › VPN 與裝置管理 › 信任"
 PROXY = "網路代理或 VPN 擋住了，先關掉再試"
+# 建置紀錄（build log）只看這幾種；其他字在正常的紀錄裡也會出現
+_BUILD_REASONS = (("iOS [\\d.]+ is not installed", "Xcode 少了 iOS 元件：打開 Xcode › Settings › Components 安裝 iOS，再試一次"),
+                  ("No Accounts?\\b|No Account for Team|Unable to log in|session has expired|[Ii]nvalid credentials|sign in with your Apple", LOGIN),
+                  ("errSecInteractionNotAllowed|User interaction is not allowed", "Mac 的鑰匙圈鎖住了：先解鎖 Mac"),
+                  ("Could not resolve host|NSURLErrorDomain|Internet connection|network connection", "Mac 沒有網路，連不到 Apple"))
 _REASONS = (("driven by session|phone_owned", "正被別的工作階段使用，等它結束再試"),
-            ("No Accounts?\\b|No Account for Team|Unable to log in|session has expired|[Ii]nvalid credentials|sign in with your Apple", LOGIN),
-            ("errSecInteractionNotAllowed|User interaction is not allowed", "Mac 的鑰匙圈鎖住了：先解鎖 Mac"),
-            ("Could not resolve host|NSURLErrorDomain|Internet connection|network connection", "Mac 沒有網路，連不到 Apple"),
+            *_BUILD_REASONS,
             ("provisioning profile", "拿不到 Apple 的描述檔：打開 Xcode › Settings › Accounts 重新整理帳號，再試一次"),
             ("not trusted|VPN & Device Management", TRUST),
             ("isn't connected|not currently connected|not on USB|did not come back", "手機沒有接上"),
@@ -380,7 +383,7 @@ _REASONS = (("driven by session|phone_owned", "正被別的工作階段使用，
 
 
 def failure_reason(out: str, build_log: str = "") -> str:
-    """setup 輸出最後一條 ✗（含它下面縮排的說明）→ 繁中原因。描述檔失敗時再看建置紀錄，分得出是登入還是網路。"""
+    """setup 輸出最後一條 ✗（含它下面縮排的說明）→ 繁中原因。描述檔或建置失敗時再看建置紀錄，分得出是缺 iOS 元件、登入還是網路。"""
     lines = re.sub(r"\x1b\[[0-9;]*m", "", out).splitlines()
     at = [i for i, ln in enumerate(lines) if ln.lstrip().startswith("✗")]
     if not at:
@@ -394,11 +397,11 @@ def failure_reason(out: str, build_log: str = "") -> str:
 
     def zh(s: str, only: Any = _REASONS) -> str:
         return next((t for pat, t in only if re.search(pat, s)), "")
-    if "provisioning profile" in text and build_log:
+    if build_log and re.search("provisioning profile|build-for-testing failed", text):
         with contextlib.suppress(OSError):
             with open(build_log, "rb") as f:
                 f.seek(max(0, os.path.getsize(build_log) - 40000))
-                deep = zh(f.read().decode("utf-8", "replace"), _REASONS[1:4])
+                deep = zh(f.read().decode("utf-8", "replace"), _BUILD_REASONS)
             if deep:
                 return deep
     return zh(text) or text[:80]

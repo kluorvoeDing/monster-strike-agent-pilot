@@ -41,11 +41,12 @@ G = "games/monster-strike/"
 WANT = [G + x for x in ("bond_ledger.json", "gacha_signin_ledger.json", "bond_config.json", "config.json", "orbs.json", "ranks.json",
                         "stages/a.json", "stages/sub/b.md", "teams/t.json")] + \
        ["msctl/" + x for x in ("msctl.py", "devlock.py", "accounts.json", "帳號清單.csv", "rename_plan.csv", "rename_plan.json", "sync_pending.json",
-                               "current_account.txt", "current_account_iphonexs.txt")] + \
+                               "current_account.txt", "current_account_iphonexs.txt", "src/touch.c", "src/ocr.swift", "src/touch.entitlements", "test/x.sh",
+                               "build_gshot.sh", "rejailbreak.sh", "XS_HANDOFF.md")] + \
        ["auto-renew/renew.sh", "MSSwitch/Sources/main.swift", "MSSwitch/Resources/Info.plist", "MSSwitch/Resources/icon.png"]
 NOT = [G + x for x in ("bond_status.json", "bond.log", "farm_bond.py", "stages/shot.png", "stages/m.onnx", "teams/x.jpg", "stages/.DS_Store",
                        "sub/x_ledger.json", "bond_ledger.json.bak")] + \
-      ["msctl/msctl.log", "msctl/backups/old.py", "auto-renew/backup/x.sh", "MSSwitch/build/a.deb", "外面.txt"]
+      ["msctl/msctl.log", "msctl/backups/old.py", "msctl/backups/old.sh", "msctl/data10.bin", "msctl/build/gshot", "msctl/test/fixtures/a.jpg", "auto-renew/backup/x.sh", "MSSwitch/build/a.deb", "外面.txt"]
 
 
 def tree(name):

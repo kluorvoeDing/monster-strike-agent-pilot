@@ -370,6 +370,21 @@ for text, want in (("the iPhone isn't connected to this Mac — plug it in over 
                    ("Could not resolve host: developerservices2.apple.com", "網路"), ("something nobody has seen", "something nobody has seen")):
     check(f"原因：{text[:30]}", want in R(f"✗ 前面的錯\n✓ ok\n\x1b[0;31m✗ {text}\x1b[0m\n⚠  setup failed"), True)
 check("沒有 ✗ 行", R("✓ ok"), "")
+with tempfile.TemporaryDirectory() as td:                               # 2026-12-25：建置失敗只顯示被截斷的英文
+    blog = os.path.join(td, "build.log")
+    BUILD = f"✗ device runner product is not launchable: build-for-testing failed (log: {blog})\n"
+    check("建置失敗、沒有紀錄檔：不出錯", R(BUILD, blog).startswith("device runner product"), True)
+    check("描述檔失敗、沒有紀錄檔：不出錯", "描述檔" in R(FAILOUT, blog), True)
+    IOS = "xcodebuild: error: Unable to find a destination matching the provided destination specifier:\n\t{ platform:iOS, error:iOS 26.5 is not installed. }"
+    for what, deep, want in (("缺 iOS 元件", IOS, "少了 iOS 元件"), ("只有 not installed 那句", "error:iOS 26.5 is not installed.", "少了 iOS 元件"),
+                             ("登入失效", "error: No Accounts: Add a new account in Accounts settings.", P.LOGIN),
+                             ("鑰匙圈", "errSecInteractionNotAllowed", "鑰匙圈"), ("網路", "Could not resolve host: x", "沒有網路")):
+        with open(blog, "w", encoding="utf-8") as f:
+            f.write("Provisioning Profile: x\n" + deep + "\n")
+        check(f"看建置紀錄：{what}", (want in R(BUILD, blog), want in R(FAILOUT, blog)), (True, True))
+    with open(blog, "w", encoding="utf-8") as f:
+        f.write("locked proxy timed out\nUnable to find a destination matching\n")   # 不在清單上的字不可拿來猜；「找不到目的地」手機剛好斷線也會印
+    check("紀錄看不出原因：照舊", (R(BUILD, blog).startswith("device runner product"), "描述檔" in R(FAILOUT, blog)), (True, True))
 
 # ---------- 關閉、放棄 ----------
 with World(up=True, sup="on") as w:

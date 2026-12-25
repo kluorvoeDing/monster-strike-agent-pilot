@@ -1,4 +1,5 @@
 import ast
+import copy
 import io
 import json
 import math
@@ -10,6 +11,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlencode, urlparse
@@ -865,15 +867,45 @@ def flags_tail(*flags: str) -> str:
     return "( (" + "|".join(flags) + ")( .*)?)?"
 
 
+_PROCS = threading.local()             # 只給一個讀取請求用的行程清單（proc_snapshot）
+
+
+@contextmanager
+def proc_snapshot():
+    """一次讀取請求裡只查一次行程（以前 /api/bond/state 一次要查 13 次，0.35 秒）。只包「看狀態」的請求；
+    開始、停止、強制結束不能包，一定要現查。每個執行緒各自一份，請求結束就丟掉。"""
+    _PROCS.memo = {}
+    try:
+        yield
+    finally:
+        _PROCS.memo = None
+
+
+def forget_procs() -> None:
+    """這個請求裡先前查到的行程作廢，下一次重新查（run_summary 的 recheck 要看「現在」）。"""
+    if getattr(_PROCS, "memo", None):
+        _PROCS.memo.clear()
+
+
 def script_procs(pattern: str) -> List[Tuple[int, str]]:
     """正在跑的腳本 [(pid, 命令列)]。pgrep 只用來縮小範圍（用檔名），真正算不算看 ps 的整行命令列有沒有符合 pattern。
     在跑沒、裝置佔用、停止、強制結束都用這個。"""
+    memo = getattr(_PROCS, "memo", None)
+    if memo is None:
+        rows = _list_procs()
+    else:
+        rows = memo["rows"] if "rows" in memo else memo.setdefault("rows", _list_procs())
+    return [(pid, args) for pid, args in rows if re.fullmatch(pattern, args, re.S)]
+
+
+def _list_procs() -> List[Tuple[int, str]]:
+    """候選的腳本行程（檔名對得上的都列，還沒看 pattern）。"""
     pids = subprocess.run(["pgrep", "-f", r"(farm_[a-zA-Z0-9_]+|gacha_signin|hero_check|assist)\.py"], capture_output=True, text=True).stdout.split()
     if not pids:
         return []
     out = subprocess.run(["ps", "-ww", "-o", "pid=,args=", "-p", ",".join(pids)], capture_output=True, text=True, errors="replace").stdout
     rows = [ln.strip().split(None, 1) for ln in out.splitlines() if ln.strip()]
-    return [(int(r[0]), r[1]) for r in rows if len(r) == 2 and r[0].isdigit() and re.fullmatch(pattern, r[1], re.S)]
+    return [(int(r[0]), r[1]) for r in rows if len(r) == 2 and r[0].isdigit()]
 
 
 Proc = Tuple[int, str]                # (pid, 啟動時間)：只看 pid 的話，舊的結束後號碼可能給別的程式用
@@ -1044,8 +1076,7 @@ def battle_accounts() -> List[Dict[str, Any]]:
 
 
 def battle_state() -> Dict[str, Any]:
-    lines = _tail(EVENT_LOG, 3000)
-    ev = event_state(lines)
+    ev = event_state()
     boards = {}
     for d in BATTLE_DEVICES:      # 每台最後一張出手前的畫面（待機時左邊顯示它，不顯示舊腳本的決策圖）
         fn = os.path.join(EVENT_BOARD_DIR, f"{d}_board.png")
@@ -1056,7 +1087,7 @@ def battle_state() -> Dict[str, Any]:
             "keep_phone_save": list(EVENT_SMALLS),     # 哪幾台能勾「沿用手機存檔」；前端沒看到這個鍵（伺服器還是舊版）就不顯示
             "event": ev, "boards": boards, "farm": farm_running(), "in_use": users, "accounts": battle_accounts(),
             "usb": {n: BOND_DEVICE_UDIDS[n] in ids for n in BATTLE_DEVICES},
-            "link": device_links(ids, users, lines[-400:]), "usb_error": usb_error(),     # link：usb／wifi／""（都沒有在線證據）
+            "link": device_links(ids, users, _tail(EVENT_LOG, 400)), "usb_error": usb_error(),     # link：usb／wifi／""（都沒有在線證據）
             "last_event": run_summary(EVENT_LOG, ev["running"], event_running)}
 
 
@@ -1172,7 +1203,7 @@ def bond_state() -> Dict[str, Any]:
             "failed": sum(1 for r in rows if r["status"] == "failed"),
             "gacha": gacha_state(), "training": training_state(), "event": event_state(), "hero": (hero := hero_state()),
             "smalls": smalls_state(orbs_state(), hero),
-            "attention": attention(), "in_use": device_users(), "acc_in_use": accounts_busy(),
+            "attention": attention(), "in_use": device_users(), "acc_in_use": accounts_busy(), "acc_by_device": accounts_by_device(),
             "last": {"bond": run_summary(BOND_LOG, running, bond_running), "training": run_summary(TRAINING_LOG, training_running(), training_running),
                      "gacha": run_summary(GACHA_LOG, gacha_running(), gacha_running),
                      "event": run_summary(EVENT_LOG, event_running(), event_running)}}
@@ -1231,23 +1262,36 @@ def event_running() -> bool:
     return bool(script_procs(EVENT_PATTERN))
 
 
-def event_state(lines: Optional[List[str]] = None) -> Dict[str, Any]:
-    """活動冒險卡片：每關今天過幾場、累計幾場、最後一行日誌、哪些裝置接著。lines＝呼叫端已經讀好的 event.log 尾巴（省一次讀檔）。"""
+def event_lines(today: str) -> List[str]:
+    """這個遊戲日（4:00 起）的 event.log，並且一定含最後一個「活動冒險開始」（跨過 4:00 的一輪進度才算得對）。"""
+    need = {"old", "start"}
+
+    def stop(l: str) -> bool:
+        if "活動冒險開始" in l:
+            need.discard("start")
+        if _older_than(l, f"{today} 04:00:00"):
+            need.discard("old")
+        return not need
+    return _log_back(EVENT_LOG, stop)[0]
+
+
+def event_state() -> Dict[str, Any]:
+    """活動冒險卡片：每關今天過幾場、累計幾場、最後一行日誌、哪些裝置接著。"""
     import datetime as _dt
     today = (_dt.datetime.now(_dt.timezone(_dt.timedelta(hours=8))) - _dt.timedelta(hours=4)).strftime("%Y-%m-%d")
     led = _read_json(EVENT_LEDGER) if os.path.isfile(EVENT_LEDGER) else {}
-    if lines is None:
-        lines = _tail(EVENT_LOG, 3000)    # 從檔尾讀（event.log 好幾 MB，不整個讀進來）
+    lines = event_lines(today)
 
     def game_day(l: str) -> str:
         m = re.match(r"\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\]", l)
         if not m:
             return ""
         return (_dt.datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S") - _dt.timedelta(hours=4)).strftime("%Y-%m-%d")
+    cleared = [l for l in lines if "過關：" in l and game_day(l) == today]
     stages = []
     for sid, name in event_stages():
         stages.append({"id": sid, "name": name,
-                       "today": sum(1 for l in lines if f"過關：{name}" in l and game_day(l) == today),
+                       "today": sum(1 for l in cleared if f"過關：{name}" in l),
                        "total": sum(v.get(sid, {}).get("clears", 0) for v in led.values() if isinstance(v, dict))})
     running = event_running()
     run_done = run_total = 0          # 這一次（最後一個「開始」之後）排了幾場、過了幾場
@@ -1444,9 +1488,10 @@ def training_state() -> Dict[str, Any]:
     failed = sum(1 for k in paths if led.get(k, {}).get("status") in ("failed", "fatal", "no_stamina") and led[k].get("date") == today)
     clears, last = 0, ""
     if os.path.isfile(TRAINING_LOG):
-        lines = _tail(TRAINING_LOG, 3000)     # training.log 好幾 MB：從檔尾讀
-        clears = sum(1 for l in lines if l.startswith(f"[{today}") and "打完回到主選單" in l)
-        tail = [l for l in lines[-40:] if "-> " not in l]
+        # 過關後停在主選單或冒險選單，兩種都算（ms/screens/training.py 的 kind="done"）
+        clears = sum(1 for l in _tail_since(TRAINING_LOG, f"{today} 00:00:00")
+                     if "打完回到" in l and l.startswith(f"[{today}") and ("打完回到主選單" in l or "打完回到冒險選單" in l))
+        tail = [l for l in _tail(TRAINING_LOG, 40) if "-> " not in l]
         last = tail[-1] if tail else ""
     ids = usb_ids()
     single = {n: led.get(f"device:{n}", {}).get("status") for n in ("ipad", "main16pm")}
@@ -1601,6 +1646,124 @@ def _tail(path: str, n: int = 4000) -> List[str]:
     if pos > 0:
         lines = lines[1:]           # 第一段可能是半行（也可能切在 UTF-8 字中間）：不要
     return [l.decode("utf-8", errors="replace").rstrip("\r") for l in lines[-n:]]
+
+
+# ---------- 往回讀到指定的那一行（2026-12-25）：以前固定讀最後幾千行，長的一輪、打得多的日子會少算 ----------
+LOG_CAP = 40000                       # 最多往回看幾行
+LOG_BLOCK = 256 << 10                 # 一次往回讀多少
+LOG_KEEP = 8                          # 最多記住幾個日誌
+_LOG_LOCK = threading.Lock()
+_LOG_WINS: Dict[str, "_LogWin"] = {}  # 路徑 → 讀過的那一段（最近用到的在後面）
+_RUN_MEMO: Dict[str, Tuple[Any, Any]] = {}    # 路徑 → (檔案有沒有變, 上一輪的結果)
+
+
+class _LogWin:
+    """一個日誌已經讀進來的尾段。檔案沒變不開檔；變長只讀新增的部分；變短、換檔、內容對不上才重讀。"""
+
+    def __init__(self, f: Any, st: os.stat_result) -> None:
+        self.sig, self.end, self.lines = _log_sig(st), st.st_size, []
+        at, buf = self.end, b""
+        while at > 0 and b"\n" not in buf:      # 最後一行可能還沒寫完：另外放在 rest
+            step = min(65536, at)
+            at -= step
+            f.seek(at)
+            buf = f.read(step) + buf
+        cut = buf.rfind(b"\n") + 1
+        self.rest, self.pos = buf[cut:], at + cut      # pos＝lines 第一行在檔案的位置
+        self._mark(f)
+
+    def _mark(self, f: Any) -> None:
+        self.mark_at = max(0, self.end - 4096)
+        f.seek(self.mark_at)
+        self.mark = f.read(self.end - self.mark_at)
+
+    def grow(self, f: Any, st: os.stat_result) -> bool:
+        """接上新增的部分；不是單純變長就回 False（要重讀）。"""
+        if st.st_ino != self.sig[0] or not 0 < st.st_size - self.end <= 8 << 20:
+            return False
+        f.seek(self.mark_at)
+        if f.read(len(self.mark)) != self.mark:
+            return False
+        new = self.rest + f.read(st.st_size - self.end)
+        parts = new.split(b"\n")
+        self.rest = parts.pop()
+        self.lines += _log_decode(parts)
+        if len(self.lines) > 2 * LOG_CAP:        # 一直在寫的日誌：太舊的丟掉（剩下的已經是上限，不會再用 pos 往前讀）
+            del self.lines[:-LOG_CAP]
+            self.pos = max(1, self.pos)          # 前面還有，不算整份
+        self.sig, self.end = _log_sig(st), st.st_size
+        self._mark(f)
+        return True
+
+    def older(self, f: Any) -> None:
+        """往前多讀一塊完整的行。"""
+        step = LOG_BLOCK
+        while True:
+            at = max(0, self.pos - step)
+            f.seek(at)
+            buf = f.read(self.pos - at)
+            cut = buf.find(b"\n") + 1 if at > 0 else 0
+            if at <= 0 or cut < len(buf):
+                break
+            step *= 2                            # 一行比一塊還長
+        self.lines[:0] = _log_decode(buf[cut:].split(b"\n")[:-1])
+        self.pos = at + cut
+
+
+def _log_sig(st: os.stat_result) -> Tuple[int, int, int]:
+    return st.st_ino, st.st_size, st.st_mtime_ns
+
+
+def _log_decode(rows: List[bytes]) -> List[str]:
+    return [l.decode("utf-8", errors="replace").rstrip("\r") for l in rows]
+
+
+def _log_back(path: str, stop: Callable[[str], bool]) -> Tuple[List[str], str, Any]:
+    """從檔尾往回找到第一個 stop 成立的行 → (那一行到檔尾, 狀態, 檔案簽名)。
+    狀態：found＝找到；whole＝整份看完都沒有；cut＝看了 LOG_CAP 行還沒找到（更前面的沒看）。"""
+    f = None
+    with _LOG_LOCK:
+        try:
+            w = _LOG_WINS.pop(path, None)
+            if w is None or w.sig != _log_sig(os.stat(path)):
+                f = open(path, "rb")
+                st = os.fstat(f.fileno())
+                if w is None or not (w.sig == _log_sig(st) or w.grow(f, st)):
+                    w = _LogWin(f, st)
+            tail = _log_decode([w.rest]) if w.rest else []
+            if tail and stop(tail[0]):
+                state, out = "found", tail
+            else:
+                seen = 0                         # 從後面數來看過幾行
+                while True:
+                    n = len(w.lines)
+                    hit = next((i for i in range(n - 1 - seen, max(-1, n - 1 - LOG_CAP), -1) if stop(w.lines[i])), None)
+                    seen = min(n, LOG_CAP)
+                    if hit is not None or seen >= LOG_CAP or w.pos <= 0:
+                        break
+                    f = f or open(path, "rb")
+                    w.older(f)
+                state = "found" if hit is not None else "cut" if n > LOG_CAP or w.pos > 0 else "whole"
+                out = w.lines[hit if hit is not None else max(0, n - LOG_CAP):] + tail
+            _LOG_WINS[path] = w
+            while len(_LOG_WINS) > LOG_KEEP:
+                _LOG_WINS.pop(next(iter(_LOG_WINS)))
+            return out, state, w.sig
+        except OSError:
+            return [], "whole", None
+        finally:
+            if f:
+                f.close()
+
+
+def _older_than(l: str, since: str) -> bool:
+    return l.startswith("[20") and l[1:20] < since
+
+
+def _tail_since(path: str, since: str) -> List[str]:
+    """since（「2026-12-25 04:00:00」）以後的行：從檔尾往回讀到第一行更早的為止。"""
+    lines, state, _ = _log_back(path, lambda l: _older_than(l, since))
+    return lines[1:] if state == "found" else lines
 
 
 # ---------- 底部日誌列（2026-12-11）：跟著正在跑的任務讀即時日誌，不再讀 10/31 停用舊腳本寫的 telemetry.json ----------
@@ -1844,6 +2007,9 @@ def _run_task(first: str, last: str) -> str:
     return "other" if "活動冒險" not in last else "coop" if re.search(r"活動冒險開始（\d+ 台連線", first) else "solo"
 
 
+CUT_NOTE = "紀錄太長，數字不完整"
+
+
 def run_summary(path: str, running: bool, recheck: Optional[Callable[[], bool]] = None) -> Optional[Dict[str, Any]]:
     """上一次跑完的結果：幾點結束、為什麼結束、成功幾個、失敗幾個（從紀錄檔最後一段「開始…結束」整理）。
     stop_code＝特別的停法（STOP_*；一般是空字串），stops＝哪幾台、哪個帳號、哪一種，
@@ -1853,15 +2019,37 @@ def run_summary(path: str, running: bool, recheck: Optional[Callable[[], bool]] 
     recheck＝再查一次有沒有在跑：running 是讀日誌之前查的，剛啟動時日誌已經有開始行，會誤以為沒有正常結束。"""
     if running:
         return None
-    lines = _tail(path)
+    lines, state, sig = _log_back(path, lambda l: "] ===== " in l and bool(RUN_START.search(l)))
+    with _LOG_LOCK:
+        memo = _RUN_MEMO.get(path)
+    if sig is not None and memo and memo[0] == sig:
+        out = memo[1]
+    else:
+        out = _run_result(lines, state)
+        with _LOG_LOCK:
+            _RUN_MEMO.pop(path, None)
+            _RUN_MEMO[path] = (sig, out)
+            while len(_RUN_MEMO) > LOG_KEEP:
+                _RUN_MEMO.pop(next(iter(_RUN_MEMO)))
+    if out and out["stop_code"] == STOP_NO_END:      # 最後一次有開始、沒結束，又沒有在跑：不要拿上一輪的結果充數
+        forget_procs()                               # 要看「現在」有沒有在跑，不能用這個請求先前查到的
+        if recheck and recheck():
+            return None
+    return copy.deepcopy(out)
+
+
+def _run_result(lines: List[str], state: str) -> Optional[Dict[str, Any]]:
+    """run_summary 的內容；lines、state 是 _log_back 找最近一個 RUN_START 的結果。"""
     end = next((i for i in range(len(lines) - 1, -1, -1) if RUN_END.search(lines[i])), None)
-    last = next((i for i in range(len(lines) - 1, -1, -1) if RUN_START.search(lines[i])), None)
-    if last is not None and (end is None or last > end):      # 最後一次有開始、沒結束，又沒有在跑：不要拿上一輪的結果充數
-        return None if recheck and recheck() else _no_end_summary(lines[last:])
+    cut = state == "cut"                             # 太長，沒看到開始那一行：數字不能用
     if end is None:
-        return None
-    start = next((i for i in range(end, -1, -1) if RUN_START.search(lines[i])), 0)
-    seg = lines[start:end + 1]
+        if state == "whole":
+            return None
+        out = _no_end_summary(lines)
+        if cut:
+            out.update(ok=None, fail=None, lost=None, task="other", reason=out["reason"] + "；" + CUT_NOTE)
+        return out
+    seg = lines[:end + 1]
     ok, fail, lost, reason = _seg_counts(seg)
     marks = end_notes(seg[-1])
     stops = [phone_save_stop(d, n, seg) for d, n in marks if PHONE_SAVE_KEY in n]
@@ -1880,6 +2068,9 @@ def run_summary(path: str, running: bool, recheck: Optional[Callable[[], bool]] 
     if m:                       # 結束那行自己有統計（簽到領獎）：用它，不再另外數
         reason = (reason + "；" if reason and reason != "名單刷完了" else "") + m.group(1)
         ok = fail = lost = None
+    elif cut:
+        ok = fail = lost = None
+        reason = (reason + "；" if reason else "") + CUT_NOTE
     elif not reason and not kept:
         reason = "跑完了"
     if kept:       # 放最前面；同一段還有別的停止原因（危險畫面、程式出錯）照樣接在後面
@@ -1889,11 +2080,12 @@ def run_summary(path: str, running: bool, recheck: Optional[Callable[[], bool]] 
         reason += f"；跳過 {skipped} 個（另一台打過、還沒同步" + (f"；其中 {both} 個兩台都有還沒同步的進度，需要人工確認" if both else "") + "）"
     stopped_dev = [l for l in seg if "這台先停" in l]
     if stopped_dev:
-        reason += "；" + "、".join(re.sub(r"^\[|\].*", "", l) for l in stopped_dev) + " 連續出錯先停"
+        devs = [m.group(1) if (m := re.match(r"^\[[^\]]*\] \[(\w+)\]", l)) else "" for l in stopped_dev]
+        reason += "；" + "、".join(DEV_LABEL.get(d, d) for d in dict.fromkeys(devs) if d) + " 連續出錯先停"
     t = re.match(r"^\[(\d{4})-(\d\d-\d\d \d\d:\d\d)", seg[-1])
     review = [l.split("檢討：", 1)[1] for l in seg if "] 檢討：" in l]          # battle_review.log_batch
     return {"end": t.group(2) if t else "", "reason": reason, "ok": ok, "fail": fail, "lost": lost, "review": review,
-            "stop_code": code, "stops": stops, "notes": notes, "skipped": skipped, "skipped_both": both, "task": _run_task(seg[0], seg[-1])}
+            "stop_code": code, "stops": stops, "notes": notes, "skipped": skipped, "skipped_both": both, "task": "other" if cut else _run_task(seg[0], seg[-1])}
 
 
 # 失敗截圖檔名：.debug_captures/bond/<裝置>/MMDD-HHMMSS_<標籤>.png；超過幾小時的會被 ms/core/capture_retention 轉成同名 .jpg
@@ -1931,7 +2123,9 @@ def attention() -> List[Dict[str, Any]]:
     fails: Dict[tuple, Dict[str, Any]] = {}
     for what, path in (("刷羈絆", BOND_LOG), ("訓練冒險", TRAINING_LOG), ("簽到領獎", GACHA_LOG)):
         cur: Dict[str, str] = {}
-        for l in _tail(path, 6000):
+        for l in _tail_since(path, since):
+            if "失敗：" not in l and "帳號" not in l:      # 先用便宜的比對濾掉大部分的行
+                continue
             m = re.match(r"^\[([\d\- :]{19})\] \[(\w+)\] (.*)$", l)
             if not m or m.group(1) < since:
                 continue
@@ -2184,6 +2378,15 @@ def accounts_busy() -> Dict[str, str]:
     try:
         import devlock
         return {o["account"]: o.get("task") or "" for o in devlock.accounts_in_use() if o.get("account")}
+    except Exception:
+        return {}
+
+
+def accounts_by_device() -> Dict[str, str]:
+    """{裝置: 正在用的帳號路徑}。兩台小帳跑同一種任務時，任務名稱分不出是哪一台，要看帳號鎖記的裝置。"""
+    try:
+        import devlock
+        return {o["device"]: o["account"] for o in devlock.accounts_in_use() if o.get("device") and o.get("account")}
     except Exception:
         return {}
 
@@ -2552,11 +2755,15 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             dev = (parse_qs(u.query).get("dev") or [""])[0]
             self._bond_shot(dev)
         elif p == "/api/bond/state":
-            self._json(bond_state())
+            with proc_snapshot():
+                state = bond_state()
+            self._json(state)
         elif p == "/api/phones":
             self._json({"phones": phones_state()})
         elif p == "/api/battle/state":
-            self._json(battle_state())
+            with proc_snapshot():
+                state = battle_state()
+            self._json(state)
         elif p == "/api/event/board.png":
             dev = (parse_qs(u.query).get("dev") or [""])[0]
             fn = os.path.join(EVENT_BOARD_DIR, f"{dev}_board.png") if dev in BATTLE_DEVICES else ""
@@ -2857,7 +3064,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         elif p == "/api/bond/start":
             data = json.loads(raw or "{}")
             if bond_running():
-                self._json({"ok": True})
+                # 按過停止、還在收尾（釋放手機、存回）：這時不會開新的一輪，要講清楚，不能回「開始了」
+                self._json({"ok": False, "msg": "上一輪還在收尾（最多約 1 分鐘），停好再按開始"} if os.path.exists(BOND_STOPFILE) else {"ok": True})
                 return
             bcfg = _read_json(BOND_CONFIG) if os.path.isfile(BOND_CONFIG) else {}
             auto = bcfg.get("mode", "semi") == "auto"
@@ -2987,8 +3195,9 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 signal_scripts(BOND_PATTERN, "TERM", targets)
 
                 def _ensure_dead() -> None:
-                    time.sleep(12)
-                    signal_scripts(BOND_PATTERN, "KILL", targets, children=True)
+                    # 主手機釋放確認就要 10 秒：給 60 秒收尾，還在才強制
+                    if not wait_gone(BOND_PATTERN, targets, 60.0):
+                        signal_scripts(BOND_PATTERN, "KILL", targets, children=True)
                 threading.Thread(target=_ensure_dead, name="bond-kill", daemon=True).start()
             self._json({"ok": True, "forced": forced})
         elif p == "/api/stop_farm":

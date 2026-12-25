@@ -100,6 +100,7 @@ CLEARED_EXTRA_S = 180   # 過關後多給的收尾時間（和 ms/battle/loop.py
 WAIT_CAP_S = 1800        # 從這一場開始到開打最多等這麼久（等小帳換帳號、等主帳進房都算在內）
 MAIN_JOIN_S = 180       # 輪到主帳進房之後這麼久還沒進（募集名單搜尋不到、進房又掉出來）：主帳退出，房主改等小帳
 IPAD_POKE_S = 30        # 等主手機連線時，隔這麼久讀一次 iPad 前景，免得它閒置被釋放
+CLOSE_ROOM_S = 8        # 收工時畫面還在讀取：最多再看這麼久，等房間出現才按「取消」
 MAIN_AWAY_S = 30        # 主手機前景不是怪物彈珠（或讀不到）連續這麼久：主帳退出，其他裝置繼續
 HOST_WAIT_S = 120       # 房主在房間等不齊人：等這麼久後，只要有主帳＋1 個小帳就開始
 
@@ -186,8 +187,14 @@ def ledger_mark(rec: Dict[str, Any], status: str, at: float = 0.0, **kw: Any) ->
     when = datetime.datetime.fromtimestamp(at, TW) if at else datetime.datetime.now(TW)
     with _ledger_lock:
         led = load_json(LEDGER, {})
+        day = led.setdefault(when.strftime("%Y-%m-%d"), {})
+        old = day.get(account_key(rec)) or {}
+        if status == "failed" and old.get("status") == "done":      # 同一天刷完過：完成紀錄留著，不然沒有主帳的一輪 4 小時內又重刷
+            old.update(last_fail=when.strftime("%H:%M:%S"), last_reason=kw.get("reason"))
+            save_json(LEDGER, led)
+            return
         kw.setdefault("with_main", not NO_MAIN.is_set())      # False＝這一場沒有主帳，和主帳的羈絆沒有刷到（account_plan）
-        led.setdefault(when.strftime("%Y-%m-%d"), {})[account_key(rec)] = dict(
+        day[account_key(rec)] = dict(
             status=status, name=rec.get("name"), path=rec["path"],
             time=when.strftime("%H:%M:%S"), **kw)
         save_json(LEDGER, led)
@@ -741,7 +748,7 @@ def play_round(dev: Device, role: str, slots: List[int], expected_joiners: int =
 def _play_round(dev: Device, role: str, slots: List[int], expected_joiners: int, my_name: str, mem: Dict[str, Any]) -> Dict[str, Any]:
     t_lobby: Optional[float] = None            # 第一次看到房間（或戰鬥）
     t_fight: Optional[float] = None            # 開打：一場的逾時從這裡算起，等人的時間不算
-    t_wait0 = time.time()
+    t_wait0 = prev = time.time()
     last_key, same, unknown = None, 0, 0
     last_tap, same_tap = None, 0
     last_tap_t, looks_since_tap = 0.0, 0
@@ -752,6 +759,13 @@ def _play_round(dev: Device, role: str, slots: List[int], expected_joiners: int,
         c = cfg()
         if not t_fight and t_lobby and ROOM.get("started") == ROOM["id"]:
             t_fight = time.time()                  # 房主已經按開始：這台卡在讀取也算開打了
+        gap, prev = time.time() - prev, time.time()
+        if c.get("paused") and not t_fight:        # 暫停的時間不算在等人裡（同 farm_coop），不然停 30 分鐘整輪會自己結束
+            t_wait0 += gap
+            if mem.get("lobby_t0"):
+                mem["lobby_t0"] += gap
+            if mem.get("go_t"):
+                mem["go_t"] = (mem["go_t"][0], mem["go_t"][1] + gap)
         if t_fight and time.time() - t_fight > c["round_timeout_s"] + (CLEARED_EXTRA_S if mem.get("cleared") else 0):
             raise RoundFailed("開打後超過時間還沒打完")
         if not t_fight and time.time() - t_wait0 > WAIT_CAP_S:
@@ -1106,7 +1120,8 @@ def small_loop(dev: Device, slots: List[int], once: bool) -> None:
                     release_account(rec["path"], failed=True)
                     fails_in_row += 1
                     log(f"[{dev.name}] 失敗：{e}（不存回、不記為完成）")
-                    ledger_mark(rec, "failed", reason=str(e))
+                    if not (STOP.is_set() and str(e) == "已停止"):      # 按停止不是失敗（同 ms/core/runner.py）
+                        ledger_mark(rec, "failed", reason=str(e))
                     phone.kill_game()
                     R.mark_left(dev.name, phone, rec["path"], log)     # RoundFailed 一定是換進這個帳號之後才有
                     if os.path.exists(phone.state):
@@ -1185,14 +1200,20 @@ def host_loop(dev: Device, slots: List[int], expected_joiners: int) -> None:
 
 
 def close_host_room(dev: Device) -> None:
-    """整輪結束時房主常停在剛開的房間（玩家受理中）：按「取消」收掉，下次開始才不會有舊房間（2026-11-06 每次都要手動清）。"""
+    """整輪結束時房主常停在剛開的房間（玩家受理中）：按「取消」收掉，下次開始才不會有舊房間（2026-11-06 每次都要手動清）。
+    剛按完「出擊開房」還在讀取：等房間出現再按，最多看 CLOSE_ROOM_S 秒；「取消」只點一次。"""
     try:
-        items = dev.look()
-        if S.classify(items) != "lobby":
-            return
-        b = S.find(items, "取消")
-        if b:
-            dev.tap(b["x"], b["y"], "收工：取消房主開著的房間")
+        t0 = time.time()
+        while time.time() - t0 < CLOSE_ROOM_S:
+            items = dev.look()
+            screen = S.classify(items)
+            b = S.find(items, "取消") if screen == "lobby" else None
+            if b:
+                dev.tap(b["x"], b["y"], "收工：取消房主開著的房間")
+                return
+            if screen not in ("lobby", "loading", "blank", "unknown", "team_select"):
+                return
+            time.sleep(1)
     except Exception as e:
         log(f"[{dev.name}] 收掉房間失敗：{e}")
 

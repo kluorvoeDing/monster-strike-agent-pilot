@@ -40,7 +40,9 @@ SOURCES: Tuple[Tuple[str, Tuple[str, ...], bool], ...] = (
     (GAME, ("*_ledger.json", "*_config.json", "config.json", "orbs.json", "ranks.json"), False),
     (GAME + "/stages", ("*",), True),
     (GAME + "/teams", ("*",), True),                 # 現在沒有這個資料夾；有了就會備份
-    ("msctl", ("*.py", "accounts.json", "帳號清單.csv", "rename_plan.*", "sync_pending.json", "current_account*.txt"), False),
+    ("msctl", ("*.py", "accounts.json", "帳號清單.csv", "rename_plan.*", "sync_pending.json", "current_account*.txt", "*.sh", "*.md"), False),
+    ("msctl/src", ("*",), True),                     # C／Swift 原始碼不在 git 裡
+    ("msctl/test", ("*",), True),
     ("auto-renew", ("*.sh",), False),
     ("MSSwitch/Sources", ("*",), True),
     ("MSSwitch/Resources", ("*",), True),

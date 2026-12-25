@@ -195,7 +195,7 @@
   .logpanel .seg { margin: 8px 20px 0; justify-self: start; height: 26px; }
   .logpanel .log { overflow-y: auto; padding: 8px 20px 10px; scrollbar-width: thin; }
   /* ---------- Layout ---------- */
-  body.has-alert { --screen-h: min(calc(100dvh - 324px), 900px); }
+  body.has-alert, body.net-off { --screen-h: min(calc(100dvh - 324px), 900px); }
   main { flex: 1; min-height: 0; overflow: hidden; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 20px; padding: 16px 20px 12px; width: 100%; max-width: 2400px; margin: 0 auto; }
   main.solo { grid-template-columns: minmax(0, 1fr); }
   main.solo > .viewer { display: none; }
@@ -433,7 +433,8 @@
   html, body { background: var(--base); }
   body { background: radial-gradient(55% 45% at 12% 0%, var(--g1), transparent 70%), radial-gradient(50% 50% at 92% 18%, var(--g2), transparent 70%),
     radial-gradient(60% 50% at 50% 100%, var(--g3), transparent 70%), var(--base); }
-  body.has-alert { --screen-h: min(calc(100dvh - 300px), 900px); }
+  body.has-alert, body.net-off { --screen-h: min(calc(100dvh - 300px), 900px); }
+  body.net-off #pill, body.net-off #bdPill, body.net-off #trPill { background: var(--soft); color: var(--faint); }   /* 斷線：狀態是舊的，燈改灰 */
   header { background: none; border-color: var(--line); }
   .card, .bd-dev, .hud, .logdock, .stage-dialog { -webkit-backdrop-filter: blur(18px) saturate(1.4); backdrop-filter: blur(18px) saturate(1.4); box-shadow: inset 0 1px 0 var(--hi), 0 6px 20px var(--shadow); }
   .card { padding: 14px 16px; }
@@ -643,6 +644,15 @@
   .bat-devs { display: inline-flex; gap: 6px; flex-wrap: nowrap; flex: none; }
   @media (max-width: 1150px) { body > header { flex-wrap: wrap; row-gap: 8px; } body > header .grow { flex-basis: 100%; height: 0; } }
   @media (max-width: 560px) { .bat-devs { flex-wrap: wrap; flex: 1 1 100%; } }
+  @media (max-width: 560px) {   /* 窄視窗：情境列、說明各自一行，鈴鐺／明暗／清理暫存不跑出畫面 */
+    .tabs { flex-wrap: wrap; }
+    .tabs .mode-seg { order: 5; flex: 1 1 100%; margin: 0 0 8px; }
+    .tabs .mode-seg button { flex: 1; justify-content: center; padding: 0 6px; }
+    .tabs .mode-note { order: 6; flex: 1 1 100%; margin: 0 0 8px; }
+    .logbar-wrap { flex-wrap: wrap; }
+    .logbar-wrap .logbar { flex: 1 1 100%; }
+    .logbar-wrap .dbg { padding: 0 12px 6px; }
+  }
   .dchip { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line); font-size: 12.5px; color: var(--muted); white-space: nowrap; background: var(--card); }
   .dchip:hover:not(:disabled) { color: var(--text); }
   .dchip.on { color: var(--ink); border-color: var(--accent); background: var(--soft); font-weight: 600; }
@@ -945,6 +955,7 @@
   <p class="bell-empty muted" id="bellEmpty">目前沒有需要注意的事</p>
 </div>
 <div class="alert" id="alert"><svg class="i"><use href="#i-warn"/></svg><span id="alertText"></span></div>
+<div class="alert" id="netAlert" role="status"><svg class="i"><use href="#i-warn"/></svg><span id="netText"></span></div>
 
 <main>
   <!-- ======== 左：手機畫面 ======== -->
@@ -1380,6 +1391,17 @@ function toast(msg, ms = 1700) {
   t.textContent = msg; t.classList.add('show');
   clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), ms);
 }
+/* 斷線提示：netAsk＝最早一次還沒得到回應的輪詢（0＝都有回應），netOk＝最後一次輪詢成功。超過 5 秒沒回應就提示，恢復就清掉 */
+const STOP_FAIL = '連不上指揮艙，停止沒有送出，請再按一次', SEND_FAIL = '連不上指揮艙，沒有送出，請再按一次';
+let netOk = Date.now(), netAsk = 0;
+function netTry() { if (!netAsk) netAsk = Date.now(); }
+function netSeen() { netOk = Date.now(); netAsk = 0; paintNet(); }
+function paintNet() {
+  const off = !!netAsk && Date.now() - netAsk > 5000;
+  if (off) $('netText').textContent = `連不上指揮艙，畫面是 ${Math.round((Date.now() - netOk) / 1000)} 秒前的`;
+  $('netAlert').classList.toggle('show', off); document.body.classList.toggle('net-off', off);
+}
+setInterval(paintNet, 1000);
 async function post(path, body) {
   return (await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body || {})})).json();
 }
@@ -1482,6 +1504,7 @@ function setTab(t) {
   $('screen').classList.toggle('assist', t === 'assist');
   if (t === 'assist') { if (srcPref === 'board') {} assistKick(); }
   document.body.classList.toggle('ev-sel', isEventSel() && t === 'run');
+  evBoardSync();      // 只算路線：畫面要和偵測障礙物用同一張 /api/board.png
   liveDevChanged(); paintSrc(); draw(); paintEmpty();
 }
 document.querySelectorAll('#tabs button[data-page]').forEach(b => b.onclick = () => setPage(b.dataset.page));
@@ -1508,7 +1531,8 @@ async function toggleRun() {
   if (!batStage && !battleBusy()) return;
   if (battleBusy()) {
     toast(coopRun() ? '停止中…（小帳在選單上就留著遊戲，在房間或戰鬥中才關）' : evRunning() ? '停止中…（正在打的帳號關遊戲、不存回）' : '停止中，釋放手機…');
-    const d = await post('/api/battle/stop');
+    let d;
+    try { d = await post('/api/battle/stop'); } catch (e) { toast(STOP_FAIL, 6000); return; }
     if (d.kind === 'farm') toast(d.forced ? '已強制停止，手機可能仍被占用' : '已停止，手機已釋放');
   } else {
     if (starting) { toast('還在等指揮艙回應，先不要再按'); return; }      // 連點兩下：第二下不帶沿用，不要送出去
@@ -1579,8 +1603,9 @@ function saveStopHtml(L) {
   return `<span class="save-stop"><span class="hd"><b>${SAVE_STOP_TITLE[L.stop_code]}</b><small>沒有覆蓋、沒有開打・${esc(L.end)}</small></span>${who}${saveStopHints(L).map(x => `<span>${esc(x)}</span>`).join('')}${(L.notes || []).map(x => `<span class="bad">另外：${esc(x)}</span>`).join('')}${L.skipped ? `<span>另外：跳過 ${+L.skipped} 個（另一台打過、還沒同步${L.skipped_both ? `；其中 ${+L.skipped_both} 個兩台都有還沒同步的進度，需要人工確認` : ''}）</span>` : ''}</span>` + endCounts(L);
 }
 function togglePause() {
-  if (evRunning()) { post('/api/battle/pause', {paused: !batState.event.paused}).then(batPoll); return; }
-  patch({paused: !cfg.paused}, true).then(paintHeader);
+  const lost = () => toast('連不上指揮艙，不確定有沒有送出，先看狀態再按', 6000), was = cfg.paused;
+  if (evRunning()) { post('/api/battle/pause', {paused: !batState.event.paused}).then(batPoll, lost); return; }
+  patch({paused: !was}, true).catch(() => { cfg.paused = was; lost(); }).then(paintHeader);
 }
 function paintHeader() {
   if (evRunning() || (isEventSel() && !running())) { paintEvHeader(); return; }
@@ -1617,7 +1642,9 @@ function evRunning() { return !!(batState && batState.event && batState.event.ru
 function battleBusy() { return running() || evRunning(); }
 let followedRun = '';
 async function batPoll() {
-  try { batState = await (await fetch('/api/battle/state')).json(); } catch (e) { return; }
+  netTry();
+  try { batState = await (await fetch('/api/battle/state')).json(); } catch (e) { paintNet(); return; }
+  netSeen();
   // 重新整理後：有活動冒險在跑，就把關卡選單和裝置跟到正在跑的那一關（每次執行只跟一次，之後可以自己切走）
   const ev = batState.event || {}, es = ev.status || {};
   const rid = ev.running && es.stage ? 'event:' + es.stage : '';
@@ -1691,9 +1718,10 @@ function paintDevChips() {
   });
   const acc = $('batAcc'), small = isEventSel() && !coopOn() && (batDev === 'iphone8' || batDev === 'iphonexs');
   acc.hidden = !small; acc.disabled = busy;
-  if (small && st.accounts && acc.dataset.n !== String(st.accounts.length)) {
+  const accKey = JSON.stringify((st.accounts || []).map(a => [a.path, a.busy, a.rank]));
+  if (small && st.accounts && acc.dataset.key !== accKey && document.activeElement !== acc) {      // 正在選：先不重建
     const keep = acc.value || store.get('ms_bat_acc', 'best');
-    acc.dataset.n = String(st.accounts.length);
+    acc.dataset.key = accKey;
     const top = st.accounts[0];
     acc.innerHTML = `<option value="best">階級最高${top ? `（${esc(top.name)}・${top.rank ?? '?'}）` : ''}</option>` +
       st.accounts.map(a => `<option value="${esc(a.path)}"${a.busy ? ' disabled' : ''}>${esc(a.name)}${a.rank ? `・${a.rank}` : ''}${a.busy ? `（${esc(a.busy)}中）` : ''}</option>`).join('');
@@ -1850,9 +1878,15 @@ function skillSlots(u) {
   const sk = ((u || {}).route || {}).skills;
   return [0, 1, 2, 3].map(i => (Array.isArray(sk) && Array.isArray(sk[i]) ? sk[i].filter(c => typeof c === 'string') : []));
 }
+/** 內容（key）沒變就不重建，免得按下去那一刻按鈕被換掉。key 要包含按鈕處理函式用到的全部資料。 */
+function rebuild(el, key, make) {
+  key = JSON.stringify([batStage, key]);
+  if (el.dataset.key === key) return;
+  el.dataset.key = key; el.replaceChildren(...make());
+}
 function paintSkills(u, busy) {
   const slots = skillSlots(u), zh = Object.fromEntries(SKILL_CODES);
-  $('skillSlots').replaceChildren(...slots.map((cur, i) => {
+  rebuild($('skillSlots'), [slots, busy], () => slots.map((cur, i) => {
     const row = document.createElement('div'); row.className = 'sk-slot';
     const lab = document.createElement('b'); lab.textContent = SLOT_NAME[i]; lab.title = `第 ${i + 1} 顆（出手順序；四人房＝${i + 1}P）`;
     const box = document.createElement('span'); box.className = 'sk-chips';
@@ -1893,7 +1927,7 @@ function paintTactics() {
   document.querySelectorAll('.route-only').forEach(x => x.hidden = !isRoute);
   document.querySelectorAll('#routeFocus button').forEach(b => { b.classList.toggle('on', b.dataset.f === rt.focus); b.disabled = busy; });
   const KIND = {pierce: '貫通', bounce: '反射', '': '不確定'}, NEXT = {'': 'pierce', pierce: 'bounce', bounce: ''};
-  $('routeKinds').replaceChildren(...rt.kinds.map((k, i) => {
+  rebuild($('routeKinds'), [rt.focus, rt.kinds, busy], () => rt.kinds.map((k, i) => {
     const b = document.createElement('button'); b.type = 'button'; b.textContent = `${i + 1} ${KIND[k]}`; b.className = k ? 'on' : ''; b.disabled = busy;
     b.onclick = () => setAim({route: {focus: rt.focus, kinds: rt.kinds.map((x, j) => j === i ? NEXT[x] : x)}});
     return b;
@@ -1914,7 +1948,7 @@ function paintTactics() {
   const defs = [['寶箱+2', '這一關', it.chest !== false, '寶箱 +2（2100 徽章道具）', () => setAim({items: {chest: it.chest === false, hp10: it.hp10 === true}})],
                 ['HP−10%', '這一關', it.hp10 === true, '敵人 HP −10%（4200 徽章道具）', () => setAim({items: {chest: it.chest !== false, hp10: it.hp10 !== true}})],
                 ['體力罐', '全部', cfg.allow_stamina_cans !== false, '體力不足時用體力罐；不會用寶珠。關掉＝體力不夠就停', () => patch({allow_stamina_cans: cfg.allow_stamina_cans === false}).then(paintTactics)]];
-  box.replaceChildren(...defs.map(([label, scope, on, tip, fn]) => {
+  rebuild(box, [defs.map(d => d[2]), busy], () => defs.map(([label, scope, on, tip, fn]) => {
     const b = document.createElement('button'); b.type = 'button'; b.className = 'tog' + (on ? ' on' : ''); b.title = tip; b.disabled = busy;
     b.innerHTML = `${esc(label)}${scope === '這一關' ? '<small class="scope stage">這一關</small>' : ''}`; b.setAttribute('aria-pressed', on); b.onclick = fn;
     return b;
@@ -1957,7 +1991,7 @@ function paintAim() {
 document.querySelectorAll('#batDevs .dchip').forEach(b => b.onclick = () => {
   batDev = b.dataset.d; store.set('ms_bat_dev', batDev); resetKeep(); liveDevChanged(); paintBattle();
 });
-$('batAcc').onchange = e => { store.set('ms_bat_acc', e.target.value); resetKeep(); paintBattle(); };
+$('batAcc').onchange = e => { store.set('ms_bat_acc', e.target.value); e.target.blur(); resetKeep(); paintBattle(); };     // 選完放掉焦點，名單才會繼續更新
 
 /* =====================================================================
  * 刷關頁：現在狀態、統計
@@ -2515,8 +2549,10 @@ function semiNudge(d) {
 async function semiSend(action) {
   const st = semiNow(); if (!st) return;
   $('semiFire').disabled = true;
-  const d = await post('/api/semi/decide', {device: batDev, turn: st.semi.turn, action, deg: semiDegV, label: semiLabel});
-  $('semiFire').disabled = false;
+  let d;     // 同一回合重送只會蓋掉決定檔；已經出手的回合，腳本換回合時會刪掉舊決定，不會多打一發
+  try { d = await post('/api/semi/decide', {device: batDev, turn: st.semi.turn, action, deg: semiDegV, label: semiLabel}); }
+  catch (e) { toast('連不上指揮艙，不確定有沒有送出，請再按一次', 6000); return; }
+  finally { $('semiFire').disabled = false; }
   if (!d.ok) toast(d.msg || '送不出去'); else toast(action === 'fire' ? `已送出：${semiLabel} ${semiDegV}°` : '這一回合 Mac 不拉');
   batPoll();
 }
@@ -2525,7 +2561,7 @@ function evBoardSync() {
   const st = ((batState || {}).event || {}).status || {};
   // 選的是新引擎的關卡：跑的時候顯示這一發出手前的畫面；待機時顯示這台上一次的最後一張（沒有就留空），不顯示舊腳本的決策圖
   const idleM = ((batState || {}).boards || {})[batDev] || 0;
-  const key = !isEventSel() ? '' : st.board && st.device === batDev ? `${batDev}:${st.t}` : `${batDev}:idle:${idleM}`;
+  const key = tab !== 'run' || !isEventSel() ? '' : st.board && st.device === batDev ? `${batDev}:${st.t}` : `${batDev}:idle:${idleM}`;
   if (key === evBoardKey) return;
   evBoardKey = key;
   if (key) img.src = `/api/event/board.png?dev=${encodeURIComponent(batDev)}&t=${st.board && st.device === batDev ? st.t : idleM}`;
@@ -2752,8 +2788,10 @@ function renderAll() {
   $('stageSel').value = cfg.stage || '';
 }
 async function poll() {
+  netTry();
   try {
     tel = await (await fetch('/api/telemetry?log=' + encodeURIComponent(logSrc))).json();
+    netSeen();
     if (tel.cfg_stage && tel.cfg_stage !== cfg.stage) {   // 在別處（終端機）換了關卡
       cfg = await (await fetch('/api/config')).json(); curMeta = stages.find(s => s.id === cfg.stage) || null; renderAll();
     }
@@ -2763,7 +2801,7 @@ async function poll() {
     if (evBoardKey) { if (!useLive()) draw(); }
     else if (m !== lastBoardM) { lastBoardM = m; img.src = '/api/board.png?t=' + m; } else if (!useLive()) draw();
     if (tab === 'assist') assistDetect(false);
-  } catch (e) {}
+  } catch (e) { paintNet(); }
 }
 
 /* =====================================================================
@@ -2980,10 +3018,17 @@ img.onload = draw;
 const BD_SCREEN = {home:'主選單', mp_filter:'多人篩選', room_list:'募集名單', team_select:'選擇隊伍', lobby:'房間等待',
   battle:'戰鬥中', clear:'過關', result:'結算', fruit:'英雄果實', fruit_confirm:'果實確認', fruit_replaced:'果實替換',
   loading:'連線中', title:'標題畫面', popup:'彈窗', info_popup:'說明彈窗', menu_other:'其他選單', unknown:'認不出', blank:'過場', danger:'危險畫面'};
-let bdLast = null;
+let bdLast = null, bdSeq = 0, bdShown = 0;
+let bdSkip = null, bdSkipBusy = false, bdSkipSeq = 0;      // 還沒存完的「不刷」名單；存完後要等「之後才送出」的輪詢回來才清掉
 async function bdPoll() {
+  const n = ++bdSeq;
   let s;
-  try { s = await (await fetch('/api/bond/state')).json(); } catch (e) { return; }
+  netTry();
+  try { s = await (await fetch('/api/bond/state')).json(); } catch (e) { paintNet(); return; }
+  netSeen();
+  if (n < bdShown) return;             // 比畫面上還舊的回應晚到：不用
+  bdShown = n;
+  if (!bdSkipBusy && n > bdSkipSeq) bdSkip = null;
   bdLast = s; bdRender(s);
   stLoad();
 }
@@ -3007,7 +3052,15 @@ function paintInUse(u) {
   });
 }
 
+/** 有還沒存完的名單：畫面先照它畫（剛加回來的當成待刷）。 */
+function bdWithSkip(s) {
+  if (!bdSkip) return s;
+  const accounts = (s.accounts || []).filter(a => !bdSkip.has(a.path)), has = new Set(accounts.map(a => a.path));
+  const pool = (s.pool || []).map(p => p.eligible ? {...p, picked: !bdSkip.has(p.path)} : p);
+  return {...s, pool, accounts: [...accounts, ...pool.filter(p => p.picked && !has.has(p.path)).map(p => ({path: p.path, name: p.name, status: 'todo'}))]};
+}
 function bdRender(s) {
+  s = bdWithSkip(s);
   const pill = document.getElementById('bdPill');
   pill.textContent = s.running ? (s.paused ? '暫停中' : '執行中') : '待機';
   pill.className = 'pill' + (s.running ? (s.paused ? ' pause' : ' run') : '');
@@ -3146,7 +3199,7 @@ function smRender(s) {
   document.getElementById('smN').textContent = rows.length;
   document.querySelectorAll('#smSeg button').forEach(b => { b.classList.toggle('on', b.dataset.g === smFilter); b.setAttribute('aria-pressed', b.dataset.g === smFilter); });
   const nowTask = {'訓練冒險': 'train', '刷羈絆': 'bond'};
-  document.getElementById('smAccs').innerHTML = rows.filter(keep).map(a => {
+  const html = rows.filter(keep).map(a => {
     const cur = busy[a.path], ck = nowTask[cur];
     const old = a.orbs != null && (a.orbs_seen || '').slice(0, 5) !== todayMD;
     const orb = a.orbs == null ? '' : `<span class="orb${old ? ' old' : ''}">${a.orbs.toLocaleString()}` +
@@ -3156,6 +3209,7 @@ function smRender(s) {
       `<span class="nm">${esc(a.name)}</span><span class="lts">${LIGHTS.map(([k, n]) => smLight(smState(T, k, a.path), k, n, ck === k)).join('')}</span>` +
       `<span class="meta">${a.rank != null ? `<span class="${(a.rank_t || '').slice(0, 5) === todayMD ? '' : 'lvold'}" title="階級 ${a.rank}（${esc((a.rank_t || '').replace('-', '/'))} ${esc(a.rank_src || '')}）">Lv ${a.rank}</span>` : ''}${orb}</span></button>`;
   }).join('') || '<p class="empty">沒有符合的帳號</p>';
+  if (smRender.html !== html) { smRender.html = html; document.getElementById('smAccs').innerHTML = html; }     // 沒變就不重寫
   const dlg = document.getElementById('accDlg');
   if (dlg.open && dlg.dataset.p) paintAcc(s, dlg.dataset.p);
 }
@@ -3359,8 +3413,10 @@ function bdPaintDevices(s, now) {
     const act = d.action || '', warn = /等|停|失敗|錯誤|找不到|認不出|不要|不能/.test(act);
     const scr = el.querySelector('.scr');
     scr.textContent = warn ? act : scrName; scr.classList.toggle('warn', warn);
-    const busyAcc = Object.entries(s.acc_in_use || {}).find(([, x]) => x === use);
-    const accFull = other && busyAcc ? busyAcc[0].split('/').pop() : d.name.startsWith('iphone') && d.account ? d.account.split('/').pop() : '';
+    // 別的任務：照帳號鎖記的裝置（acc_by_device）；舊後端沒有這個欄位時，只有一台小帳機、一個帳號對得上才顯示，分不出來就留空
+    const ofUse = o => Object.keys(o || {}).filter(k => o[k] === use), accs = ofUse(s.acc_in_use);
+    const lockAcc = s.acc_by_device ? s.acc_by_device[d.name] : d.name.startsWith('iphone') && accs.length === 1 && ofUse(s.in_use).filter(x => x.startsWith('iphone')).length === 1 ? accs[0] : '';
+    const accFull = other ? (lockAcc || '').split('/').pop() : d.name.startsWith('iphone') && d.account ? d.account.split('/').pop() : '';
     const accEl = el.querySelector('.acc');
     accEl.textContent = accFull.split(' ')[0];
     el.querySelector('.bd-info').title = [scrName, warn ? act : '', accFull && `${other || s.running ? '目前小帳' : '上次小帳'} ${accFull}`].filter(Boolean).join('\n');
@@ -3379,8 +3435,9 @@ function bdPaintDevices(s, now) {
     }
   });
 }
-async function bdPost(url, body) {
-  const r = await (await fetch(url, {method: 'POST', body: JSON.stringify(body || {})})).json();
+async function bdPost(url, body, lost = SEND_FAIL) {
+  let r;
+  try { r = await (await fetch(url, {method: 'POST', body: JSON.stringify(body || {})})).json(); } catch (e) { r = {ok: false, lost: true, msg: lost}; }
   document.getElementById('bdMsg').textContent = r.ok ? (r.note || '') : (r.msg || '失敗');
   bdPoll();
   return r;
@@ -3388,8 +3445,9 @@ async function bdPost(url, body) {
 function bdMode(m) { bdPost('/api/bond/mode', {mode: m}); }
 document.querySelectorAll('#bdSS button').forEach(b => b.addEventListener('click', () => bdOpts({ss: b.dataset.m})));
 function bdStart() {
+  if (bdSkipBusy) { document.getElementById('bdMsg').textContent = '「不刷」名單還在存，等一下再按開始'; return; }
   if (bdLast && bdLast.mode === 'semi') document.getElementById('bdMsg').textContent = '已開始：請在 iPad 開房（暗語 222），主手機加入。';
-  bdPost('/api/bond/start', {});
+  bdPost('/api/bond/start', {}, '連不上指揮艙，不確定有沒有開始，先看狀態');
 }
 async function bdOpts(body) {
   const r = await (await fetch('/api/bond/opts', {method: 'POST', body: JSON.stringify(body)})).json();
@@ -3457,8 +3515,18 @@ function bdPoolRows(s) {
 }
 var bdDrag = false;
 async function bdSaveSkip(skip) {
-  const r = await (await fetch('/api/bond/opts', {method: 'POST', body: JSON.stringify({skip: [...skip]})})).json();
-  document.getElementById('taskMsg').textContent = r.ok ? '' : (r.msg || '');
+  bdSkip = skip; if (bdLast) bdRender(bdLast);
+  if (bdSkipBusy) return;              // 前一份還在送：送完會接著送最新的那份
+  bdSkipBusy = true;
+  let sent, r;
+  do {
+    sent = bdSkip;
+    try { r = await (await fetch('/api/bond/opts', {method: 'POST', body: JSON.stringify({skip: [...sent]})})).json(); }
+    catch (e) { r = {ok: false, msg: '連不上指揮艙，名單沒有存到，請再點一次'}; }
+  } while (r.ok && bdSkip !== sent);
+  bdSkipBusy = false; bdSkipSeq = bdSeq;
+  if (!r.ok) { bdSkip = null; if (bdLast) bdRender(bdLast); }
+  document.getElementById('taskMsg').textContent = r.ok ? '' : (r.msg || '名單沒有存到');
   bdPoll();
 }
 /* 點一下切換一個；拖曳超過 4px 變框選：框到的有資格帳號全部已經在刷就全部點掉，否則全部加回來 */
@@ -3466,7 +3534,7 @@ async function bdSaveSkip(skip) {
   const box = document.getElementById('bdAccounts');
   let st = null;
   const tiles = () => [...box.querySelectorAll('.bd-acc[data-p]')].filter(t => !t.classList.contains('na'));
-  const skipNow = () => new Set((bdLast && bdLast.pool || []).filter(a => a.eligible && !a.picked).map(a => a.path));
+  const skipNow = () => new Set(bdSkip || (bdLast && bdLast.pool || []).filter(a => a.eligible && !a.picked).map(a => a.path));
   box.addEventListener('pointerdown', e => {
     if (!box.classList.contains('picking') || e.button !== 0) return;
     st = {x: e.clientX, y: e.clientY, band: null, hits: [], tile: e.target.closest('.bd-acc[data-p]')};
@@ -3506,8 +3574,8 @@ function bdPause() { bdPost('/api/bond/pause', {paused: !(bdLast && bdLast.pause
 async function bdStop() {
   const b = document.getElementById('bdStop');
   b.disabled = true; b.textContent = '停止中…';
-  document.getElementById('bdMsg').textContent = '停止中…（約 1～2 秒，會先釋放手機）';
-  try { await bdPost('/api/bond/stop'); } finally { b.textContent = '停止'; }
+  document.getElementById('bdMsg').textContent = '停止中…（會先釋放手機，最多約 1 分鐘）';
+  try { if ((await bdPost('/api/bond/stop', {}, STOP_FAIL)).lost) b.disabled = false; } finally { b.textContent = '停止'; }     // 沒送出：要能再按一次
 }
 /* 上一次結束：幾點、為什麼結束、成功／失敗幾個（腳本紀錄檔整理，跑的時候不顯示） */
 function paintEnd(id, L, running) {
@@ -3610,7 +3678,7 @@ async function trStart() {
 }
 async function trStop() {
   document.getElementById('trMsg').textContent = '停止中…（正在打的帳號關遊戲、不存回，下次照常刷）';
-  await fetch('/api/training/stop', {method: 'POST', body: '{}'});
+  try { await fetch('/api/training/stop', {method: 'POST', body: '{}'}); } catch (e) { document.getElementById('trMsg').textContent = STOP_FAIL; return; }
   setTimeout(() => { document.getElementById('trMsg').textContent = ''; bdPoll(); }, 3000);
 }
 trNote();

@@ -197,6 +197,272 @@ def test_run_summary_reasons():
     assert r["reason"] == "今天領到 72、失敗 2" and r["ok"] is None, r
 
 
+def test_proc_snapshot_lists_once_per_read():
+    """看狀態的請求只查一次行程；停止／開始（沒包 proc_snapshot）每次現查；run_summary 的 recheck 也要現查；用完就丟。"""
+    bond = [(11, f"/usr/bin/python3 -u {W.BASE_DIR}/farm_bond.py --once")]
+    calls, now = [], {"rows": bond}
+
+    def lister():
+        calls.append(1)
+        return list(now["rows"])
+    with patch.object(W, "_list_procs", lister):
+        with W.proc_snapshot():
+            assert W.bond_running() and not W.training_running() and W.bond_running()
+            assert len(calls) == 1, calls
+            now["rows"] = []
+            assert W.bond_running()                      # 同一個請求看到的一致
+        assert not W.bond_running() and not W.bond_running() and len(calls) == 3, calls
+        with W.proc_snapshot():                          # 下一個請求不會沿用上一個的
+            assert not W.bond_running()
+            p = os.path.join(tempfile.mkdtemp(), "x.log")
+            open(p, "w", encoding="utf-8").write("[2026-12-25 10:00:00] ===== 刷羈絆開始：全自動 =====\n")
+            now["rows"] = bond                           # 查完行程後才啟動：不可以說成「沒有正常結束」
+            assert W.run_summary(p, False, W.bond_running) is None
+        try:
+            with W.proc_snapshot():
+                raise ValueError
+        except ValueError:
+            pass
+        n = len(calls)
+        W.bond_running(), W.bond_running()
+        assert len(calls) == n + 2, "出錯的請求也要把清單丟掉"
+    src = open(W.__file__, encoding="utf-8").read()
+    assert src.count("with proc_snapshot():") == 2 and "with proc_snapshot():" not in src[src.index("    def do_POST("):], "只能包讀取端點"
+
+
+def _log_day():
+    """測試用的「現在」（台灣時間中午）：固定時間，跨日、跨 4:00 時跑也一樣。"""
+    import datetime as dt
+
+    class Clock(dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 25, 12, 0, 0, tzinfo=tz)
+    return patch.object(dt, "datetime", Clock)
+
+
+def test_run_summary_long_run():
+    """一輪超過 4000 行：數字、停止原因要看整輪；沒有結束行要說沒有正常結束；看到上限還沒有開始行就不給數字。"""
+    d = tempfile.mkdtemp()
+    p = os.path.join(d, "x.log")
+    T = "[2026-12-25 10:00:00] "
+    old = [T + "===== 刷羈絆開始：全自動 =====", T + "[iphone8] 完成 1 羈絆主力/A30 (9)：{}", T + "===== 刷羈絆結束 ====="]
+    head = [T + "===== 刷羈絆開始：全自動 ====="] + [T + f"[iphone8] 完成 1 羈絆主力/A0{i} ({i})：{{}}" for i in range(5)] \
+        + [T + "[iphone8] 失敗：卡住"] * 3 + [T + "[iphone8] 未預期的錯誤：x"]
+    fill, end = [T + "[iphone8] -> tap (0.5, 0.5) 結算"], [T + "===== 刷羈絆結束 ====="]
+
+    def run(rows):
+        with open(p, "w", encoding="utf-8") as f:
+            f.write("\n".join(rows) + "\n")
+        return W.run_summary(p, False, lambda: False)
+    r = run(old + head + fill * 6000 + end)
+    assert (r["ok"], r["fail"]) == (5, 3) and "程式出錯停下" in r["reason"] and "不完整" not in r["reason"], r
+    r = run(old + head + fill * 6000)
+    assert r["stop_code"] == "no_end" and (r["ok"], r["fail"]) == (5, 3), r
+    r = run(old + head + fill * (W.LOG_CAP + 5) + end)
+    assert r["ok"] is None and r["fail"] is None and "紀錄太長，數字不完整" in r["reason"] and "跑完了" not in r["reason"], r
+    r = run(old + head + fill * (W.LOG_CAP + 5))
+    assert r["stop_code"] == "no_end" and r["ok"] is None and "紀錄太長，數字不完整" in r["reason"], r
+
+
+def test_run_summary_reads_only_new_part():
+    """檔案沒變：不開檔；日誌變長：只讀新增的；重寫、換檔：重讀；改到回傳值不影響下一次；記住的檔案數有上限。"""
+    import builtins
+    d = tempfile.mkdtemp()
+    p = os.path.join(d, "x.log")
+    T = "[2026-12-25 10:00:00] "
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(T + "===== 刷羈絆開始：全自動 =====\n" + (T + "[iphone8] 完成 A：{}\n") * 9000 + T + "===== 刷羈絆結束 =====\n")
+    real, opened, read = builtins.open, [], []
+
+    def spy(path, *a, **k):
+        f = real(path, *a, **k)
+        if path != p:
+            return f
+        opened.append(1)
+
+        class F:
+            def read(self, n=-1):
+                b = f.read(n)
+                read.append(len(b))
+                return b
+
+            def __enter__(self): return self
+
+            def __exit__(self, *a): f.close()
+
+            def __getattr__(self, n): return getattr(f, n)
+        return F()
+    with patch.object(builtins, "open", spy):
+        r = W.run_summary(p, False)
+        assert r["ok"] == 9000 and opened, r
+        r["stops"].append("x")
+        opened.clear()
+        r = W.run_summary(p, False)
+        assert r["ok"] == 9000 and r["stops"] == [] and not opened, "檔案沒變不可以重讀"
+        with real(p, "ab") as f:                                       # 寫到一半的行（切在中文字中間）
+            f.write((T + "===== 刷羈絆開").encode()[:-1])
+        read.clear()
+        assert W.run_summary(p, False)["ok"] == 9000 and sum(read) < 20000, sum(read)
+        with real(p, "ab") as f:
+            f.write("開".encode()[-1:] + ("始：全自動 =====\n" + T + "[iphone8] 完成 B：{}\n").encode())
+        read.clear()
+        r = W.run_summary(p, False)
+        assert (r["stop_code"], r["ok"]) == ("no_end", 1) and sum(read) < 20000, (r, sum(read))
+    with open(p, "w", encoding="utf-8") as f:                          # 重寫（變短）
+        f.write(T + "===== 刷羈絆開始：全自動 =====\n" + T + "===== 刷羈絆結束 =====\n")
+    assert W.run_summary(p, False)["ok"] == 0
+    with open(p + "2", "w", encoding="utf-8") as f:                    # 換成別的檔（變長）
+        f.write(T + "===== 刷羈絆開始：全自動 =====\n" + (T + "[iphone8] 完成 A：{}\n") * 50 + T + "===== 刷羈絆結束 =====\n")
+    os.replace(p + "2", p)
+    assert W.run_summary(p, False)["ok"] == 50
+    for i in range(W.LOG_KEEP + 5):
+        shutil.copy(p, f"{p}.{i}")
+        W.run_summary(f"{p}.{i}", False)
+    assert len(W._LOG_WINS) <= W.LOG_KEEP and len(W._RUN_MEMO) <= W.LOG_KEEP
+
+
+def test_log_back_same_as_full_read():
+    """邊寫邊讀、小區塊、多執行緒：結果要和整份讀進來再找一樣。"""
+    rnd = random.Random(1225)
+    d = tempfile.mkdtemp()
+    p = os.path.join(d, "x.log")
+    full = ""
+    with patch.object(W, "LOG_BLOCK", 97), patch.object(W, "LOG_CAP", 60):
+        for _ in range(300):
+            new = "".join(rnd.choice(["S 開始", "字" * rnd.randint(0, 90), "ab"]) + rnd.choice(["\n", "\n", "\n", ""]) for _ in range(rnd.randint(0, 9)))
+            if rnd.random() < 0.02:
+                full = ""
+            full += new
+            with open(p, "w" if full == new else "a", encoding="utf-8") as f:
+                f.write(new)
+            rows = full.split("\n")
+            rows = rows[:-1] if rows[-1] == "" else rows
+            i = max((i for i, l in enumerate(rows) if "S" in l), default=None)
+            got = []
+            ts = [threading.Thread(target=lambda: got.append(W._log_back(p, lambda l: "S" in l)[:2])) for _ in range(3)]
+            [t.start() for t in ts], [t.join() for t in ts]
+            assert len(got) == 3 and got[0] == got[1] == got[2]
+            if i is not None and len(rows) - i <= 60:
+                assert got[0] == (rows[i:], "found"), (got[0], rows[i:])
+            else:
+                assert got[0][1] == ("cut" if len(rows) > 61 else got[0][1]) != "found" and rows[-60:] == got[0][0][-60:], got[0]
+
+
+def test_event_and_training_count_whole_day():
+    """打得多的日子（好幾千行）：今天過關、這一輪進度、訓練過關數都要算到全部；前一天的不算。"""
+    d = tempfile.mkdtemp()
+    log, tr = os.path.join(d, "event.log"), os.path.join(d, "training.log")
+    name = W.event_stages()[0][1]
+    win = f"[iphone8] 過關：{name}（第 1/1 場）"
+    fill = "[iphone8] -> tap (0.5, 0.5) 結算"
+
+    def ev(rows):
+        with open(log, "w", encoding="utf-8") as f:
+            f.write("\n".join(rows) + "\n")
+        with patch.object(W, "EVENT_LOG", log), patch.object(W, "EVENT_LEDGER", os.path.join(d, "none")), \
+                patch.object(W, "event_running", lambda: True), patch.object(W, "usb_ids", lambda: []):
+            return W.event_state()
+    with _log_day():
+        A, B = "[2026-12-25 03:59:59] ", "[2026-12-25 04:00:00] "
+        st = ev([A + win] * 7 + ([B + win] + [B + fill] * 99) * 50)
+        assert st["stages"][0]["today"] == 50, st["stages"][0]
+        go = f"===== 活動冒險開始：iphone8，{name} ×50 ====="
+        st = ev([A + go] + ([B + fill] * 99 + [B + win]) * 40)
+        assert (st["run_done"], st["run_total"], st["stages"][0]["today"]) == (40, 50, 40), st
+        st = ev([A + go] + [A + win] * 5 + [B + win] * 2)              # 跨過 4:00 的一輪：進度算整輪，今天只算 4:00 以後
+        assert (st["run_done"], st["run_total"], st["stages"][0]["today"]) == (7, 50, 2), st
+        with open(tr, "w", encoding="utf-8") as f:
+            f.write("[2026-12-24 23:59:59] [iphone8] 打完回到主選單（x）\n" + "".join(
+                f"[2026-12-25 00:00:01] [iphone8] {m}（x，16 發，251 秒）\n" + f"[2026-12-25 00:00:02] {fill}\n" * 499
+                for m in ["打完回到主選單"] * 8 + ["打完回到冒險選單"] * 2))
+        with patch.object(W, "TRAINING_LOG", tr), patch.object(W, "TRAINING_LEDGER", os.path.join(d, "none")), \
+                patch.object(W, "training_running", lambda: False), patch.object(W, "usb_ids", lambda: []):
+            assert W.training_state()["clears_today"] == 10
+
+
+def test_attention_whole_24_hours():
+    """同一個帳號 24 小時內失敗兩次、中間隔 7000 行：要列出；超過 24 小時的不算。"""
+    d = tempfile.mkdtemp()
+    log = os.path.join(d, "bond.log")
+    acc = lambda t, n: f"[{t}] [iphone8] ===== 帳號 1 羈絆主力/{n} (1)（x / 1）=====\n[{t}] [iphone8] 失敗：卡住\n"
+    with open(log, "w", encoding="utf-8") as f:
+        f.write(acc("2026-12-24 11:59:00", "A02") + acc("2026-12-24 13:00:00", "A01") + "[2026-12-24 14:00:00] [iphone8] -> tap\n" * 7000
+                + acc("2026-12-25 11:00:00", "A01") + acc("2026-12-25 11:10:00", "A02"))
+    with _log_day(), patch.object(W, "BOND_LOG", log), patch.object(W, "TRAINING_LOG", os.path.join(d, "none")), \
+            patch.object(W, "GACHA_LOG", os.path.join(d, "none")), patch.object(W, "device_battery", lambda n: None):
+        a = W.attention()
+    assert [(x["name"], x["n"]) for x in a] == [("A01", 2)], a
+
+
+def test_run_summary_which_phone_stopped():
+    """「這台先停」要寫是哪一台，不是時間；同一台只寫一次。"""
+    p = os.path.join(tempfile.mkdtemp(), "x.log")
+    T = "[2026-11-28 13:39:16] "
+    stop = "連續 3 個帳號出錯，這台先停（另一台繼續）\n"
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(T + "===== 訓練冒險開始：iphone8、iphonexs =====\n" + (T + "[iphonexs] " + stop) * 2 + T + "===== 訓練冒險結束 =====\n")
+    r = W.run_summary(p, False)["reason"]
+    assert "；iPhone XS 連續出錯先停" in r and "2026" not in r and r.count("iPhone XS") == 1, r
+
+
+def test_bond_stop_gives_60_seconds():
+    """刷羈絆按停止：TERM 後 25 秒才結束不可以 KILL；一直不結束，60 秒後才 KILL，而且只對按停止當下那一場。回應不等這 60 秒。"""
+    import types
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+    old, new = (301, "a"), (302, "b")
+    for need in (25, None):
+        clock, sent = [1000.0], []
+
+        def sleep(s): clock[0] += s
+
+        def ids(pat):
+            term = next((t for t, sig, _ in sent if sig == "TERM"), None)
+            return ([] if need and term and clock[0] >= term + need else [old]) + ([new] if term and clock[0] >= term + 5 else [])
+        with patch.object(W, "script_ids", ids), patch.object(W, "signal_scripts", lambda p, sig, t, children=False: sent.append((clock[0], sig, list(t)))), \
+                patch.object(W, "time", types.SimpleNamespace(time=lambda: clock[0], sleep=sleep)), \
+                patch.object(W, "BOND_STOPFILE", os.path.join(tempfile.mkdtemp(), "b.stop")):
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), W.ConsoleHandler)
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{srv.server_address[1]}/api/bond/stop", b"{}", timeout=10) as r:
+                    assert json.loads(r.read())["forced"] is True
+                for t in threading.enumerate():
+                    if t.name == "bond-kill":
+                        t.join(20)
+                        assert not t.is_alive()
+            finally:
+                srv.shutdown()
+                srv.server_close()
+        assert [x[1] for x in sent] == ["TERM"] + ([] if need else ["KILL"]) and all(x[2] == [old] for x in sent), sent
+        assert need or 60 <= sent[1][0] - sent[0][0] < 62, sent
+
+
+def test_bond_start_while_stopping():
+    """按過停止、上一輪還在收尾時按開始：要說還在收尾、不啟動；沒按過停止照舊回 ok。"""
+    from http.server import ThreadingHTTPServer
+    import urllib.request
+    stop, started = os.path.join(tempfile.mkdtemp(), "b.stop"), []
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), W.ConsoleHandler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    def post():
+        q = urllib.request.Request(f"http://127.0.0.1:{srv.server_address[1]}/api/bond/start", b"{}", {"Content-Type": "application/json"})
+        with urllib.request.urlopen(q, timeout=10) as r:
+            return json.loads(r.read())
+    try:
+        with patch.object(W, "BOND_STOPFILE", stop), patch.object(W, "bond_running", lambda: True), \
+                patch.object(W, "launch_script", lambda *a, **k: started.append(a)):
+            assert post() == {"ok": True}
+            open(stop, "w").close()
+            r = post()
+            assert not r["ok"] and "還在收尾" in r["msg"] and os.path.exists(stop) and not started, r
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_attention_repeat_failures():
     d = tempfile.mkdtemp()
     import datetime as dt
@@ -1297,8 +1563,8 @@ def test_stop_spares_new_run():
     cases = [("/api/bond/stop", "farm_bond.py"), ("/api/stop_farm", "farm_373.py 3"), ("/api/battle/stop", "farm_373.py 3"), ("/api/assist/stop", "assist.py")]
     d = tempfile.mkdtemp()
     for path, script in cases:
-        late = path == "/api/bond/stop"                    # 刷羈絆另外在背景等 12 秒才強制結束
-        # 舊的一場：early＝等的時候自己結束；mid＝收到 TERM、背景 12 秒內結束；never＝一直不結束（才要強制）
+        late = path == "/api/bond/stop"                    # 刷羈絆另外在背景等 60 秒才強制結束
+        # 舊的一場：early＝等的時候自己結束；mid＝收到 TERM 後 25 秒結束；never＝一直不結束（才要強制）
         for when in ("early", "never") + (("mid",) if late else ()):
             for new_pid in (301, 302):                     # 301＝系統把同一個 pid 給了新的一場
                 alive, sent, clock = {301: old_t}, [], [1000.0]
@@ -1309,9 +1575,9 @@ def test_stop_spares_new_run():
 
                 def sleep(s):
                     clock[0] += s
-                    if when == "early" and clock[0] >= 1001 and alive.get(301) == old_t or when == "mid" and s >= 12:
+                    if when == "early" and clock[0] >= 1001 and alive.get(301) == old_t or when == "mid" and clock[0] >= 1028 and alive.get(301) == old_t:
                         renew()
-                    elif when == "never" and new_pid == 302 and s >= 12:
+                    elif when == "never" and new_pid == 302 and clock[0] >= 1028:
                         alive[302] = new_t                 # 舊的還在、新的也開始了
 
                 def run(args, **k):

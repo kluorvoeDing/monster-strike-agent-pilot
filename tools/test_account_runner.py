@@ -128,6 +128,54 @@ check("once 只跑一個", len([c for c in calls if c[0] == "switch"]) == 1)
 calls, _, _ = run(["A01", "A02", "A03"], lambda rec, stop: "done", limit=2)
 check("limit=2 只跑兩個", len([c for c in calls if c[0] == "switch"]) == 2)
 
+# 9. 訓練冒險 --max：到上限（還有 NEW）的帳號這一輪不再領；被別的腳本鎖住的還回去再領
+import farm_training as F  # noqa: E402
+from ms.core.devices import devlock  # noqa: E402
+
+
+def training(max_n, busy=()):
+    """B01、B02 各有 7 關 NEW，跑 small_loop。busy：第一次拿帳號鎖會失敗的帳號。回傳（換帳號順序、各剩幾關）。"""
+    paths = {p: f"2 羈絆養成/{p}" for p in ("B01", "B02")}
+    left, busy, dl, real = {v: 7 for v in paths.values()}, {paths[b] for b in busy}, devlock(), R.run_small_accounts
+
+    def stage(dev, mem, name, *a, **k):
+        mem["name_ok"] = True
+        if left[mem["key"]] <= 0:
+            return "no_new"
+        left[mem["key"]] -= 1
+        return "done"
+
+    def lock(path, *a):
+        if path in busy:
+            busy.discard(path)
+            return False
+        return real_lock(path, *a)
+
+    real_lock, dev = dl.lock_account, FakeDev()
+    keep = {k: getattr(F, k) for k in ("ACCOUNTS_JSON", "LEDGER", "STOPFILE", "log", "play_stage")}
+    F.ACCOUNTS_JSON, F.LEDGER, F.STOPFILE = (os.path.join(TMP, f"train_{x}") for x in ("acc.json", "led.json", "stop"))
+    R.jsave(F.ACCOUNTS_JSON, {v: {"name": k} for k, v in paths.items()})
+    R.jsave(F.LEDGER, {})
+    F.log, F.play_stage, dl.lock_account = (lambda m: None), stage, lock
+    F.CLAIMED.clear()
+    R.run_small_accounts = lambda d, **k: real(d, **dict(k, sync=lambda *a, **kw: None, boot_wait_s=0, busy_wait_s=0.1))
+    try:
+        F.small_loop(dev, max_n, False, False)
+    finally:
+        R.run_small_accounts, dl.lock_account = real, real_lock
+        F.CLAIMED.clear()
+        for k, v in keep.items():
+            setattr(F, k, v)
+    return [c[1].split("/")[1] for c in dev.m.calls if c[0] == "switch"], [left[v] for v in paths.values()]
+
+
+order, rest = training(2)
+check("訓練冒險 --max 2：B01、B02 各換進一次、各打 2 關", order == ["B01", "B02"] and rest == [5, 5], f"{order} {rest}")
+order, rest = training(2, busy=("B01",))
+check("訓練冒險：被鎖住的 B01 還回去，等一下再領", order == ["B02", "B01"] and rest == [5, 5], f"{order} {rest}")
+order, rest = training(0)
+check("訓練冒險沒給 --max：照舊打到沒有 NEW", order == ["B01", "B02"] and rest == [0, 0], f"{order} {rest}")
+
 # --- Pacer ---
 tab, plog = os.path.join(TMP, "pace.json"), os.path.join(TMP, "pace.jsonl")
 check("步驟名稱：去掉括號細節與數字",

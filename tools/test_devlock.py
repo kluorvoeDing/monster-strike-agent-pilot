@@ -132,6 +132,69 @@ check("等被佔用的帳號", any("剩下的 1 個帳號正被別的腳本用�
 check("沒有誤說沒帳號了", any("沒有要處理的帳號了" in m for m in logs), False)
 check("跑完放掉帳號鎖", [h for h in L.held_by_me() if "acc_" in h], [])
 
+# 4a. 活動冒險指定的帳號：先被別的腳本鎖著（要等）→ 放開後換進去剛好 1 次；打輸不會再領第二次
+import farm_event as FE  # noqa: E402
+
+_run, _claim_free = R.run_small_accounts, R.claim_free
+
+
+def event_run(path, play, busy_first=False):
+    """跑一次 small_run。回傳（換帳號次數、領了幾次、日誌）。busy_first：第一次領的時候帳號被另一個程式鎖著，等的時候放開。"""
+    other = None
+    if busy_first:
+        code = f"import sys; sys.path.insert(0, {MSCTL!r}); import devlock as L; print(L.lock_account({path!r}, '簽到領獎', 'iphone7'), flush=True); sys.stdin.read()"
+        other = subprocess.Popen([sys.executable, "-B", "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=os.environ.copy())
+        check("另一個程式鎖住帳號", other.stdout.readline().strip(), "True")
+    ev_logs, rounds, d = [], [0], Dev()
+    d.m.log = []
+    d.can_switch = True
+
+    def ev_log(m):
+        ev_logs.append(m)
+        if "正被別的腳本用" in m and other.poll() is None:
+            other.stdin.close()
+            other.wait(10)                   # 別的腳本做完、放開帳號鎖
+
+    def count_claim(*a):
+        rounds[0] += 1
+        return _claim_free(*a)
+
+    accounts = os.path.join(TMP, "event_accounts.json")
+    R.jsave(accounts, {path: {"name": "X"}})
+    keep = {k: getattr(FE, k) for k in ("ACCOUNTS_JSON", "LEDGER", "STOPFILE", "log", "play_plan")}
+    FE.ACCOUNTS_JSON, FE.LEDGER, FE.STOPFILE = accounts, os.path.join(TMP, "event_ledger.json"), os.path.join(TMP, "event.stop")
+    FE.log, FE.play_plan = ev_log, play
+    R.claim_free = count_claim
+    R.run_small_accounts = lambda dev, **k: _run(dev, **dict(k, sync=lambda *a, **kw: None, boot_wait_s=0, busy_wait_s=0.1))
+    try:
+        FE.small_run(d, path, [("lib_sweep", 1)])
+    finally:
+        R.run_small_accounts, R.claim_free = _run, _claim_free
+        for k, v in keep.items():
+            setattr(FE, k, v)
+        if other and other.poll() is None:
+            other.kill()
+            other.wait()
+    return len([x for x in d.m.log if x[0] == "switch"]), rounds[0], ev_logs
+
+
+def ev_win(d, *a, **k):
+    d.__dict__["_event_name_ok"] = True
+    return 1, 1
+
+
+def ev_lose(d, *a, **k):
+    raise FE.RoundFailed("打輸了", kind="lost")
+
+
+n, rounds, ev_logs = event_run("A/EV", ev_win, busy_first=True)
+check("活動冒險：帳號被鎖住要先等", any("正被別的腳本用（簽到領獎）" in m for m in ev_logs), True)
+check("活動冒險：帳號空出來之後換進去剛好 1 次", n, 1)
+check("活動冒險：等到之後有打完", any("帳號 A/EV 完成：打了 1/1 場" in m for m in ev_logs), True)
+n, rounds, ev_logs = event_run("A/EV", ev_lose)
+check("活動冒險：打輸有記", any("打輸了" in m for m in ev_logs), True)
+check("活動冒險：打輸後不再領第二次", (n, rounds), (1, 1))
+
 # 4b. iphone-use 連線：剛釋放（釋放中）就啟動，變成已釋放後要補一次重連（2026-11-30 iPad 等 2 分鐘連不上）
 import bond_devices as BD  # noqa: E402
 

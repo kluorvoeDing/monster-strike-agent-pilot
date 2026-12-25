@@ -157,6 +157,8 @@ def play_account(dev: Device, key: str, name: str, max_n: int, once: bool) -> Tu
 def small_loop(dev: Device, max_n: int, once: bool, recheck: bool) -> None:
     """越獄小帳：輪流換帳號。換帳號、存回、同步、失敗處理都在 account_runner.run_small_accounts。"""
     def release(rec: Dict[str, Any], ok: bool) -> None:
+        if ok:
+            return          # 打完的這一輪不再領（到 --max 上限的還有 NEW，還回去會一直換回來打）
         with _lock:
             CLAIMED.discard(rec["path"])
 

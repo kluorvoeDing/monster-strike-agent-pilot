@@ -370,7 +370,9 @@ def small_run(dev, account: str, plan: List[Tuple[str, int]], keep_phone_save: b
             log(f"[{dev.name}] 手機上的存檔沒有被覆蓋，也還沒存回；下次要繼續沿用，一樣要加 --keep-phone-save")
         return "fatal"
 
-    R.run_small_accounts(dev, claim=claim, release=lambda rec, ok: None, play=play, on_ok=on_ok, on_fail=on_fail,
+    # unclaim：帳號被別的腳本鎖著才還回去，等一下再領；不能寫在 release（打輸也會呼叫，會重打同一個帳號）
+    R.run_small_accounts(dev, claim=claim, release=lambda rec, ok: None, unclaim=lambda rec: given.update(n=0),
+                         play=play, on_ok=on_ok, on_fail=on_fail,
                          log=log, stopped=stopped, stop_all=STOP.set, once=True, limit=1, expected=(RoundFailed,))
 
 

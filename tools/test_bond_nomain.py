@@ -1056,5 +1056,139 @@ room(False, ["iphone8"], players=4)
 check("四人房：編號不重複，不用別台的位置", FB.shared_balls("iphone8", 99.0) == {})
 FB.SHARED.clear()
 
+# ======================================================================= H. 暫停不算等人的時間、完成紀錄不被失敗蓋掉、收工時還在讀取（12/25）
+HOME_ = [{"text": "SHORT CUT", "x": .5, "y": .74}, {"text": "冒險", "x": .5, "y": .80}, {"text": "參加多人遊玩", "x": .79, "y": .83}, {"text": "主選單", "x": .09, "y": .985}]
+
+
+class PauseDev(MainDev):
+    """一直停在同一個畫面；pause 秒前是暫停中，之後按繼續；stop 秒時按停止（代表還活著）。"""
+    def __init__(self, name, items, pause, stop):
+        super().__init__(items); self.name, self.pause, self.stop, self.guard_app = name, pause, stop, False
+        self.profile = D.PROFILES[name]
+    def look(self):
+        clock[0] += 3
+        t = clock[0] - 1000
+        json.dump({"mode": "auto", "paused": t < self.pause}, open(FB.CONFIG, "w"))
+        if t >= self.stop:
+            FB.STOP.set()
+        return [dict(i) for i in self.items] + [{"text": f"{int(t)}", "x": .5, "y": .95}]
+
+
+def pause_run(role, items, pause, stop, main=False):
+    """回傳 (原因, 過了幾秒, 裝置, 房主最後一次算人數時已經等了幾秒)。"""
+    room(main, ["iphone8"], players=3, main_used=4, main_rooms=set(), started=4, first_t=1000.0, last_t=1000.0)
+    FB.STOP.clear()
+    dv, waited = PauseDev("ipad" if role == "host" else "main16pm", items, pause, stop), []
+    he, FB.host_expected = FB.host_expected, lambda mem: waited.append(clock[0] - mem.get("lobby_t0", clock[0])) or 9      # 一直等不到人
+    json.dump({"mode": "auto", "paused": pause > 0}, open(FB.CONFIG, "w"))
+    clock[0] = 1000.0
+    time.sleep, time.time = fake_sleep, fake_now
+    try:
+        FB.play_round(dv, role, [1, 4])
+    except FB.RoundFailed as e:
+        return str(e), clock[0] - 1000, dv, waited[-1] if waited else None
+    finally:
+        time.sleep, time.time = real_sleep, real_time
+        FB.host_expected = he
+        FB.STOP.clear()
+        json.dump({"mode": "auto"}, open(FB.CONFIG, "w"))
+
+
+S.HOST_NAV["shortcut_bad"] = False          # 前面走錯關的測試留下的
+why, secs, dv, _ = pause_run("host", HOME_, 2400, 2430)
+check("房主停在主選單暫停 40 分鐘：不會自己結束，按繼續後照常點 SHORT CUT", why == "已停止" and secs >= 2430 and dv.taps and "SHORT CUT" in dv.taps[0][2], (why, secs, dv.taps[:1]))
+why, secs, dv, w = pause_run("host", LOBBY1, 2400, 2430)
+check("房主在房間裡暫停 40 分鐘：不會自己結束，等人的時間也沒算進去", why == "已停止" and secs >= 2430 and w <= 40, (why, secs, w))
+why, secs, dv, _ = pause_run("host", LOBBY1, 1200, 9999)
+check("　暫停 20 分鐘後按繼續、還是等不到人：再等滿 30 分鐘照樣停", "30 分鐘" in why and 3000 <= secs <= 3015, (why, secs))
+why, secs, dv, _ = pause_run("host", LOBBY1, 0, 9999)
+check("　沒有暫停：30 分鐘照樣停", "30 分鐘" in why and 1800 <= secs <= 1815, (why, secs))
+why, secs, dv, _ = pause_run("main", RL22, 2400, 9999, main=True)
+check("輪到主帳進房時暫停 40 分鐘：不會判它太久沒進房，按繼續後才算 180 秒", "沒進" in why and 2400 + 150 <= secs <= 2400 + 215, (why, secs))
+
+# 帳本：同一天已經有完成紀錄
+REC = {"path": "1 羈絆主力/A01", "name": "A01", "id": "h1"}
+NOON = datetime.datetime.now(FB.TW).replace(hour=12, minute=0, second=0, microsecond=0)
+
+
+def plan_h(with_main):
+    return [(r["status"], r["solo"]) for r in FB.account_plan({REC["path"]: REC}, FB.load_json(FB.LEDGER, {}), ["1 羈絆主力"], [], now=NOON, with_main=with_main)]
+
+
+room(True)
+if os.path.exists(FB.LEDGER):
+    os.remove(FB.LEDGER)
+FB.ledger_mark(REC, "done", at=NOON.timestamp() - 3600, with_main=False, shots=3)
+FB.ledger_mark(REC, "failed", at=NOON.timestamp() - 60, reason="畫面卡住")
+r = FB.load_json(FB.LEDGER, {})[NOON.strftime("%Y-%m-%d")]["h1"]
+check("沒有主帳刷完、同一天又失敗：沒有主帳的一輪仍是完成", plan_h(False) == [("done", True)], plan_h(False))
+check("　有主帳的一輪仍是待刷", plan_h(True) == [("todo", True)], plan_h(True))
+check("　完成的時間不變，失敗另外記", (r["time"], r.get("shots"), r.get("last_fail"), r.get("last_reason")) == ("11:00:00", 3, "11:59:00", "畫面卡住"), r)
+FB.ledger_mark(REC, "done", at=NOON.timestamp(), with_main=True)
+check("　再和主帳刷完：照舊蓋成新的完成紀錄", plan_h(True) == [("done", False)], plan_h(True))
+os.remove(FB.LEDGER)
+FB.ledger_mark(REC, "failed", at=NOON.timestamp(), reason="畫面卡住")
+check("沒有完成過：失敗照舊記成失敗", plan_h(False) == [("failed", False)], plan_h(False))
+
+
+def small_fail(reason, stop):
+    """小帳打到一半失敗（stop：同時按了停止）；回傳帳本裡的紀錄。"""
+    room(False, [])
+    for x in (FB.STOP, FB.FINISHED, FB.CLAIMED, FB.STARTED, FB.TRIED):
+        x.clear()
+    json.dump({"mode": "auto", "account_groups": ["測試"], "extra_accounts": ["1 羈絆主力/A01"]}, open(FB.CONFIG, "w"))
+    json.dump(ACC, open(os.path.join(TMP, "acc.json"), "w"))
+    if os.path.exists(FB.LEDGER):
+        os.remove(FB.LEDGER)
+    def played(*a, **k):
+        if stop:
+            FB.STOP.set()
+        raise FB.RoundFailed(reason)
+    old = FB.play_round, FB.ACCOUNTS_JSON, FB.R.mark_left, FB.SMALLS_ALIVE[0], time.sleep
+    FB.play_round, FB.ACCOUNTS_JSON, FB.R.mark_left, FB.SMALLS_ALIVE[0], time.sleep = played, os.path.join(TMP, "acc.json"), lambda *a: None, 2, lambda s: None
+    d = Dev("iphone8"); d.m = SmallPhone(); d.orbs = None
+    try:
+        FB.small_loop(d, [2], True)
+    finally:
+        FB.play_round, FB.ACCOUNTS_JSON, FB.R.mark_left, FB.SMALLS_ALIVE[0], time.sleep = old
+        FB.STOP.clear()
+    return [r["status"] for day in FB.load_json(FB.LEDGER, {}).values() for r in day.values()]
+
+
+r = small_fail("已停止", True)
+check("打到一半按停止：帳本不記失敗", r == [], r)
+r = small_fail("畫面卡住（menu_other）", True)
+check("　停止時剛好真的失敗：照舊記失敗", r == ["failed"], r)
+r = small_fail("畫面卡住（menu_other）", False)
+check("　一般失敗：照舊記失敗", r == ["failed"], r)
+
+# 收工：房主的房間
+LOAD_ = [{"text": "連線中", "x": .5, "y": .5}]
+
+
+def close_room(*frames):
+    """回傳 (點了什麼, 看了幾次, 過了幾秒)。"""
+    dv = Live("ipad", [(f, None) for f in frames])
+    clock[0] = 1000.0
+    time.sleep, time.time = fake_sleep, fake_now
+    FB.STOP.set()                       # 收工時停止旗標一定是設著的
+    try:
+        FB.close_host_room(dv)
+    finally:
+        time.sleep, time.time = real_sleep, real_time
+        FB.STOP.clear()
+    return dv.taps, dv.looks, clock[0] - 1000
+
+
+check("（測試本身）讀取中、房間、主選單認得出來", [S.classify(x) for x in (LOAD_, LOBBY1, HOME_)] == ["loading", "lobby", "home"], [S.classify(x) for x in (LOAD_, LOBBY1, HOME_)])
+t, n, s = close_room(LOAD_, LOAD_, LOBBY1, LOBBY1)
+check("收工時還在讀取：等房間出現，「取消」剛好點一次", len(t) == 1 and "取消" in t[0] and n == 3, (t, n, s))
+t, n, s = close_room([i for i in LOBBY1 if "取消" not in i["text"]], LOBBY1)
+check("　房間出現但「取消」還沒讀到：不亂點，下一張再點", len(t) == 1 and n == 2, (t, n, s))
+t, n, s = close_room(HOME_)
+check("　在主選單：不點、不多等", not t and n == 1 and s == 0, (t, n, s))
+t, n, s = close_room(LOAD_)
+check("　一直讀取中：約 8 秒就結束、不點", not t and 7 <= s <= 9, (t, n, s))
+
 print("全部通過" if not FAILS else f"失敗 {len(FAILS)} 項：{FAILS}")
 sys.exit(1 if FAILS else 0)
