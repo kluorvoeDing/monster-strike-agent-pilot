@@ -49,13 +49,17 @@ def quality(ts):
 
 
 def read(fn):
-    """讀 track.json。球號位置修正之前追的不能和新位置混用：標成不能分析，要重跑 track_film。"""
+    """讀 track.json。球號位置修正之前追的不能和新位置混用：標成不能分析，要重跑 track_film。
+    呼叫的工具都用 iPhone 7／8 的盤面（高 1334）換算；別種畫面比例（iPhone XS）的路線也標成不能分析，免得拿錯座標去比。"""
     import json
     import shot_log
     with open(fn, encoding="utf-8") as f:
         track = json.load(f)
     if track.get("lab") != shot_log.LAB:
         track["quality"] = dict(track.get("quality") or {}, bad="球號位置修正之前追的，要重跑 track_film")
+    size = track.get("size") or [750, 1334]
+    if size[1] != 1334 and not (track.get("quality") or {}).get("bad"):
+        track["quality"] = dict(track.get("quality") or {}, bad=f"畫面高 {size[1]}（不是 iPhone 7／8），這支工具還不會換算")
     return track
 
 

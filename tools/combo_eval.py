@@ -16,11 +16,12 @@ for r in rows:
     tf = os.path.join(L.DIR, r["film"])[:-4] + ".track.json"
     if not os.path.exists(tf):
         wait += 1; continue
-    raw = json.load(open(tf))["pts"]
-    if len(raw) < 10 or (json.load(open(tf)).get("quality") or {}).get("bad"):
+    track = json.load(open(tf))
+    raw, high = track["pts"], (track.get("size") or [750, 1334])[1]      # 高：iPhone 7／8 是 1334，iPhone XS 是 1624
+    if len(raw) < 10 or (track.get("quality") or {}).get("bad"):
         continue
     pts = [(p[2], p[3]) for p in raw]
-    al = {k: (v[0]*750, v[1]*1334) for k, v in r["balls"].items() if k != str(r["me"])}
+    al = {k: (v[0]*750, v[1]*high) for k, v in r["balls"].items() if k != str(r["me"])}
     real = {k for k, a in al.items() if any(seg_d(a, p, q) < 80 for (p, q), (r0, r1) in zip(zip(pts[3:], pts[4:]), zip(raw[3:], raw[4:])) if r1[1] - r0[1] < 0.12)}
     said = [str(x) for x in (r.get("target") if isinstance(r.get("target"), list) else [])]
     tier = (r.get("route") or {}).get("tier") if isinstance(r.get("route"), dict) else None

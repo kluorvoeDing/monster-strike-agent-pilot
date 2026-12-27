@@ -5,6 +5,7 @@
 
 做法：樣板＝出手前那顆球的身體（球飛行時不會轉）。每張圖算相似度，只留夠像的位置；
 再用動態規劃選一條最順的（每張最多移動 MAX_STEP）。夠像的位置太少就算「看不到」，不補、不猜。
+座標一律是「寬 750」的像素：iPhone 7／8 高 1334、iPhone XS 高 1624（存在 size；2026-12-28 以前一律當 1334，XS 的圖被壓扁、球號認不出來）。
 """
 import json
 import os
@@ -24,7 +25,22 @@ MIN = 0.55               # 相似度門檻
 MAX_STEP = 75            # 1/30 秒最多移動幾 px（一半解析度；大約 4500 u/s）。照真正的時間算，60 張時一張只能移動一半
 STEP_PAD = 4             # 位置的誤差（一半解析度的 px）
 MISS = 0.35              # 1/30 秒看不到扣的分數
-TOP, BOT = 80, 486       # 找球的範圍（一半解析度的 y）
+TOP, BOT = 80, 486       # 找球的範圍（一半解析度的 y；iPhone 7／8）
+FIELD8 = (0.12766, 0.708)      # 上面兩個數字對應的盤面上下緣（比例）；別台照自己的盤面換算
+
+
+def height(f0):
+    """錄影的一張圖 → 寬 750 時的高度。"""
+    return int(round(750 * f0.shape[0] / f0.shape[1]))
+
+
+def rows_of(dev, h):
+    """這台找球的上下範圍（一半解析度的 y）。"""
+    import bond_devices as BD
+    field = (BD.PROFILES.get(dev) or {}).get("field")
+    if not field or h == 1334:
+        return TOP, BOT
+    return int(field[2] * h / 2 - (FIELD8[0] * 667 - TOP)), int(field[3] * h / 2 + (BOT - FIELD8[1] * 667))
 
 
 def ncc_map(img, t):
@@ -64,15 +80,19 @@ def peaks(m, k=6, r=8):
 
 def track(r, body=None):
     ts, f, k = FF.load(os.path.join(L.DIR, r["film"]))
-    x, y = r["seen"][str(r["me"])][:2]
-    cx, cy = body or (x * 375, y * 667)
+    top, bot = rows_of(r.get("dev"), height(f(0)))
+    if body:
+        cx, cy = body
+    else:
+        x, y = r["seen"][str(r["me"])][:2]
+        cx, cy = x * 375, y * height(f(0)) / 2
     bw, bh = BODY
     x0, y0 = int(round(cx)) - bw, int(round(cy)) - bh
     tpl = f(0)[y0:y0 + 2 * bh + 1, x0:x0 + 2 * bw + 1].astype(float)
     cands = []
     for i in range(k):
-        a = f(i)[TOP:BOT].astype(float)
-        cands.append([(u + bw, v + bh + TOP, s) for u, v, s in peaks(ncc_map(a, tpl))])
+        a = f(i)[top:bot].astype(float)
+        cands.append([(u + bw, v + bh + top, s) for u, v, s in peaks(ncc_map(a, tpl))])
     # 動態規劃：每張選一個候選或「看不到」
     best = [{None: (0.0, None, (cx, cy), 0)}]
     back = []
@@ -104,10 +124,12 @@ def track_label(r):
     ts, f, k = FF.load(os.path.join(L.DIR, r["film"]))
     out = []
     for i in range(k):
-        a = np.asarray(Image.fromarray(f(i)).resize((750, 1334), Image.BILINEAR))
+        a0 = f(i)
+        h = height(a0)
+        a = np.asarray(Image.fromarray(a0).resize((750, h), Image.BILINEAR))
         v = V.find_labels(a).get(r["me"])
         if v:
-            out.append((i, V.ball_x(r["me"], v[0]) * 375, v[1] * 667, float(v[2])))
+            out.append((i, V.ball_x(r["me"], v[0]) * 375, v[1] * h / 2, float(v[2])))
     return ts, f, k, out, None
 
 
@@ -121,16 +143,18 @@ def main():
         dst = os.path.join(L.DIR, r["film"])[:-4]
         ts, f, k = FF.load(dst + ".raw")
         bad = FF.quality(ts)["bad"]
-        bad = f"錄影壞掉（{bad}）：{FF.why(dst + '.raw')}" if bad else "起點不明" if str(r["me"]) not in (r.get("seen") or {}) else ""
         if bad:                          # 這一段不能用，記下原因，其他段照做
+            bad = f"錄影壞掉（{bad}）：{FF.why(dst + '.raw')}"
             json.dump({"lab": L.LAB, "t0": r["t"], "ts0": 0.0, "quality": dict(FF.quality(ts), bad=bad), "pts": []}, open(dst + ".track.json", "w"))
             print(f"{q} {r['dev']} {r['n']} 球{r['me']}：{bad}")
             continue
-        ts, f, k, pts, tpl = (track_label if (r.get("src") or {}).get(str(r["me"])) == "球號" else track)(r)
-        qa = FF.quality(ts)
-        json.dump({"lab": L.LAB, "t0": r["t"], "ts0": round(float(ts[0] - r["t"]), 4) if k else 0.0, "quality": qa, "pts": [[i, round(float(ts[i] - r["t"]), 4), round(u * 2, 1), round(v * 2, 1), round(s, 3)] for i, u, v, s in pts]},
+        lost = str(r["me"]) not in (r.get("seen") or {})       # 出手前沒看到球號：飛行中看得到的照樣存，但起點不明，分析工具不會拿去比
+        ts, f, k, pts, tpl = (track_label if lost or (r.get("src") or {}).get(str(r["me"])) == "球號" else track)(r)
+        qa = dict(FF.quality(ts), **({"bad": "起點不明"} if lost else {}))
+        H = height(f(0))
+        json.dump({"lab": L.LAB, "size": [750, H], "t0": r["t"], "ts0": round(float(ts[0] - r["t"]), 4) if k else 0.0, "quality": qa, "pts": [[i, round(float(ts[i] - r["t"]), 4), round(u * 2, 1), round(v * 2, 1), round(s, 3)] for i, u, v, s in pts]},
                   open(dst + ".track.json", "w"))
-        im = Image.fromarray(f(0)).resize((750, 1334))
+        im = Image.fromarray(f(0)).resize((750, H))
         d = ImageDraw.Draw(im)
         last = None
         for i, u, v, s in pts:
@@ -139,7 +163,8 @@ def main():
                 d.line((last[1] * 2, last[2] * 2, u * 2, v * 2), fill=(0, 200, 255), width=3)
             d.ellipse((u * 2 - 5, v * 2 - 5, u * 2 + 5, v * 2 + 5), outline=c, width=2)
             last = (i, u, v)
-        im.crop((0, 120, 750, 980)).save(dst + ".track.png")
+        top, bot = rows_of(r["dev"], H)
+        im.crop((0, 2 * top - 40, 750, 2 * bot + 8)).save(dst + ".track.png")
         try:      # 原始錄影之後會被 prune 刪掉：反彈點那一刻的小圖先存到 fixtures（學通用碰撞框用，2026-12-03）
             import bond_devices as BD
             import hitbox_points as HP
