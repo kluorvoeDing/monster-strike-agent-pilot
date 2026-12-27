@@ -10,7 +10,7 @@
   半自動 = host、main 由使用者操作，只有 small auto（小帳會一直搜尋 222 的房間）
 
 設定：bond_config.json（指揮艙寫入）；帳本：bond_ledger.json；狀態：bond_status.json；日誌：bond.log
-停止：SIGTERM 或建立 bond.stop。暫停：bond_config.json 的 paused=true（只在主選單停）。
+停止：SIGTERM 或建立 bond.stop。暫停：bond_config.json 的 paused=true（只在主選單停；滿 30 分鐘沒按繼續就自動停止）。
 
   python3 farm_bond.py            依設定跑
   python3 farm_bond.py --once     小帳只跑 1 個帳號（實測用）
@@ -102,9 +102,15 @@ MAIN_JOIN_S = 180       # 輪到主帳進房之後這麼久還沒進（募集名
 IPAD_POKE_S = 30        # 等主手機連線時，隔這麼久讀一次 iPad 前景，免得它閒置被釋放
 CLOSE_ROOM_S = 8        # 收工時畫面還在讀取：最多再看這麼久，等房間出現才按「取消」
 MAIN_AWAY_S = 30        # 主手機前景不是怪物彈珠（或讀不到）連續這麼久：主帳退出，其他裝置繼續
+PAUSE_MAX_S = 1800      # 暫停滿這麼久沒按繼續：停止刷羈絆、關掉小帳手機的遊戲（2026-12-27 使用者指定；iPad 照舊不釋放）
+PAUSE_FIGHT_S = 900     # 滿 30 分鐘時有小帳在打，最多再等這麼久（一場 600＋180 秒就會逾時；截圖或 SSH 整個卡死時也不能永遠不停）
+CLOSE_GAME_S = 30       # 自動停止時關小帳遊戲最多等這麼久
+PAUSE_END = "暫停滿 30 分鐘沒按繼續，已自動停止"
 HOST_WAIT_S = 120       # 房主在房間等不齊人：等這麼久後，只要有主帳＋1 個小帳就開始
 
 STOP = threading.Event()
+FIGHTING: set = set()             # 正在打的小帳裝置（開打到離開結算）：暫停逾時要等它打完
+PAUSED_OUT = threading.Event()    # 暫停太久而自動停止（watch_pause）：收尾時要關小帳手機的遊戲
 FINISHED = threading.Event()
 MAIN_ACTIVE = threading.Event()   # 這一輪有主帳在跑（沒有主帳時不檢查主帳有沒有進房）   # 小帳的帳號都刷完而收工（不是出錯）
 NO_MAIN = threading.Event()       # 這一輪確定沒有主帳（2026-12-22 使用者：沒有主手機也要能刷）：只有房主＋小帳。半自動不設（主帳是使用者自己操作）
@@ -742,6 +748,7 @@ def play_round(dev: Device, role: str, slots: List[int], expected_joiners: int =
     try:
         return _play_round(dev, role, slots, expected_joiners, my_name, mem)
     finally:
+        FIGHTING.discard(dev.name)
         mem["rec"].close("過關" if mem.get("cleared") else "沒有打完")
 
 
@@ -753,12 +760,16 @@ def _play_round(dev: Device, role: str, slots: List[int], expected_joiners: int,
     last_tap, same_tap = None, 0
     last_tap_t, looks_since_tap = 0.0, 0
     last_shot = 0.0
+    if role == "main":
+        mem["shop_home"] = True      # 使用者自己點進遊戲商店：只點底部「主選單」回來，繼續流程（S.shop_step）
     if role == "small":
         mem["quick_exit"] = True     # 果實選完、離開結算就算打完，不用等回到主選單（每個帳號省約 4 秒）
     while not STOP.is_set():
         c = cfg()
         if not t_fight and t_lobby and ROOM.get("started") == ROOM["id"]:
             t_fight = time.time()                  # 房主已經按開始：這台卡在讀取也算開打了
+        if t_fight and role == "small":
+            FIGHTING.add(dev.name)
         gap, prev = time.time() - prev, time.time()
         if c.get("paused") and not t_fight:        # 暫停的時間不算在等人裡（同 farm_coop），不然停 30 分鐘整輪會自己結束
             t_wait0 += gap
@@ -891,8 +902,9 @@ def _play_round(dev: Device, role: str, slots: List[int], expected_joiners: int,
             mem["menu_other_n"] = 0
         if screen not in ("fruit", "fruit_confirm"):
             mem.pop("fruit_el_tapped", None)
-        if screen == "home" and c.get("paused") and not mem.get("battled"):
-            set_status(dev.name, screen=screen, action="暫停中（停在主選單）")
+        if c.get("paused") and not mem.get("battled") and (screen == "home" or mem.get("shop_home") and screen == "danger" and S.shop_shell(items)):
+            mem["seen_home"] = True          # 已經在遊戲裡：按繼續之後的過場不是開場動畫，不可以點中央
+            set_status(dev.name, screen=screen, action="暫停中（停在主選單）" if screen == "home" else "暫停中（主手機在商店，不動它）")
             time.sleep(2)
             continue
         if role == "small" and not mem.get("counted_room") and (
@@ -1180,7 +1192,8 @@ def small_loop(dev: Device, slots: List[int], once: bool) -> None:
             FINISHED.set()
             STOP.set()   # 最後一台小帳跑完，整輪結束（先跑完的那台不能把另一台正在打的一場停掉）
         else:
-            log(f"[{dev.name}] {'這台停止（手機上的存檔沒有覆蓋）' if halted else '這台沒有帳號了'}，等另一台小帳打完")
+            log(f"[{dev.name}] 這台停下來了" if STOP.is_set() else
+                f"[{dev.name}] {'這台停止（手機上的存檔沒有覆蓋）' if halted else '這台沒有帳號了'}，等另一台小帳打完")
 
 
 @guarded
@@ -1283,6 +1296,62 @@ def small_reachable(name: str) -> bool:
     return True
 
 
+def watch_pause() -> None:
+    """暫停滿 PAUSE_MAX_S 沒按繼續就停止。照時鐘算（Mac 睡著的時間也算）；設定檔讀不到不算按了繼續。
+    暫停只擋主選單和換帳號前，已經進房的那場照打；滿 30 分鐘時剛好有小帳在打，就等它打完（最多再等 PAUSE_FIGHT_S）。
+    狀態檔頂層 pause_until＝幾點會自動停止，給指揮艙顯示。停止時也寫停止檔：指揮艙才知道還在收尾，這時按開始不會說「開始了」。"""
+    since = 0.0
+
+    def show(until: Optional[float]) -> None:
+        with _log_lock:
+            STATE["pause_until"] = until
+            save_json(STATUS, STATE)
+    show(None)
+    while not STOP.is_set():
+        c = load_json(CONFIG, None)
+        if isinstance(c, dict):
+            if not c.get("paused"):
+                if since:
+                    since = 0.0
+                    show(None)
+            elif not since:
+                since = time.time()
+                show(since + PAUSE_MAX_S)
+        over = time.time() - since - PAUSE_MAX_S if since else -1.0
+        if over >= 0 and (not FIGHTING or over >= PAUSE_FIGHT_S):
+            log(f"暫停滿 {PAUSE_MAX_S // 60} 分鐘沒有按繼續：停止刷羈絆，關掉小帳手機的遊戲")
+            R.note_end("刷羈絆", PAUSE_END)
+            PAUSED_OUT.set()
+            STOP.set()
+            open(STOPFILE, "w").close()
+            return
+        time.sleep(1)
+
+
+def close_small_games(smalls: List[Device]) -> None:
+    """暫停太久而停止：小帳手機的遊戲都關掉（只關遊戲，不存回、不動存檔和帳號記錄；小帳迴圈該存的、該記的都做完了）。
+    兩台一起關，最多等 CLOSE_GAME_S（SSH 卡住時不能一直不收尾）。要在釋放這台的裝置鎖之前做，不然會關到別的腳本剛開的遊戲。"""
+    done: Dict[str, str] = {}
+
+    def close(d: Device) -> None:
+        try:
+            d.m.close_game()
+            done[d.name] = ""
+        except Exception as e:
+            done[d.name] = str(e) or type(e).__name__
+    ts = [threading.Thread(target=close, args=(d,), daemon=True) for d in smalls]
+    for t in ts:
+        t.start()
+    end = time.time() + CLOSE_GAME_S
+    for t in ts:
+        t.join(max(0.0, end - time.time()))
+    for d in smalls:
+        why = done.get(d.name, f"{CLOSE_GAME_S} 秒沒有回應")
+        log(f"[{d.name}] 遊戲已關閉" if not why else f"[{d.name}] 遊戲關不掉：{why}")
+        if why:
+            R.note_end(d.name, "暫停太久自動停止時，遊戲關不掉，請手動關")
+
+
 def check_args(args: List[str]) -> None:
     CLI.check(args, (), ("--once",))
 
@@ -1376,7 +1445,7 @@ def main() -> None:
         os.remove(STOPFILE)
     def watch_stopfile() -> None:
         while not STOP.is_set():
-            if os.path.exists(STOPFILE):
+            if os.path.exists(STOPFILE) and not STOP.is_set():
                 log("收到停止")
                 STOP.set()
             time.sleep(1)
@@ -1389,10 +1458,11 @@ def main() -> None:
             time.sleep(10)
             last = max(t_begin, os.path.getmtime(STATUS) if os.path.exists(STATUS) else 0)
             # 從這一輪開始算：狀態檔還是上一輪的時間不算（11-23 20:59 開始 10 秒就被判定 300 秒沒進度）
-            if time.time() - last > 300:   # 每看一次畫面都會更新狀態檔
+            if time.time() - last > 300 and not STATE.get("pause_until"):   # 每看一次畫面都會更新狀態檔；暫停中由 watch_pause 管（Mac 睡醒時不要搶先停）
                 log("300 秒沒有進度，停止")
                 STOP.set()
     threading.Thread(target=watchdog, daemon=True).start()
+    threading.Thread(target=watch_pause, daemon=True).start()
 
     devs: Dict[str, Device] = {}
     threads: List[threading.Thread] = []
@@ -1449,7 +1519,10 @@ def main() -> None:
         log("錯誤：" + traceback.format_exc())
         STOP.set()
     finally:
-        for d in devs.values():
+        smalls_dev = [d for n, d in devs.items() if c["devices"][n]["role"] == "small"]
+        for d in [d for d in devs.values() if d not in smalls_dev] + smalls_dev:      # 先收 iPad、主手機
+            if PAUSED_OUT.is_set() and smalls_dev and d is smalls_dev[0]:
+                close_small_games(smalls_dev)
             if d.name in CLOSED:
                 continue                           # 中途退出的主帳已經釋放過
             try:

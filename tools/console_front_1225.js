@@ -174,6 +174,15 @@ const T = {
     run('cfg.allow_stamina_cans = false'); await run('batPoll()'); check('體力罐關掉要重畫', !$('evTogs').children[2].classList.contains('on'));
     battle.event = {...battle.event, running: true, status: {stage: 'demo', device: 'iphone8', state: 'COMBAT', shots: 1, slot: 1, deg: 4, t: 1}}; await run('batPoll()'); check('開始跑要鎖住', $('evTogs').children[0].disabled && $('routeKinds').children[0].disabled && $('skillSlots').children[0].children[1].children[0].disabled);
   },
+  async pause() {
+    const t = 1e9, hm = new Date(t * 1000).toTimeString().slice(0, 5); bond.running = true; await run('bdPoll()'); const line = () => txt('bdPill') + '|' + (txt('bdCountMini').includes('自動停止') ? txt('bdCountMini') : ''); check('沒暫停', line() === '執行中|', line());
+    bond.paused = true; bond.pause_until = t; await run('bdPoll()'); check('暫停時寫幾點自動停止', txt('bdPill') === '暫停中' && txt('bdCountMini').includes(`${hm} 自動停止`) && $('bdCountMini').innerHTML.includes('關掉小帳'), [line(), hm]);
+    bond.pause_until = null; await run('bdPoll()'); check('沒有時間（舊腳本）照舊', line() === '暫停中|', line());
+    bond.running = false; bond.pause_until = t; await run('bdPoll()'); check('停了就是待機', line() === '待機|', line());
+    const said = async (running, r) => { net.hold = u => u.startsWith('/api/assist/s') ? r : null; run(`coRunning = ${running}`); await run('coRunToggle()'); return txt('toast'); };
+    check('代打還在收尾要說清楚', (await said(true, {ok: true, forced: true})).includes('正在收尾'), txt('toast')); check('代打收完', (await said(true, {ok: true, forced: false})).includes('手機已釋放'), txt('toast'));
+    check('收尾中按開始要說原因', (await said(false, {ok: false, msg: '還在收尾'})) === '還在收尾', txt('toast'));
+  },
   async board() {
     const src = () => String(run('img').src || '').split('?')[0]; run("setTab('run')"); await poll3(); check('戰鬥頁是活動畫面', src() === '/api/event/board.png', src());
     run("setTab('assist')"); await run('batPoll()'); await run('poll()'); await tickQ(); check('只算路線要換成決策圖', src() === '/api/board.png', src());

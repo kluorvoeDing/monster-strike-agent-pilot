@@ -2987,8 +2987,9 @@ async function coRunPoll() {
   $('coInBattle').disabled = coRunning;
 }
 async function coRunToggle() {
-  const r = await post(coRunning ? '/api/assist/stop' : '/api/assist/start', {in_battle: $('coInBattle').checked});
-  if (!r.ok) toast(r.msg || '失敗'); else toast(coRunning ? '代打已結束，手機已釋放' : '代打啟動中…');
+  const was = coRunning;      // 等回應的幾秒內輪詢會改 coRunning，提示要照按下去當時的
+  const r = await post(was ? '/api/assist/stop' : '/api/assist/start', {in_battle: $('coInBattle').checked});
+  if (!r.ok) toast(r.msg || '失敗'); else toast(!was ? '代打啟動中…' : r.forced ? '代打正在收尾、釋放手機，最多約 1 分鐘' : '代打已結束，手機已釋放');
   coRunPoll();
 }
 coPoll(); setInterval(coPoll, 1000); coRunPoll(); setInterval(() => { if (tab === 'cooperate') coRunPoll(); }, 2000);
@@ -3062,6 +3063,7 @@ function bdWithSkip(s) {
 function bdRender(s) {
   s = bdWithSkip(s);
   const pill = document.getElementById('bdPill');
+  const until = s.running && s.paused && s.pause_until ? new Date(s.pause_until * 1000).toTimeString().slice(0, 5) : '';
   pill.textContent = s.running ? (s.paused ? '暫停中' : '執行中') : '待機';
   pill.className = 'pill' + (s.running ? (s.paused ? ' pause' : ' run') : '');
   document.querySelectorAll('#bdMode button').forEach(b => { b.classList.toggle('on', b.dataset.mode === s.mode); b.disabled = s.running; });
@@ -3084,7 +3086,8 @@ function bdRender(s) {
   const total = s.accounts.length, todo = s.accounts.filter(a => a.status === 'todo').length;
   document.getElementById('bdBarMini').style.width = total ? (100 * s.done / total) + '%' : '0';
   document.getElementById('bdCountMini').innerHTML = `今天 ${s.done} / ${total}` + (s.failed ? `　<span style="color:var(--red)">失敗 ${s.failed}</span>` : '') +
-    (s.no_main ? '　<b title="主手機沒有加入，其他裝置照常刷">這輪沒有主帳</b>' : '');
+    (s.no_main ? '　<b title="主手機沒有加入，其他裝置照常刷">這輪沒有主帳</b>' : '') +
+    (until ? `　<b title="到這個時間還沒按繼續，就停止刷羈絆並關掉小帳手機的遊戲（iPad 不釋放）" style="color:var(--yellow, inherit)">${until} 自動停止</b>` : '');
   bdPaintBoard(s, nowSet);
   smRender(s);
   trRender(s);

@@ -488,9 +488,75 @@ def stamina_step(items: List[Item], mem: Dict[str, Any]) -> Action:
     return tap(b, f"體力回復：用體力罐（持有 {held} 個，這一場第 {n} 次）")
 
 
+# ---------- 商店首頁：刷羈絆的主帳自己回主選單（2026-12-27 使用者指定；AGENTS 紅線 1 例外三） ----------
+# 主手機是日常用機，使用者會自己點進商店（12/23 03:29，四台整輪停掉，fixtures/bond/live1227/main16pm_shop）。
+# 只有 mem["shop_home"]（farm_bond 的主帳）才走這裡，其他角色、其他腳本看到商店照舊是危險畫面。商店裡的東西一律不點，只點底部「主選單」。
+SHOP_MENU = ("購買寶珠", "購買限定禮包", "購買怪彈會員", "登入印章", "禮物轉蛋", "購買讚貼圖", "綜合交換所")
+SHOP_TABS = ("主選單", "怪物", "商店", "轉蛋", "好友", "彈珠好手")
+SHOP_DIALOG = {"OK", "是", "否", "是否", "確定", "購買", "接關", "CONTINUE"}      # 整段就是這個字＝有彈窗或付款鈕
+# 接關、付款單的字樣：畫面上任何地方都不行
+SHOP_RED = re.compile(r"接關|繼續挑戰|全員復活|持有寶珠|寶珠不足|使用寶珠|回復體力|付款|密碼|側邊按鈕|APPSTORE|APPLE|CONTINUE|TOUCHID|FACEID", re.I)
+# 彈窗、價格的字樣：上方輪播橫幅（SHOP_BANNER 的 y）的廣告詞會有「330元」「寶珠120個」，那一帶不看；彈窗的按鈕都在下面
+# （商店首頁本來就有的「寶珠•購買」「僅限1次！能以超值價格購買」不算）
+SHOP_POPUP = re.compile(r"取消|關閉|確認|同意|返回|要使用|要購買|嗎[?？]?$|NT\$|[$¥￥]\d|\d元|寶珠\d+個|\d+個寶珠", re.I)
+SHOP_BANNER = (0.22, 0.37)
+SHOP_TAP_MAX = 3         # 同一場最多自己回主選單幾次；還一直回到商店＝使用者正在用，主帳退出
+SHOP_HALF_MAX = 3        # 標題和分頁在、選單字沒讀到（還在載入）：最多再等幾張
+SHOP_BLANK = 3           # 主帳：認不出的畫面連續這麼多張，才當成開場動畫去點中央（中央可能是商店的「購買限定禮包」）
+
+
+def shop_shell(items: List[Item]) -> bool:
+    """左上角標題是「商店」、底部分頁沒被蓋住、畫面上沒有彈窗或付款的字。"""
+    ts = [(norm(i["text"]), i) for i in items]
+    title = any(t == "商店" and i["x"] < 0.25 and 0.14 <= i["y"] <= 0.24 for t, i in ts)
+    tabs = {t for t, i in ts if t in SHOP_TABS and i["y"] >= 0.90}
+    return title and {"主選單", "商店"} <= tabs and len(tabs) >= 4 and not any(
+        re.sub(r"[^\w]", "", t).upper() in SHOP_DIALOG or SHOP_RED.search(t)
+        or (SHOP_POPUP.search(t) and not SHOP_BANNER[0] <= i["y"] <= SHOP_BANNER[1]) for t, i in ts)
+
+
+def shop_front(items: List[Item]) -> bool:
+    """遊戲商店的首頁（一排購買項目的選單），上面沒有蓋任何彈窗。"""
+    return shop_shell(items) and sum(any(norm(i["text"]).startswith(w) and 0.35 <= i["x"] <= 0.65 for i in items) for w in SHOP_MENU) >= 2
+
+
+def shop_step(items: List[Item], mem: Dict[str, Any]) -> Optional[Action]:
+    """危險畫面其實是商店首頁：連看兩張都是才點底部「主選單」。回 None＝不是（呼叫的人照舊全部停）。"""
+    if not mem.get("shop_home") or not shop_shell(items):
+        return None
+    mem["seen_home"] = True         # 已經在遊戲裡：接下來過場只讀到狀態列時，不可以當成開場動畫點中央（那裡是「購買限定禮包」）
+    if any("連線中" in norm(i["text"]) for i in items):
+        return wait("商店：連線中，先等、不點")
+    if not shop_front(items):
+        mem["shop_seen"] = 0
+        n = mem["shop_half"] = mem.get("shop_half", 0) + 1
+        return wait("商店：還沒載入完，先等、不點") if n <= SHOP_HALF_MAX else None
+    mem["shop_half"] = 0
+    mem["shop_seen"] = mem.get("shop_seen", 0) + 1
+    if mem["shop_seen"] < 2:
+        return wait("商店首頁：再看一張，確定停穩了")
+    if mem.get("shop_taps", 0) >= SHOP_TAP_MAX:
+        return stop(f"商店首頁：已經回主選單 {SHOP_TAP_MAX} 次又回到商店，主帳先退出")
+    mem["shop_seen"], mem["shop_taps"] = 0, mem.get("shop_taps", 0) + 1
+    return tap(home_tab(items, mem), f"商店首頁：只點底部「主選單」回去（第 {mem['shop_taps']} 次，商店裡的東西都不點）")
+
+
+def opening_wait(items: List[Item], mem: Dict[str, Any]) -> bool:
+    """刷羈絆的主帳看到認不出的畫面：是不是先不要點中央。讀得到底部分頁或商店的字，或還沒連續 SHOP_BLANK 張，都先等。"""
+    if not mem.get("shop_home"):
+        return False
+    mem["blank_n"] = mem.get("blank_n", 0) + 1
+    return mem["blank_n"] < SHOP_BLANK or any(norm(i["text"]) in SHOP_TABS or re.search(r"商店|購買|寶珠|禮包|交換所|貼圖", norm(i["text"])) for i in items)
+
+
 # ---------- 共通：結算與彈窗 ----------
 def common_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Optional[Action]:
     """所有角色都一樣的畫面。回傳 None 表示交給角色自己處理。"""
+    if screen != "danger":
+        mem.pop("shop_seen", None)      # 離開商店：下次回到商店要重新連看兩張
+        mem.pop("shop_half", None)
+    if screen not in ("blank", "unknown"):
+        mem.pop("blank_n", None)
     if screen == "enhance":         # 要最先看：任何狀態（過關後、轉蛋頁返回中…）都只停、不點，連底部分頁也不點
         return stop("誤入怪物箱的強化頁（素材自動選擇／開始強化）：不點、停止，請先在遊戲裡回主選單")
     if screen == "terms_update":
@@ -503,7 +569,7 @@ def common_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Optional
     if screen == "home":
         mem.pop("gacha_return", None)
     if screen == "danger":
-        return stop("危險畫面（接關／購買／寶珠）：不點、停止", fatal=True)
+        return shop_step(items, mem) or stop("危險畫面（接關／購買／寶珠）：不點、停止", fatal=True)
     if screen == "defeat":
         return defeat_step(items, mem)
     if screen == "retry_offer":
@@ -815,6 +881,8 @@ def joiner_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Action:
     if screen in ("room_list", "team_select", "lobby", "mp_filter"):
         mem["seen_home"] = True      # 已經進到遊戲裡，之後的空白畫面不是開場動畫（不要亂點）
     if screen in ("blank", "unknown") and not mem.get("seen_home"):
+        if opening_wait(items, mem):
+            return wait("認不出的畫面：先等，不點中央（可能是商店或過場）")
         return tap((0.5, 0.55), "開場動畫：點中央跳過")
     if screen == "home":
         mem["seen_home"] = True

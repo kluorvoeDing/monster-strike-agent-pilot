@@ -315,7 +315,10 @@ def main() -> None:
         return
     import signal
     # 指揮艙的「結束代打」會送 SIGTERM：轉成正常結束，下面的 finally 才會釋放手機
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    def bye(*_: Any) -> None:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)      # 只收第一次：釋放手機到一半再收到一次，不可以中斷釋放
+        sys.exit(0)
+    signal.signal(signal.SIGTERM, bye)
     try:                                                   # 裝置鎖：主手機同時只給一支腳本用（2026-11-23）
         from bond_devices import devlock
         devlock().hold_device("main16pm", "代打")
@@ -343,6 +346,7 @@ def main() -> None:
         _write_json(STATE_PATH, {"status": "DONE", "result": result, "log": os.path.relpath(rec.log_path, BASE),
                                  "t": time.time()})
     finally:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)      # 自己打完、正在釋放時才按停止：也不可以中斷釋放
         client.release_owner()
 
 

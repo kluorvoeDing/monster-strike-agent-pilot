@@ -952,6 +952,31 @@ def stop_scripts(pattern: str) -> bool:
     return True
 
 
+# 收尾要一段時間的腳本：{任務: 按停止當下在跑的那幾個}。還在收尾時再按停止不重送 TERM，按開始要說還在收尾
+ENDING: Dict[str, List[Proc]] = {}
+
+
+def ending(kind: str, pattern: str) -> bool:
+    return any(t in ENDING.get(kind, ()) for t in script_ids(pattern))
+
+
+def stop_slowly(kind: str, pattern: str) -> bool:
+    """送 TERM，等 3 秒；還在就在背景再給 60 秒收尾（主手機釋放確認就要 10 秒），還在才連子程序一起 KILL。回是不是還在收尾。"""
+    targets = script_ids(pattern)
+    fresh = [t for t in targets if t not in ENDING.get(kind, ())]
+    ENDING[kind] = targets
+    signal_scripts(pattern, "TERM", fresh)
+    if wait_gone(pattern, targets, 3.0):
+        return False
+
+    def ensure_dead() -> None:
+        if not wait_gone(pattern, fresh, 60.0):
+            signal_scripts(pattern, "KILL", fresh, children=True)
+    if fresh:
+        threading.Thread(target=ensure_dead, name=f"{kind}-kill", daemon=True).start()
+    return True
+
+
 # 刷關腳本（只收一個場數）；刷羈絆、活動、連線、訓練另外管，不然刷關的「停止」會把它們一起停掉
 FARM_PATTERN = script_pattern(r"farm_(?!(?:bond|event|coop|training)\.py)[a-zA-Z0-9_]+", r"( [0-9]+)?")
 FARM_PROC: Optional[subprocess.Popen] = None
@@ -1192,7 +1217,9 @@ def bond_state() -> Dict[str, Any]:
                         "action": d.get("action") if fresh else None,
                         "account": d.get("account") if name in BOND_SMALLS else None})
     log = _tail(BOND_LOG, 60)             # bond.log 快 10 MB：從檔尾讀
-    return {"running": running, "no_main": no_main, "paused": bool(cfg.get("paused")), "mode": mode, "group": "、".join(groups),
+    return {"running": running, "no_main": no_main, "paused": bool(cfg.get("paused")),
+            "pause_until": status.get("pause_until") if running and cfg.get("paused") else None,      # 幾點沒按繼續就自動停止（farm_bond.watch_pause）
+            "mode": mode, "group": "、".join(groups),
             "ss": SSMODE.from_config(cfg) != "off",       # 全自動 SS：沒寫＝開（farm_bond 也是），只有 false 才關
             "ss_mode": SSMODE.from_config(cfg),  # 三段：off／stage1／stage2（bond_config 存 false／true／"stage2"）
             "today": today, "accounts": rows, "limit": int(cfg.get("round_limit") or 0),
@@ -3130,7 +3157,9 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             self._json({"ok": True})
         elif p == "/api/assist/start":
             data = json.loads(raw or "{}")
-            if assist_running():
+            if ending("assist", ASSIST_PATTERN):
+                self._json({"ok": False, "msg": "上一次代打還在收尾（最多約 1 分鐘），停好再按"})
+            elif assist_running():
                 self._json({"ok": True})
             elif busy_msg(["main16pm"]):
                 self._json({"ok": False, "msg": busy_msg(["main16pm"])})
@@ -3139,9 +3168,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                              ASSIST_LOG, stdout=True)
         elif p == "/api/assist/stop":
             note_stop("assist")
-            # SIGTERM -> assist.py 轉成正常結束 -> finally 釋放手機；6 秒還在才強制結束
-            forced = stop_scripts(ASSIST_PATTERN)
-            self._json({"ok": True, "forced": forced})
+            # SIGTERM -> assist.py 轉成正常結束 -> finally 釋放手機；給 60 秒，還在才強制結束
+            self._json({"ok": True, "forced": stop_slowly("assist", ASSIST_PATTERN)})
         elif p == "/api/training/stop":
             note_stop("training", stopfile=TRAINING_STOPFILE)   # 腳本每秒檢查；正在打的帳號關遊戲、不存回
             self._json({"ok": True})

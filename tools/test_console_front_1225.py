@@ -79,6 +79,10 @@ def test_unchanged_controls_are_not_rebuilt():
     _run("rebuild")
 
 
+def test_pause_shows_auto_stop_time_and_assist_stop_text():
+    _run("pause")
+
+
 def test_assist_uses_same_board_as_detection():
     _run("board")
 

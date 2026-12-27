@@ -35,6 +35,7 @@ stats_memory.json
 *_status.json
 *_config.json
 phone_link.json*
+*.stop
 orbs.json
 ranks.json
 hero_check.json

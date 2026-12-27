@@ -1563,11 +1563,13 @@ def test_stop_spares_new_run():
     cases = [("/api/bond/stop", "farm_bond.py"), ("/api/stop_farm", "farm_373.py 3"), ("/api/battle/stop", "farm_373.py 3"), ("/api/assist/stop", "assist.py")]
     d = tempfile.mkdtemp()
     for path, script in cases:
-        late = path == "/api/bond/stop"                    # 刷羈絆另外在背景等 60 秒才強制結束
+        late = path in ("/api/bond/stop", "/api/assist/stop")      # 刷羈絆、代打另外在背景等 60 秒才強制結束
+        file_first = path == "/api/bond/stop"              # 刷羈絆先寫停止檔等 3 秒，還在才送 TERM；代打一開始就送
         # 舊的一場：early＝等的時候自己結束；mid＝收到 TERM 後 25 秒結束；never＝一直不結束（才要強制）
         for when in ("early", "never") + (("mid",) if late else ()):
             for new_pid in (301, 302):                     # 301＝系統把同一個 pid 給了新的一場
                 alive, sent, clock = {301: old_t}, [], [1000.0]
+                W.ENDING.clear()
 
                 def renew():
                     alive.pop(301, None)
@@ -1603,7 +1605,7 @@ def test_stop_spares_new_run():
                     r = json.loads(c.getresponse().read())
                     c.close()
                     for t in threading.enumerate():
-                        if t.name == "bond-kill":
+                        if t.name in ("bond-kill", "assist-kill"):
                             t.join(5)
                             assert not t.is_alive()
                 finally:
@@ -1614,10 +1616,45 @@ def test_stop_spares_new_run():
                 assert r["ok"] and r["forced"] is (when != "early"), (tag, r)
                 assert all(a[-1] == "301" and at[301] == old_t for a, at in sent), tag       # 只對舊的那一場送，送的時候 301 還是它
                 term, kill = ["kill", "-TERM", "301"], ["kill", "-KILL", "301"]
-                want = {"early": [] if late else [term], "mid": [term], "never": [term, ["pkill", "-TERM", "-P", "301"], kill] if late else [term, kill]}[when]
+                want = {"early": [] if file_first else [term], "mid": [term], "never": [term, ["pkill", "-TERM", "-P", "301"], kill] if late else [term, kill]}[when]
                 assert cmds == want, (tag, want)
                 assert when == "never" and new_pid == 301 or alive.get(new_pid) == new_t or not late and when == "never", tag
     shutil.rmtree(d)
+
+
+def test_assist_stop_twice_and_start_while_ending():
+    """代打按了停止、還在釋放手機：再按一次停止不重送 TERM（會中斷釋放）；按開始要說還在收尾，不能回「開始了」。"""
+    import http.client
+    from http.server import ThreadingHTTPServer
+    alive, sent = [(301, "t1")], []
+    ps = [patch.object(W, "script_ids", lambda p: list(alive)), patch.object(W, "script_procs", lambda p: [(a, "") for a, _ in alive]),
+          patch.object(W, "signal_scripts", lambda p, sig, t, children=False: sent.append((sig, list(t)))), patch.object(W, "wait_gone", lambda p, t, s: False if s < 10 else True),
+          patch.object(W, "busy_msg", lambda *a, **k: "主手機忙碌"), patch.object(W, "connect_main_for", lambda *a, **k: "")]
+    [q.start() for q in ps]
+    W.ENDING.clear()
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), W.ConsoleHandler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    def post(path):
+        c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=10)
+        c.request("POST", path, "{}")
+        r = json.loads(c.getresponse().read())
+        c.close()
+        return r
+    try:
+        assert post("/api/assist/stop") == {"ok": True, "forced": True}
+        assert post("/api/assist/stop") == {"ok": True, "forced": True}
+        assert [(s, t) for s, t in sent if t] == [("TERM", [(301, "t1")])], sent
+        r = post("/api/assist/start")
+        assert not r["ok"] and "收尾" in r["msg"], r
+        alive[:] = [(302, "t2")]                           # 新的一場：照舊
+        assert post("/api/assist/start") == {"ok": True}
+        assert post("/api/assist/stop")["ok"] and sent[-1] == ("TERM", [(302, "t2")]), sent
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        [q.stop() for q in reversed(ps)]
+        W.ENDING.clear()
 
 
 def test_every_popen_has_env():
