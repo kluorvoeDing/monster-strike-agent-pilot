@@ -222,9 +222,25 @@ IOS_APP_LABELS = {"AppStore", "照片", "相機", "設定", "Safari", "YouTube",
                   "電話", "訊息", "怪物彈珠", "Discord", "ChatGPT", "Gemini", "Claude", "地圖", "日曆", "備忘錄", "檔案"}
 
 
+def downloading(items: List[Item]) -> bool:
+    """遊戲開著在下載資料：「資料下載中」加下面的進度列（計算剩餘時間／預計還需／幾 MB）。2026-12-29 21:56 iPhone 8 要下載 63～190 MB，
+    被當成認不出的畫面，約 30 秒就換下一個帳號、把下載打斷，連續 3 個帳號失敗（fixtures/bond/live1229）。
+    上半部是輪播的小提示（可能寫到寶珠、接關），所以要比危險畫面先判斷；但只要有單獨的按鈕字（對話框、接關、購買）就不算，照原本的規則。"""
+    if not any(norm(i["text"]).startswith("資料下載中") and 0.60 <= i["y"] <= 0.85 for i in items):
+        return False
+    if not any(re.search(r"計算剩餘時間|預計還需|\d+MB", norm(i["text"]), re.I) and 0.70 <= i["y"] <= 0.90 for i in items):
+        return False
+    return not ok_button(items) and not any(re.sub(r"[^\w]", "", i["text"]).upper() in DOWNLOAD_BUTTONS for i in items)
+
+
+DOWNLOAD_BUTTONS = ("重試", "是", "否", "取消", "中斷", "返回", "設定", "接關", "購買", "付款", "CONTINUE")
+
+
 def classify(items: List[Item]) -> str:
     if not items:
         return "blank"
+    if downloading(items):
+        return "loading"
     # 改版後啟動時的黑底龍圖示載入畫面：只有狀態列的字，加上圖示被讀成一兩個短數字（2026-11-16 19:34
     # 兩台小帳都讀成「23」，被算成「認不出」，44 秒就連續 15 次停掉）。當成空白畫面等待。
     # 只認「狀態列以外全是 1～3 位數字」：iPad 的「階級提升」在 y=0.04，也不能吃掉（2026-11-08 樣本）

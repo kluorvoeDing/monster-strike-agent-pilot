@@ -36,6 +36,7 @@
 - 結算途中被中斷 → 重開時導航要能把結算跑完（`run_settlement`）。
 - 統一引擎（`ms/battle/loop.py` 的 `play_stage`）連點保護 `ms/battle/tap_guard.TapGuard`：key＝(screen, x 取 2 位, y 取 2 位)；同 key 連續第 5 次要點、或兩個 key A→B 交替第 5 輪（第 10 下）要點，且期間 screen 名稱沒變 → 送出前停（存圖 `tap_loop`、`RoundFailed`）；screen 名稱變了就重置。完全豁免 screen（各有自己的上限）：`conn_error`、`badge_full`、`rank_up`；`info_popup`、`popup`、`defeat` 放寬門檻 `RELAXED_LIMIT`＝12（同一點第 12 下、或交替第 12 輪＝第 24 下送出前停）；豁免 why 開頭「開場動畫」「結算」。
 - 連線（`farm_coop._play_round`）也接同一個 TapGuard（每台每場一個，原本的同點＋OCR 不變檢查照留）→ 加入者「募集名單：還沒有房間」每 5 張按一次「重新搜尋」不交給 guard（`farm_coop.GUARD_EXEMPT_WHY`）；房主 START、加入者點房間、room_closed「重新搜尋」照一般門檻；發射（drag）與收房間不經過 guard。
+- 「資料下載中」（剛開遊戲或改版後，63～190 MB、1～3 分鐘）：`classify` 判成 `loading`，只等不點、不算認不出；中途關遊戲會重新下載。要有進度列、沒有任何按鈕字才算（2026-12-29 iPhone 8 被當成認不出，連續 3 個帳號失敗；`tools/test_download_1229.py`）。
 
 ## 3. 書庫篩選與禁止再挑戰
 
