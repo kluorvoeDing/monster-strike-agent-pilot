@@ -14,6 +14,7 @@
 
   python3 farm_bond.py            依設定跑
   python3 farm_bond.py --once     小帳只跑 1 個帳號（實測用）
+  python3 farm_bond.py --no-cool  只有這一輪不管「4 小時內刷過就跳過」（今天刷過的照樣不重刷；使用者說要跳過才用）
 小帳手機上有還沒存回的變動（例如你手動換了隊伍）：那一台停下來，不覆蓋、不換下一個帳號；另一台小帳照常打完（沒有另一台就整輪結束）。
 """
 import time
@@ -253,10 +254,14 @@ def account_plan(acc: Dict[str, Any], led: Dict[str, Any], groups: List[str], ex
     return sorted(rows, key=lambda x: x["order"])
 
 
+COOL_HOURS = [4.0]      # 跨日時剛刷過的不重刷；--no-cool 只在這一輪改成 0（2026-12-30 使用者要求跳過一次）
+
+
 def _plan(group: Any) -> List[Dict[str, Any]]:
     groups = [group] if isinstance(group, str) else list(group)
     return account_plan(load_json(ACCOUNTS_JSON, {}), load_json(LEDGER, {}), groups,
-                        list(cfg().get("extra_accounts") or []), skip=cfg().get("bond_skip") or (), with_main=not NO_MAIN.is_set())
+                        list(cfg().get("extra_accounts") or []), skip=cfg().get("bond_skip") or (), with_main=not NO_MAIN.is_set(),
+                        cool_hours=COOL_HOURS[0])
 
 
 def cooling_down(group: Any) -> List[str]:
@@ -1353,7 +1358,7 @@ def close_small_games(smalls: List[Device]) -> None:
 
 
 def check_args(args: List[str]) -> None:
-    CLI.check(args, (), ("--once",))
+    CLI.check(args, (), ("--once", "--no-cool"))
 
 
 def open_main(ipad: Any = None) -> Optional[Device]:
@@ -1426,6 +1431,8 @@ def rename_running() -> bool:
 def main() -> None:
     check_args(sys.argv[1:])
     once = "--once" in sys.argv
+    if "--no-cool" in sys.argv:
+        COOL_HOURS[0] = 0.0
     # 2026-11-23 起各腳本可以同時跑在不同裝置上（裝置鎖、帳號鎖），只有改暱稱要獨佔
     if rename_running():
         log("改暱稱正在跑（會改帳號資料夾），刷羈絆這次不啟動")
@@ -1436,6 +1443,8 @@ def main() -> None:
     auto = c["mode"] == "auto"
     began = time.time()
     log(f"===== 刷羈絆開始：{'全自動' if auto else '半自動'}，帳號群組 {'、'.join(groups_of(c))}{'，這一輪最多 ' + str(c['round_limit']) + ' 個' if c.get('round_limit') else ''}{'，不自動放 SS' if SSMODE.from_config(c) == 'off' else ('，SS 等 2 段' if SSMODE.from_config(c) == 'stage2' else '')} =====")
+    if not COOL_HOURS[0]:
+        log("這一輪跳過「4 小時內刷過就不刷」（今天刷過的照樣不重刷）")
     signal.signal(signal.SIGTERM, lambda *_: STOP.set())
     if os.path.exists(STOPFILE):
         if os.path.getmtime(STOPFILE) >= T_START - 1:      # 啟動之後才按的停止：尊重，什麼裝置都不開

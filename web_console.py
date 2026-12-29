@@ -1136,7 +1136,7 @@ BOND_STOPFILE = os.path.join(DATA_DIR, "bond.stop")
 BOND_ACCOUNTS = os.environ.get("MS_BOND_ACCOUNTS") or os.path.join(
     os.path.dirname(os.path.dirname(BASE_DIR)), "msctl", "accounts.json")
 BOND_SHOT_DIR = os.path.join(BASE_DIR, ".debug_captures", "bond")   # bond_devices.py 每次辨識前存的截圖
-BOND_PATTERN = script_pattern("farm_bond", "( --once)?")
+BOND_PATTERN = script_pattern("farm_bond", "( --once)?( --no-cool)?")
 BOND_DEVICE_NAMES = {"ipad": "iPad（副帳開房）", "main16pm": "主手機（主帳）", "iphone8": "iPhone 8（小帳）",
                      "iphonexs": "iPhone XS（小帳 2）"}
 BOND_NOT_IN_FARM: set = set()    # 只看畫面、farm_bond 不用的裝置（2026-11-06 起 iPhone 7 也是小帳）
@@ -3109,7 +3109,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "msg": STOPPED_MSG})      # 先看一次：不啟動就不要解除暫停（launch_script 會再看一次）
                 return
             bond_set(paused=False)
-            self._launch("bond", seen, [BOND_SCRIPT] + (["--once"] if data.get("once") else []), env, BOND_LOG, BOND_STOPFILE,
+            self._launch("bond", seen, [BOND_SCRIPT] + (["--once"] if data.get("once") else []) + (["--no-cool"] if data.get("no_cool") is True else []), env, BOND_LOG, BOND_STOPFILE,
                          **({"note": note} if note else {}))
         elif p == "/api/gacha/start":
             data = json.loads(raw or "{}")

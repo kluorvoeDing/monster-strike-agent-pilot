@@ -105,6 +105,13 @@ check("沒有主帳的一輪：A01、A02 都算刷過", plan(with_main=False) ==
 t2 = datetime.datetime(2026, 12, 22, 0, 30, tzinfo=TW)
 check("昨晚沒有主帳刷的 A04：有主帳的一輪不受 4 小時限制", plan(t2)["A04"] == "todo", plan(t2))
 check("昨晚沒有主帳刷的 A04：沒有主帳的一輪照樣冷卻", plan(t2, with_main=False)["A04"] == "cool", plan(t2, with_main=False))
+# --no-cool（2026-12-30 使用者要求只跳過這一次）：昨晚剛刷過的可以刷，今天刷過的照樣不重刷；沒帶參數就是 4 小時
+led3 = {"2026-12-21": {"1": {"status": "done", "time": "23:50:00"}}, "2026-12-22": {"3": {"status": "done", "time": "00:05:00"}}}
+nc = lambda h: {r["path"][-3:]: r["status"] for r in FB.account_plan(ACC, led3, ["1 羈絆主力"], [], now=t2, cool_hours=h)}
+check("4 小時規則：昨晚 23:50 刷的 A01 冷卻、今天刷的 A03 完成", (nc(4.0)["A01"], nc(4.0)["A03"]) == ("cool", "done"), nc(4.0))
+check("跳過 4 小時規則：A01 可以刷，今天刷過的 A03 不重刷", (nc(0.0)["A01"], nc(0.0)["A03"]) == ("todo", "done"), nc(0.0))
+check("平常啟動照舊 4 小時", FB.COOL_HOURS == [4.0], FB.COOL_HOURS)
+FB.check_args(["--no-cool"]), FB.check_args(["--once", "--no-cool"])
 row = next(r for r in FB.account_plan(ACC, LED, ["1 羈絆主力"], [], now=at) if r["path"].endswith("A02"))
 check("名單列標出「今天只在沒有主帳時刷過」", row.get("solo") is True and row["time"] == "20:10:00", row)
 json.dump(LED, open(FB.LEDGER, "w"))

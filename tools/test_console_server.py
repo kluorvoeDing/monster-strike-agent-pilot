@@ -1500,7 +1500,7 @@ def test_script_patterns():
             "assist": W.ASSIST_PATTERN, "farm": W.FARM_PATTERN}
     hit = lambda line: [k for k, pat in pats.items() if re.fullmatch(pat, line, re.S)]
     acc = "--account 1 M-gM->M-^HM-gM-5M-^FM-dM-8M-;M-eM^JM^[/A28 (010160767)"         # ps 把中文寫成 M- 碼；設定成 UTF-8 時是原字
-    real = {"bond": ["farm_bond.py", "farm_bond.py --once"],
+    real = {"bond": ["farm_bond.py", "farm_bond.py --once", "farm_bond.py --no-cool", "farm_bond.py --once --no-cool"],
             "event": ["farm_event.py --device ipad --plan maou:2", f"farm_event.py --device iphone8 --plan maou:2 {acc} --semi --keep-phone-save",
                       f"farm_event.py --device iphone8 --plan maou:2 --account {A28}",
                       f"farm_coop.py --plan maou:1 --host ipad --accounts iphone8={A28},iphonexs={A01} --no-main"],
