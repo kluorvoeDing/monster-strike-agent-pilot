@@ -1469,7 +1469,7 @@ def fruit_wanted(acc: str) -> Dict[str, Any]:
     src = w if sets else raw          # 還沒有組合時 load_wanted 一律回預設的等級，這裡要顯示真的存著的
     grade = src.get("min_grade")
     return {"mode": w.get("mode") or "observe", "sets": sets, "min_grade": grade if grade in FR.RANK else "L",
-            "allow_replace_top": src.get("allow_replace_top") is True}
+            "allow_replace_top": src.get("allow_replace_top", True) is True}
 
 
 def fruit_bind(acc: str) -> Dict[str, Any]:

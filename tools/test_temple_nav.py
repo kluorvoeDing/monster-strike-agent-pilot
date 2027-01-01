@@ -237,7 +237,11 @@ class Dev:
         if not self.frames[self.i][2] and self.i + 1 < len(self.frames):
             self.i, self.seen = self.i + 1, 0
 
-    def drag(self, a, b, ms, why, **k): self.drags.append(why)
+    def drag(self, a, b, ms, why, **k):
+        self.drags.append((a, b, ms, why))
+        if not self.frames[self.i][2] and self.i + 1 < len(self.frames):
+            self.i, self.seen = self.i + 1, 0
+
     def aspect(self): return 750 / 1334
 
 
@@ -269,10 +273,45 @@ sv = glob.glob(os.path.join(_TMP, "FRUIT_DIR", "A11", "*"))
 check("　果實頁的圖和判讀都存了；標記清掉了；沒有盲射", sorted(os.path.splitext(x)[1] for x in sv) == [".json", ".png"] and F.pending_get(KEY) is None and dev.drags == [], (sv, dev.drags))
 r, dev = plan(NAV + FIGHT + FRUIT + MENU, n=5, mode="pick", sets="同族加擊+擊種加擊")
 check("選取模式、已經集滿：打 1 場就提早結束、正常回傳（會存回），日誌最後一行寫得出來", r == (1, 5) and any("目標達成" in x for x in FE.R.END_NOTES), (r, FE.R.END_NOTES, LOGS[-5:]))
-r, dev = plan(NAV + FIGHT + FRUIT + MENU, n=5, mode="pick", sets="熱血友擊+同族加命擊")
-check("選取模式、裝著的特級L 擋住：1 場就停、寫明原因", r == (1, 5) and any("達不到目標" in x for x in FE.R.END_NOTES), (r, FE.R.END_NOTES))
+_NO = os.path.join(_TMP, "no_replace.json")          # 設定不准換掉特級L（預設准換）
+json.dump({"A11": {"sets": [["熱血友擊", "同族加命擊"]], "mode": "pick", "allow_replace_top": False, **BIND}}, open(_NO, "w"))
+r, dev = plan(NAV + FIGHT + FRUIT + MENU, n=5, wanted=_NO)
+check("選取模式、設定不准換、裝著的特級L 擋住：1 場就停、寫明原因", r == (1, 5) and any("達不到目標" in x for x in FE.R.END_NOTES), (r, FE.R.END_NOTES))
 r, dev = plan(NAV + FIGHT + MENU, n=3)
 check("打完沒看到選果實：不再刷下去、標記清掉", r == (1, 3) and any("沒有看到選果實" in x for x in FE.R.END_NOTES) and F.pending_get(KEY) is None, (r, FE.R.END_NOTES))
+# 7 列要捲動才看得完（真實畫面 live0102_b07/scroll；按「依照原樣」之後、確認框的字是手動重建的，沒有真實畫面）
+SCR = os.path.join(ROOT, "tools", "fixtures", "temple", "live0102_b07", "scroll")
+scr_ = lambda n: (rd(os.path.join(SCR, n + ".vision.json")), os.path.join(SCR, n + ".png"), 0)
+TOP_, LOW_ = scr_("top"), scr_("bottom")
+KEPT = [dict(i, text="選定此能力") if i["text"] == "依照原樣" else i for i in LOW_[0] if "還有" not in i["text"]]
+NONE = [dict(i, text="沒有英雄果實") if i["text"] in ("擊種•加擊", "同族•加擊") else i for i in bond("fruit2/05_after_select")]
+LONG_ = [TOP_, LOW_, (KEPT, LOW_[1], 0), (NONE, FR_PNG("fruit2/05_after_select"), 0), FRUIT[3]]
+r, dev = plan(NAV + FIGHT + LONG_ + MENU, mode="pick", sets="同族加擊+擊種加擊")
+check("整場、清單 7 列：經過主迴圈真的拖一次（參數照實拍過的、寫日誌的包裝）、合併整份，沒有想要的就留著原本的、走完", r == (1, 1)
+      and [d[:3] for d in dev.drags] == [((.5, .62), (.5, .45), 700)] and "往下捲" in dev.drags[0][3] and any("一共 7 列" in x for x in LOGS) and [w[:9] for w in dev.taps[-4:]]
+      == ["英雄果實：依照原樣", "英雄果實：選定此能", "英雄果實：確認框：", "英雄果實：已替換／"] and F.pending_get(KEY) is None, (r, dev.drags, dev.taps[-5:], LOGS[-6:]))
+r, dev = plan(NAV + FIGHT + LONG_ + MENU)
+check("　觀察模式：不捲", dev.drags == [], dev.drags)
+F.pending_clear(KEY)
+bare = [i for i in TOP_[0] if not any(w in i["text"] for w in ("英雄果實", "依照原樣")) or "不選擇" in i["text"]]
+m = {"acc": {"target": GEN, "fruit_policy": P(["同族加擊"])}, "battled": True, "cleared": True}
+a = E.temple_step(E.TEMPLE.classify(bare), bare, m)
+check("果實清單的標題沒讀到、清單上有「獲得經驗值」（真實畫面拿掉兩行字）：被認成結算也不點", E.TEMPLE.classify(bare) == "result" and a["kind"] == "wait", (E.TEMPLE.classify(bare), a))
+# 每一列的名字也漏掉（真實畫面拿掉字）：靠標題旁的 TOP10、底部的按鈕、或「已經看過果實頁、還沒確認」認出來
+worse = lambda *keep: [i for i in TOP_[0] if any(w in i["text"] for w in keep) or not (F._ROW_NAME.search(i["text"]) or any(w in i["text"] for w in ("英雄果實", "依照原樣", "TOP10")))]
+for name, its, st_ in (("只剩 TOP10", worse("TOP10"), {}), ("只剩「依照原樣」", worse("依照原樣"), {}), ("什麼字都沒有、但已經看過果實頁", worse(), {"seen": True}),
+                       ("　同上、選到一半", worse(), {"seen": True, "phase": "pick"})):
+    F.pending_clear(KEY)
+    m = {"acc": {"target": GEN, "fruit_policy": dict(P(["同族加擊"]), st=dict(st_))}, "battled": True, "cleared": True}
+    a = E.temple_step(E.TEMPLE.classify(its), its, m)
+    check(f"果實頁的標題和名字都漏讀、{name}：被認成結算也不點", E.TEMPLE.classify(its) == "result" and a["kind"] == "wait", (E.TEMPLE.classify(its), a))
+for name, st_ in (("還沒看過果實頁", {}), ("果實已經確認", {"seen": True, "phase": "confirmed"}), ("已替換也按掉了", {"seen": True, "phase": "after"})):
+    F.pending_clear(KEY)
+    m = {"acc": {"target": GEN, "fruit_policy": dict(P(["同族加擊"]), st=dict(st_))}, "battled": True, "cleared": True}
+    its = demo("121912")
+    a = E.temple_step(E.TEMPLE.classify(its), its, m)
+    check(f"　真的結算（{name}）：照樣點畫面跳過", E.TEMPLE.classify(its) == "result" and a["kind"] == "tap", (E.TEMPLE.classify(its), a))
+F.pending_clear(KEY)
 F.pending_set(KEY, mode="observe", why="之前留下的")
 r, dev = plan(NAV + FIGHT + MENU, n=3)
 check("　之前就留下的標記：沒走完選果實不清", F.pending_get(KEY) is not None)
@@ -788,6 +827,46 @@ FT.R.END_NOTES.clear()
 r = coop_main()
 check("標記檔讀不出來：連線不啟動；訓練冒險全部不打、最後一行寫得出來", "讀不出來" in r and opened == [] and train() == [] and "讀不出來" in FT.R.end_note(), (r, FT.R.end_note()))
 os.remove(F.pending_path())
+# ---------- 真的換上果實後的角色頁（live0102_b07/pick/eaten，2027-01-02 實機） ----------
+_EP = os.path.join(ROOT, "tools", "fixtures", "temple", "live0102_b07", "pick", "eaten")
+_EI, _CK = rd(_EP + ".vision.json"), [5000.0]
+
+
+def eaten(final, phase="confirmed", items=None, n=14, png=_EP + ".png"):
+    m_ = {"cleared": True, "battled": True, "acc": {"target": dict(E.STAGES["temple_gensei"]), "fruit_policy": {
+        "key": KEY, "mode": "pick", "wanted": {}, "png": lambda: png, "clock": lambda: _CK[0], "log": LOGS.append, "st": {"seen": True, "phase": phase, "final": final, "at": "fruit", "slots": 2}}}}
+    out, its_ = [], _EI if items is None else items
+    for _ in range(n):
+        _CK[0] += 1.3
+        out.append(E.temple_step(E.TEMPLE.classify(its_), its_, m_))
+        if out[-1]["kind"] in ("tap", "stop"):
+            break
+    return out[-1]
+
+
+def eaten_taps(n, **st_):
+    m_ = {"cleared": True, "battled": True, "acc": {"target": dict(E.STAGES["temple_gensei"]), "fruit_policy": {
+        "key": KEY, "mode": "pick", "wanted": {}, "png": lambda: _EP + ".png", "clock": lambda: _CK[0], "log": LOGS.append,
+        "st": dict({"seen": True, "phase": "confirmed", "final": [_TOX], "at": "fruit", "slots": 2}, **st_)}}}
+    out = []
+    for _ in range(n):
+        _CK[0] += 1.3
+        out.append(E.temple_step(E.TEMPLE.classify(_EI), _EI, m_)["kind"])
+    return out
+
+
+_TOX = {"kind": "耐毒", "grade": "特級", "text": "耐毒之力（特級）"}
+a = eaten([_TOX])
+check("裝上果實後的角色頁：裝的和計畫一樣，按左上返回", a["kind"] == "tap" and (round(a["x"], 3), round(a["y"], 3)) == (0.09, 0.075), a)
+a = eaten([dict(_TOX, kind="學習")])
+check("　裝的和計畫不一樣：不點、停", a["kind"] == "stop" and "不一樣" in a["why"], a)
+ks = eaten_taps(20)
+check("　返回沒反應：隔幾張補點，點 3 次還在就停", ks.count("tap") == 3 and "stop" in ks and ks.index("stop") < 20, ks)
+check("　沒經過這次確認（上次確認完才斷的）：沒有計畫可以核對，直接返回", eaten_taps(3, final=[], phase="after", foreign=True)[0] == "tap")
+a = eaten([_TOX], phase="pick")
+check("　還沒按過確認就看到角色頁：不點", a["kind"] != "tap", a)
+a = eaten([_TOX], png=os.path.join(ROOT, "tools", "fixtures", "temple", "live0102_b07", "pick", "confirm.png"))
+check("　看不到藍色返回鍵：不點", a["kind"] != "tap", a)
 check("沒有碰手機", no_phone.HITS == [], no_phone.HITS)
 print("全部通過" if not FAILS else f"失敗 {len(FAILS)}：{FAILS}")
 sys.exit(1 if FAILS else 0)

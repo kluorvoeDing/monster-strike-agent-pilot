@@ -2127,7 +2127,7 @@ function paintFruit() {
       : fruitWas === acc ? '一律留著原本的；加回果實會恢復「刷到就選」' : '一律留著原本的；要自動選，先加一組';
     rebuild($('fruitGrade'), [W.min_grade, busy], () => o.grades.map(g => { const b = mkBtn(g === W.min_grade ? 'on' : '', GRADE_NAME[g] || `特級${g}`, () => fruitSave({min_grade: g}), busy); b.setAttribute('aria-pressed', g === W.min_grade); return b; }));
     $('fruitReplace').checked = W.allow_replace_top; $('fruitReplace').disabled = busy;
-    $('fruitReplaceNote').textContent = W.allow_replace_top ? '放不下時，不在組合裡的特級L、特級EL 會丟掉。' : '已裝備的特級L、特級EL 都留著；沒有空格就放不進去。';
+    $('fruitReplaceNote').textContent = W.allow_replace_top ? '放不下時，不在這次要湊的那一組裡的特級L 會換掉；特級EL 一律留著。' : '已裝備的特級L、特級EL 都留著；沒有空格就放不進去。';
     if (busy) fruitEdit = -1;
     rebuild($('fruitSets'), [S.account, W.sets, o, fruitEdit, busy], () => fruitSetRows(W, o, busy));
     paintFruitBind(S, W, busy);

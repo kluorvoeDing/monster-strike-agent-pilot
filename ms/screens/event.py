@@ -996,7 +996,7 @@ def temple_excl_step(items: List[Item], mem: Dict[str, Any]) -> Action:
 def temple_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Action:
     """神殿關卡的 step。畫面名用 Temple.classify 回的。前後各看一次「果實還沒選完」的標記要記、要升級還是要清（fruit.py）。"""
     FR.note_screen(screen, mem)
-    act = _fade_step(screen, items, mem) or _temple_step(screen, items, mem)
+    act = _eaten_step(screen, items, mem) or _fade_step(screen, items, mem) or _temple_step(screen, items, mem)
     act = FR.note_action(screen, items, _finish_step(screen, items, mem, act), mem)
     pol = mem["acc"].get("fruit_policy")
     if pol and screen == "resume_quest" and act["kind"] == "tap" and mem.get("battled"):
@@ -1036,6 +1036,38 @@ def _finish_step(screen: str, items: List[Item], mem: Dict[str, Any], act: Actio
     return _name_step(screen, items, mem) or act
 
 
+def _eaten_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Optional[Action]:
+    """真的換上果實後，遊戲會停在角色頁（live0102_b07/pick/eaten）：核對裝上的和計畫一樣（第 2 頁才有寫），再按左上返回。不是這一頁回 None。"""
+    pol = mem["acc"].get("fruit_policy")
+    st = (pol or {}).get("st") or {}
+    if screen != "unknown" or st.get("phase") not in ("confirmed", "after"):
+        return None
+    from ms.screens import fruit_top10 as FT            # 它會載入 event，不能寫在最上面
+    page = FT.classify(items)
+    if page not in (FT.CHAR1, FT.CHAR2):
+        return None
+    mem.pop("fade_unknown", None)
+    if st.get("last"):
+        st["last"]["looks"] += 1
+    n = st["eaten_n"] = st.get("eaten_n", 0) + 1
+    if n > 20:
+        return FR._stop("裝上果實後的角色頁一直離不開")
+    got = sorted(FT.equipped(items))
+    want = sorted(FR.label(r) for r in st.get("final") or [])
+    if page == FT.CHAR2 and st.get("eaten") is None:
+        if got == want or st.get("foreign"):
+            st["eaten"] = True
+            FR._say(pol, f"角色頁{'寫的（這次沒有經過確認，沒有計畫可以核對）' if st.get('foreign') else '核對：已裝上'} {'、'.join(got) or '（空）'}")
+        elif n >= 6:
+            return FR._stop(f"果實已經確認了，但角色頁寫的（{'、'.join(got) or '沒讀到'}）和計畫（{'、'.join(want) or '空'}）不一樣，請看一下")
+        else:
+            return wait("裝上果實後的角色頁：核對裝上的果實")
+    pix = FR.pix_of(pol)
+    if pix is None or not all(c[2] > 180 and c[2] > 2.5 * c[0] for c in (pix.at(*p) for p in FT.BACK_BLUE)):
+        return wait("裝上果實後的角色頁：等左上的返回鍵")
+    return FR._press(st, "角色頁返回", FT.BACK, "裝上果實後的角色頁：返回", pol.get("clock", time.time)())
+
+
 def _fade_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Optional[Action]:
     """認不出／空白的畫面、而且果實頁可能正要出現（過關後、按完「再度執行」之後、或已經看過果實頁）：只等不點。training 的「點畫面跳過」(0.5, 0.80)
     是果實第 6 列、「開場動畫」(0.5, 0.55) 也在果實清單上。過關後、還沒看過果實頁時，只有亮的、有字、而且不是果實頁的字（真的動畫，
@@ -1043,6 +1075,10 @@ def _fade_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Optional[
     pol = mem["acc"].get("fruit_policy")
     st = (pol or {}).get("st") or {}
     words = FR.fruit_words(items)
+    choosing = bool(st.get("seen")) and st.get("phase") not in ("confirmed", "after")
+    if pol and screen == "result" and (choosing or FR.fruit_rows(items) or any(w in norm(i["text"]) for i in items for w in ("TOP10", "依照原樣", "選定此能力"))):
+        # 標題那一行沒讀到、清單上又有「學習之力」（獲得經驗值）：會被當成結算去點 (0.5, 0.80)＝果實第 6 列。「英雄果實」不能拿來認：真的結算也有
+        screen = "unknown"
     near = bool(st.get("seen")) or st.get("at") == "fruit" or words
     if not pol or screen not in ("unknown", "blank") or not (near or mem.get("cleared")):
         for k in ("fade_unknown", "fade_blank", "bright_n"):

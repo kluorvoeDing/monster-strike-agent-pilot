@@ -87,7 +87,7 @@ SERIAL_GROUPS = [
 # 獨佔清單：清單內的測試先單獨跑（此時沒有任何其他測試在跑），跑完才並行其餘。
 # test_vision_detector 的「單幀延遲中位數 < 50 ms」是 CPU 敏感基準（單獨 21～30 ms，與重測試並行量到 87～91 ms）；門檻不放寬。
 EXCLUSIVE_TESTS = ["test_vision_detector.py"]
-TEST_TIMEOUT = 300   # test_battle_rules 約 170 秒（2026-12-05）
+TEST_TIMEOUT = 900   # test_battle_rules 單獨約 190 秒；Mac 同時在跑別的工作時會超過 300 秒（2027-01-02）
 
 # 紅線檔：改到就要使用者或 opus-worker 審 diff（AGENTS.md 第 2 節）。ms/... 是未來路徑。
 # Phase 3B：實體檔已搬進 ms/，根目錄同名檔只剩別名 shim；舊檔名保留（保護範圍只增不減），實體檔一律列入。

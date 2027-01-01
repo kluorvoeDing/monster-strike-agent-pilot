@@ -13,7 +13,8 @@
 畫面事實（iPhone 8 750x1334 量的，tools/fixtures/bond/{fruit2,live1106,live1107}）：
 - 裝著的不一定在最上面（清單照等級排，live1107 第 2 列是 NEW）；裝著的＝沒有 NEW 而且卡片是淺藍色，新的是灰色。
 - 橘框會一明一暗地閃（live1106 two_picks_b 暗到 (80,47,30)），所以用比例判斷，而且框數要和「還有N個」對得上才算數。
-- 右邊捲動條亮到底才是整份看完；第 7 列以後看不到，不捲動（沒有捲動後的真實畫面）。
+- 右邊捲動條亮到底才是整份看完；一次只看得到 6 列。選取模式遇到 7 列以上就捲到底、兩頁合併（temple/live0102_b07/scroll，7 列實拍；
+  8 列以上、選了之後再捲動沒有真實畫面）。只在最上面和最下面兩個固定位置讀、點、核對，中間位置一律只當過場。
 - OCR 會漏掉等級的「L」（「特級 ）」），所以等級一定要和效果的數字一致。
 
 命令列（不碰手機）：python3 -m ms.screens.fruit --list ／ --clear "<帳號路徑>"   看／清掉「果實還沒選完」的標記
@@ -143,6 +144,8 @@ def norm_fruit(text: str, effect: str) -> Dict[str, Any]:
     tail = g[2:] if g.startswith("特級") else None
     if tail is None or tail not in ("", "M", "L", "EL"):
         return unk(f"等級讀不清楚（「{m.group(2)}」）")
+    if kind == "耐毒" and hit[0] == "L" and not tail and re.search(r"99\s*[.．,，]", effect):
+        return unk(f"99 後面有小數點，可能是 EL 的 99.9（{effect}）")
     if tail in ("", hit[0]):
         return {"kind": kind, "grade": hit[0], "why": "等級的字漏讀，照效果數字" if not tail and hit[0] != "特級" else ""}
     return unk(f"等級讀到「特級{tail}」，效果卻是{hit[0]}的數字（{effect}）")
@@ -223,6 +226,11 @@ def fruit_words(items: List[Item]) -> bool:
     return any(w in _n(i["text"]) for i in items for w in ("英雄果實", "TOP10", "依照原樣", "選定此能力")) or any(_ROW_NAME.search(_n(i["text"])) for i in items)
 
 
+def fruit_rows(items: List[Item]) -> bool:
+    """畫面上有果實清單的列（「學習之力（1級）」這種名字；結算畫面的「英雄果實」獎勵不算）。"""
+    return any(canon_kind(re.split(r"[（(]", _n(i["text"]))[0]) and _ROW_NAME.search(_n(i["text"])) for i in items)
+
+
 def resume_prompt(screen: str, items: List[Item]) -> bool:
     """登入時的「剛剛的資料處理於途中中斷了。再度執行英雄果實的資料處理。〔OK〕」（bond/fruit2/01）。"""
     txt = "".join(_n(i["text"]) for i in items)
@@ -288,15 +296,22 @@ def parse_page(items: List[Item], pix: Optional[Pix] = None) -> Dict[str, Any]:
 
 
 def confirm_names(items: List[Item]) -> List[Optional[str]]:
-    """確認框「確定選擇這個英雄果實嗎？」列的名字（種類；空格＝"空"；認不得＝None）。只有種類、沒有等級。"""
+    """確認框「確定選擇這個英雄果實嗎？」列的名字（種類；空格＝"空"；認不得＝None）。只有種類、沒有等級。
+    有變動時只回「變更後」那一排（2027-01-02 實機）。"""
     head = next((i for i in items if "確定選擇" in _n(i["text"])), None)
     foot = next((i for i in items if re.sub(r"[^\w]", "", _n(i["text"])) in ("返回", "OK") and head and i["y"] > head["y"] + 0.1), None)
     if not head or not foot:
         return []
+    top = head["y"] + 0.06
+    old, new = (next((i for i in items if w in _n(i["text"]) and head["y"] < i["y"] < foot["y"]), None) for w in ("變更前", "變更後"))
+    if old or new:                                # 有變動：上面一排是變更前、下面一排才是會換成的；分不出來就當成沒讀到
+        if not new:
+            return []
+        top = new["y"] + 0.02
     out: List[Optional[str]] = []
     for i in sorted(items, key=lambda i: i["x"]):
         t = _n(i["text"])
-        if not head["y"] + 0.06 < i["y"] < foot["y"] - 0.04 or re.search(r"未食用|自下次|列入|出現對象", t):
+        if not top < i["y"] < foot["y"] - 0.04 or re.search(r"未食用|自下次|列入|出現對象", t):
             continue
         out.append("空" if "沒有英雄果實" in t else canon_kind(t))
     return out
@@ -363,7 +378,7 @@ def excluded_targets(table: Dict[str, Dict[str, Optional[bool]]], wanted: Dict[s
 
 
 # ---------- 想要的組合 ----------
-def make_wanted(sets: Any, min_grade: str = "L", allow_replace_top: bool = False, **kw: Any) -> Dict[str, Any]:
+def make_wanted(sets: Any, min_grade: str = "L", allow_replace_top: bool = True, **kw: Any) -> Dict[str, Any]:
     """檢查並整理成 {"sets": [[種類…]…], "min_grade", "allow_replace_top", …}；不合格丟 ValueError。"""
     if min_grade not in RANK:
         raise ValueError(f"最低等級只能是 L 或 EL：{min_grade}")
@@ -397,7 +412,8 @@ WANTED_NAME = "fruit_wanted_config.json"
 
 
 def load_wanted(key: str, path: str = "") -> Optional[Dict[str, Any]]:
-    """這個帳號想要的組合（檔案：{"A11": {"sets": [["同族加擊","同族加擊速"]], "min_grade": "L", "allow_replace_top": false, "mode": "observe"}}）。
+    """這個帳號想要的組合（檔案：{"A11": {"sets": [["同族加擊","同族加擊速"]], "min_grade": "L", "allow_replace_top": true, "mode": "observe"}}）。
+    沒寫 allow_replace_top＝准換掉不在目標組合裡的特級L（使用者 2027-01-02 同意）；特級EL 一律不換掉。
     沒有指定檔案、預設檔也不存在、或檔案裡沒有這個帳號，回 None；檔案壞掉或內容不合格丟 ValueError。"""
     given, path = bool(path), path or os.path.join(data_dir(), WANTED_NAME)
     if not os.path.exists(path):
@@ -418,8 +434,8 @@ def load_wanted(key: str, path: str = "") -> Optional[Dict[str, Any]]:
         raise ValueError(f"果實設定檔的 mode 只能是 {'、'.join(MODES)}：{rec.get('mode')}")
     keep = {k: v for k, v in rec.items() if k not in ("sets", "min_grade", "allow_replace_top")}
     if rec.get("sets") is None and rec.get("mode", "observe") == "observe":
-        return dict(keep, sets=[], min_grade="L", allow_replace_top=False)
-    return make_wanted(rec.get("sets"), rec.get("min_grade", "L"), rec.get("allow_replace_top", False), **keep)
+        return dict(keep, sets=[], min_grade="L", allow_replace_top=True)
+    return make_wanted(rec.get("sets"), rec.get("min_grade", "L"), rec.get("allow_replace_top", True), **keep)
 
 
 # ---------- 綁定：想要的組合是給哪一隊的第一位 ----------
@@ -512,8 +528,9 @@ def _rk(r: Row) -> int:
 
 def decide(equipped: List[Row], drops: List[Row], wanted: Dict[str, Any], slots: int) -> Dict[str, Any]:
     """{"action": keep／pick, "final": 最後要留的列, "goal": 目標達成, "blocked": 永遠達不到的原因（沒有就是空字串）, "target": 目標組合, "why"}。
-    一場一場累積：裝著的目標果實留著、掉了新的就補進去。沒有 allow_replace_top 就絕不丟掉裝著的特級L／EL
-    （同種的 EL 換掉 L 是升級，可以）。比格數大的組合不能用，用排最前面、放得下的那一組。"""
+    一場一場累積：裝著的目標果實留著、掉了新的就補進去。裝著的特級EL 絕不丟掉；特級L 不在目標組合裡、
+    又有 allow_replace_top 才可以讓位給目標（同種的 EL 換掉 L 是升級，不用准許）。比格數大的組合不能用。
+    選哪一組：湊滿的優先，再來湊到最多種的、裝著的已經最多的，都一樣才用排前面的。已經湊滿的只會換成包含它的更大一組。"""
     keep = lambda why, **kw: dict({"action": "keep", "final": list(equipped), "goal": False, "blocked": "", "target": None, "why": why}, **kw)
     bad = [r for r in equipped if not r.get("kind") or r.get("grade") in (None, "unknown")]
     if bad:
@@ -523,36 +540,47 @@ def decide(equipped: List[Row], drops: List[Row], wanted: Dict[str, Any], slots:
     if not wanted.get("sets"):
         return keep("沒有設定想要的組合，留著原本的")
     need, allow = RANK[wanted.get("min_grade") or "L"], bool(wanted.get("allow_replace_top"))
+    tops = [e["kind"] for e in equipped if _rk(e)]
+    if len(set(tops)) < len(tops):
+        return keep("裝著兩個同種的特級L／EL（沒看過這種情況），留著原本的")
     good = sorted((d for d in drops if d.get("kind") and _rk(d) >= need), key=_rk, reverse=True)
     top = sorted((d for d in drops if d.get("kind") and _rk(d)), key=_rk, reverse=True)
-    # 裝著的特級L、掉了同種的 EL：換成 EL（不管是不是目標，只會變好）
-    base: List[Row] = []
-    for e in equipped:
-        base.append(next((d for d in top if d["kind"] == e["kind"] and _rk(d) > _rk(e) >= 1 and not any(d is b for b in base)), e))
-    first = None
+    # 裝著的特級L、掉了同種的 EL：換成 EL（不管是不是目標）。例外：准換、又因為這個 EL（不能換掉）害目標放不下，就不升級，不然永遠湊不成
+    up = lambda e, only=None: next((d for d in top if d["kind"] == e["kind"] and _rk(d) > _rk(e) >= 1 and (only is None or e["kind"] in only)), e)
+    lock = lambda b: _rk(b) > 1 if allow else _rk(b) > 0
+    every = {k for s in wanted["sets"] for k in s}
+    held = lambda k: any(e["kind"] == k and _rk(e) >= need for e in equipped)
+    full = max((s for s in wanted["sets"] if all(map(held, s))), key=len, default=[])      # 已經湊滿的：只能換成包含它的更大一組
+    first, most = None, ()
     for s in wanted["sets"]:
-        if len(s) > slots:
+        if len(s) > slots or not set(s) >= set(full):
             continue
-        have = [x for x in (next((b for b in sorted(base, key=_rk, reverse=True) if b["kind"] == k and _rk(b) >= need), None)
-                            or next((d for d in good if d["kind"] == k), None) for k in s) if x]
-        locked = [] if allow else [b for b in base if _rk(b) and not any(b is h for h in have)]
-        other = [b for b in locked if b["kind"] not in s or any(b["kind"] == h["kind"] for h in have)]
-        if len(s) + len(other) > slots:
+        for base in [[up(e) for e in equipped]] + ([[up(e, s) for e in equipped]] if allow else []):
+            have = [x for x in (next((b for b in base if b["kind"] == k and _rk(b) >= need), None) or next((d for d in good if d["kind"] == k), None) for k in s) if x]
+            locked = [b for b in base if lock(b) and not any(b is h for h in have)]
+            other = [b for b in locked if b["kind"] not in s or any(b["kind"] == h["kind"] for h in have)]
+            if len(s) + len(other) <= slots:
+                break
+        else:
             continue
         final = have + locked
-        for b in sorted(base, key=_rk, reverse=True):       # 還有空格：留著其他裝著的（同種只留一個）
+        # 還有空格：留著其他裝著的（同種只留一個）；要丟就先丟等級低的、這一組不要的、哪一組都不要的
+        for b in sorted(base, key=lambda b: (_rk(b), b["kind"] in s, b["kind"] in every), reverse=True):
             if len(final) < slots and all(b is not f and b["kind"] != f["kind"] for f in final):
                 final.append(b)
-        plan = {"target": s, "final": final, "goal": len(have) == len(s)}
-        if plan["goal"]:
-            first = plan
-            break
-        first = first or plan
+        goal = len(have) == len(s)
+        score = (goal, len(have), sum(map(held, s)))
+        if first is None or score > most:
+            first, most = {"target": s, "final": final, "goal": goal}, score
     if not first:
-        fits = [s for s in wanted["sets"] if len(s) <= slots]
-        why = (f"只有 {slots} 格，想要的組合都放不下" if not fits else
-               f"裝著的特級L／EL（{'、'.join(label(b) for b in base if _rk(b))}）不在想要的組合裡、又不准換掉，沒有空格可以放目標")
+        base = [up(e) for e in equipped]
+        block = [b for b in base if lock(b)]
+        block = [b for b in block if b["kind"] not in every] or block
+        why = (f"只有 {slots} 格，想要的組合都放不下" if all(len(s) > slots for s in wanted["sets"]) else
+               f"裝著的{'特級EL' if allow else '特級L／EL'}（{'、'.join(map(label, block))}）不在想要的組合裡、{'特級EL 一律不換掉' if allow else '又不准換掉'}，沒有空格可以放目標")
         first = {"target": None, "final": base, "goal": False, "blocked": why}
+    if len(first["final"]) < len(equipped) or all(any(f is e for e in equipped) for f in first["final"]):
+        first = dict(first, final=list(equipped), goal=bool(first["target"]) and all(map(held, first["target"])))      # 沒有新的、或裝著兩顆同種讓格數補不滿：不動
     same = len(first["final"]) == len(equipped) and all(any(f is e for e in equipped) for f in first["final"])
     lost = [e for e in equipped if not any(f is e for f in first["final"])]
     add = [f for f in first["final"] if not any(f is e for e in equipped)]
@@ -744,7 +772,7 @@ def _say(pol: Dict[str, Any], text: str) -> None:
 
 
 def _ok(items: List[Item]) -> Optional[Item]:
-    return next((i for i in items if re.sub(r"[^\w]", "", i["text"]).upper() == "OK" and 0.45 <= i["y"] <= 0.80), None)
+    return next((i for i in items if re.sub(r"[^\w]", "", i["text"]).upper() == "OK" and 0.45 <= i["y"] <= 0.87), None)
 
 
 def _sig(pg: Dict[str, Any]) -> Any:
@@ -753,8 +781,9 @@ def _sig(pg: Dict[str, Any]) -> Any:
             tuple(round(b["y"], 2) for b in (pg["keep"], pg["select"]) if b))
 
 
-def _read(pg: Dict[str, Any], pol: Dict[str, Any], st: Dict[str, Any]) -> Optional[str]:
-    """讀完一頁：定好裝著的／掉的、決定計畫。回傳停止原因或 None。"""
+def _read(pg: Dict[str, Any], pol: Dict[str, Any], st: Dict[str, Any], fail: str = "", below: Sequence[Row] = ()) -> Optional[str]:
+    """讀完一頁：定好裝著的／掉的、決定計畫。回傳停止原因或 None。
+    fail：捲動了還是看不完的原因；below：那時在最下面看到的新果實（只用來判斷「會不會漏掉想要的」，不會照它選）。"""
     eq = [r for r in pg["rows"] if r["owner"] == "equipped"]
     new = [r for r in pg["rows"] if r["owner"] == "new"]
     st.update(rows=pg["rows"], equipped=eq, drops=new, slots=pg["slots"], empties=pg["empties"], complete=pg["complete"] is True and not pg["holes"])
@@ -762,18 +791,20 @@ def _read(pg: Dict[str, Any], pol: Dict[str, Any], st: Dict[str, Any]) -> Option
     full = st["complete"] and not odd and len(eq) + len(pg["empties"]) == pg["slots"]          # 裝著的＋空格要剛好是格數
     st["full"] = bool(full)
     w = pol.get("wanted") or {}
-    d = decide(eq, new, w, pg["slots"])
+    d = decide(eq, new + list(below), w, pg["slots"])
     why = ""
     if odd:
         why = f"分不出是裝著的還是新掉的（{'、'.join(label(r) for r in odd)}）"
     elif not full:
-        why = "清單沒有看完（下面還有、或有漏讀的列）"
+        why = "清單沒有看完（下面還有、或有漏讀的列）" + (f"：{fail}" if fail else "")
     elif any(r["kind"] is None for r in new):
         why = "有認不得的果實"
     elif any(r["grade"] == "unknown" and any(r["kind"] in s for s in w.get("sets") or []) for r in new):
         why = "想要的種類掉了，但等級對不上、不能確定"
+    elif any(r["grade"] == "unknown" and r["kind"] != "一擊失心" for r in eq):
+        why = "裝著的果實等級讀不清楚"
     if why and d["action"] == "pick":
-        d = dict(d, action="keep", final=eq, goal=False, why=f"{why}，留著原本的（看得到的部分本來會{d['why']}）", lost=True)
+        d = dict(d, action="keep", final=eq, goal=False, blocked=decide(eq, [], w, pg["slots"])["blocked"], why=f"{why}，留著原本的（看得到的部分本來會{d['why']}）", lost=True)
     elif why:
         d = dict(d, goal=d["goal"] and st["full"], why=f"{why}；{d['why']}")
     st["decision"] = d
@@ -793,9 +824,268 @@ def _read(pg: Dict[str, Any], pol: Dict[str, Any], st: Dict[str, Any]) -> Option
                       "decision": {k: ([label(r) for r in v] if k == "final" else v) for k, v in d.items()}})
     if act == "keep" and any(r["kind"] is None for r in eq):
         return "裝著的果實名字讀不出來，「依照原樣」之後沒辦法核對"
-    if act == "keep" and d.get("lost") and mode == "pick" and w.get("unread") == "stop":
+    if act == "keep" and why and mode == "pick" and w.get("unread") == "stop":
         return f"{d['why']}；設定寫看不清楚時停下來給使用者自己選"
     return None
+
+
+# ---------- 7 列以上：捲動、合併、選 ----------
+# 捲動條量的（iPhone 8／7，x＝SCROLL_X）：6 列 0.2766～0.8163、7 列 0.2766～0.7369，拖到底 0.3658～0.8261。條長＝軌道²／內容長，
+# 條的位置＝捲了多少，所以看得出一共幾列、每一列現在該在哪裡；和字讀到的合不起來就不算看完。8 列以上是照公式推的。
+BAR_TOP, BAR_END, BAR_TOL = 0.2766, 0.8261, 0.003
+CONTENT6 = 0.5595                              # 6 列時的內容長
+ROW0_Y = 0.3021                                # 在最上面時第 1 列名字的 y
+PAGE = 6                                       # 一頁完整看得到幾列
+WHOLE_Y = (0.285, 0.795)                       # 名字的 y 在這裡面＝整張卡都看得到（列的範圍是 0.259～0.849）
+CARD_Y = (-0.016, 0.044)                       # 名字上下多少還在卡片上
+DRAG = {"bottom": (0.62, 0.45), "top": (0.40, 0.60)}       # 實拍過的拖法（scroll/README.md）：x 0.5、700 ms
+DRAG_MS = 700
+DRAG_Y = (0.275, 0.835)                        # 換起點時，終點要還在清單裡
+DRAG_STILL, DRAG_LEG, DRAG_MAX = 3, 8, 40      # 連續幾次沒動就不拖了、往同一頭最多幾次、一頁果實總共最多幾次
+
+
+def _bar(pix: Pix) -> Optional[Tuple[float, float]]:
+    """捲動條亮的那一段（上、下緣）。"""
+    h = pix.im.size[1] * (pix.rect[3] - pix.rect[1])
+    ys = [k / h for k in range(int(0.26 * h), int(0.84 * h)) if _grey(pix.at(SCROLL_X, (k + 0.5) / h))]
+    return (ys[0], ys[-1]) if ys else None
+
+
+def _whole(pg: Dict[str, Any]) -> List[Row]:
+    """整張卡都看得到的列（含空格），由上到下。"""
+    return sorted((r for r in pg["rows"] + pg["empties"] if WHOLE_Y[0] <= r["y"] <= WHOLE_Y[1]), key=lambda r: r["y"])
+
+
+def _view(pg: Dict[str, Any], pix: Pix) -> Optional[Dict[str, Any]]:
+    """現在捲到哪裡：{"pos": top／bottom／mid, "bar": 條的上緣, "n": 一共幾列（看不出來 None）, "ys": {第幾列: 該在的 y}（整張看得到的）,
+    "rows": {第幾列: 讀到的列}}。列和捲動條對不上時 n＝None。看不到捲動條回 None。"""
+    bar = _bar(pix)
+    if not bar or bar[1] - bar[0] < 0.1:
+        return None
+    track = BAR_END - BAR_TOP
+    pos = "top" if bar[0] <= BAR_TOP + BAR_TOL else "bottom" if bar[1] >= BAR_END - BAR_TOL else "mid"
+    out: Dict[str, Any] = {"pos": pos, "bar": bar[0], "n": None, "ys": {}, "rows": {}}
+    f = PAGE + (track ** 2 / (bar[1] - bar[0]) - CONTENT6) / ROW_STEP
+    n = round(f)
+    if n <= PAGE or abs(f - n) > 0.25:
+        return out
+    shift = (bar[0] - BAR_TOP) * (CONTENT6 + (n - PAGE) * ROW_STEP) / track
+    rows: Dict[int, Row] = {}
+    for r in _whole(pg):
+        k = (r["y"] + shift - ROW0_Y) / ROW_STEP
+        i = round(k)
+        if abs(k - i) > 0.15 or not 0 <= i < n or i in rows:
+            return out
+        rows[i] = r
+    ys = {i: ROW0_Y + i * ROW_STEP - shift for i in range(n)}
+    return dict(out, n=n, rows=rows, ys={i: y for i, y in ys.items() if WHOLE_Y[0] <= y <= WHOLE_Y[1]})
+
+
+def _may_scroll(pol: Dict[str, Any], st: Dict[str, Any]) -> bool:
+    """只有選取模式、有寫想要的組合才捲；觀察模式、第二頁一律留著原本的，不用捲。"""
+    return pol.get("mode") == "pick" and not st.get("page2") and bool((pol.get("wanted") or {}).get("sets"))
+
+
+def _too_long(pg: Dict[str, Any], pix: Pix, pol: Dict[str, Any], st: Dict[str, Any]) -> bool:
+    """要捲動才看得完的清單。"""
+    bar = _bar(pix) if pg["complete"] is False and _may_scroll(pol, st) else None
+    return bool(bar and bar[1] - bar[0] < 0.5)
+
+
+def _state(pg: Dict[str, Any]) -> Any:
+    """選了幾個：還剩幾格（數字）、"full"（選滿）、None（這一張看不出來）。"""
+    if pg["remaining"] is not None:
+        return None if pg["select"] else pg["remaining"]
+    return "full" if pg["select"] else None
+
+
+def _drag(pg: Dict[str, Any], pix: Pix, st: Dict[str, Any], v: Dict[str, Any], to: str, why: str) -> Optional[Action]:
+    """往最上面／最下面拖一次（呼叫前要已經連續兩張停穩）。拖了幾次都沒動、或次數用完回 None。起點是卡片上、而且沒有選起來的列：拖曳被當成點一下也最不傷。"""
+    lg = st["long"]
+    leg = lg.get("leg")
+    if not leg or leg["to"] != to:
+        leg = lg["leg"] = {"to": to, "n": 0, "still": 0, "bar": None}
+    leg["still"] = leg["still"] + 1 if leg["bar"] is not None and abs(leg["bar"] - v["bar"]) < 0.002 else 0
+    if leg["still"] >= DRAG_STILL or leg["n"] >= DRAG_LEG or lg.get("drags", 0) >= DRAG_MAX:
+        return None
+    a, b = DRAG[to]
+    cards = [(bordered(pix, r["y"]), r["y"]) for r in _whole(pg)]
+    if not any(not on and y + CARD_Y[0] <= a <= y + CARD_Y[1] for on, y in cards):
+        mids = [(on, y + 0.014) for on, y in cards if DRAG_Y[0] <= y + 0.014 + b - a <= DRAG_Y[1]]
+        if not mids:
+            return _wait("英雄果實：找不到可以拖的卡片，再看一張")
+        m = min(mids, key=lambda c: (c[0], abs(c[1] - a)))[1]          # 真的都選起來了才從選起來的卡片拖（拖完會核對選取有沒有變）
+        a, b = m, m + b - a
+    leg["n"], leg["bar"], lg["drags"], lg["before"] = leg["n"] + 1, v["bar"], lg.get("drags", 0) + 1, _state(pg)
+    st["sig"], st["looks"] = None, 0           # 拖完要重新連看兩張
+    return {"kind": "swipe", "from": (0.5, round(a, 3)), "to": (0.5, round(b, 3)), "ms": DRAG_MS, "why": f"英雄果實：{why}（往{'下' if to == 'bottom' else '上'}捲第 {leg['n']} 次）"}
+
+
+def _arrived(lg: Dict[str, Any], pos: str) -> None:
+    """已經到要去的那一頭：這一趟的次數歸零（總次數 DRAG_MAX 不歸零）。"""
+    if (lg.get("leg") or {}).get("to") == pos:
+        lg["leg"] = {"to": pos, "n": 0, "still": 0, "bar": None}
+
+
+def _key(r: Row) -> Any:
+    return (r["kind"], r["grade"]) if "owner" in r else "空"
+
+
+def _merge(top: Dict[int, Row], v: Dict[str, Any], slots: int) -> Tuple[List[Row], str]:
+    """最上面、最下面兩頁 → (整份清單, 合不起來的原因)。重疊的列內容和順序要一樣、至少 2 列、只有一種對法，而且和捲動條看出來的列數一樣。"""
+    n, low = v["n"], v["rows"]
+    if not n or set(low) != set(range(n - PAGE, n)):
+        return [], "最下面那一頁有列沒讀到"
+    a, b = [top[i] for i in range(PAGE)], [low[i] for i in range(n - PAGE, n)]
+    own = lambda x, y: x.get("owner") == y.get("owner") or "unknown" in (x.get("owner"), y.get("owner"))
+    fits = [k for k in range(2, PAGE + 1) if all(_key(x) == _key(y) and own(x, y) for x, y in zip(a[PAGE - k:], b[:k]))]
+    if fits != [2 * PAGE - n]:
+        return [], f"兩頁對不起來（重疊 {'、'.join(map(str, fits)) or '不到 2'} 列，捲動條看起來一共 {n} 列）"
+    rows = [dict(top[i] if i < PAGE and not (i in low and top[i].get("owner") == "unknown") else low[i], i=i) for i in range(n)]
+    if any(r.get("owner") == "unknown" for r in rows):
+        return [], "分不出是裝著的還是新掉的"
+    blur = [r for r in rows if "owner" in r and r["grade"] == "unknown" and r["kind"] != "一擊失心"]      # 一擊失心的等級本來就沒有數字可以核對
+    if blur:                                   # 可能就是想要的那一顆：讀清楚才算看完
+        return [], "有列讀不清楚（" + "、".join(f"第 {r['i'] + 1} 列 {label(r)}" for r in blur) + "）"
+    if sum(r.get("owner") == "equipped" or "owner" not in r for r in rows) != slots:
+        return [], "裝著的加空格和格數不一樣"
+    return rows, ""
+
+
+def _scan(pg: Dict[str, Any], pix: Pix, pol: Dict[str, Any], st: Dict[str, Any]) -> Action:
+    """還沒選任何東西時讀整份清單：最上面讀穩 → 捲到底讀穩 → 合併 → 決定。看不完就捲回最上面，照看得到的部分走原本的規則（留著原本的）。"""
+    lg = st.setdefault("long", {})
+    v = _view(pg, pix)
+    if not (v and pg["slots"] and pg["rows"] and pg["keep"] and not pg["select"] and pg["remaining"] in (None, pg["slots"])):
+        return _wait("英雄果實：讀整份清單，再看一張") if st["looks"] <= READ_LOOKS * 2 else _stop("果實頁一直讀不穩（清單要捲動）")
+    rows, pos = v["rows"], v["pos"]
+    if not _twice(st, ("scan", pos, v["bar"], v["n"], tuple((i, _key(r), r.get("owner")) for i, r in rows.items()))):
+        return _wait("英雄果實：讀整份清單（要連續兩張一樣）") if st["looks"] <= READ_LOOKS * 2 else _stop("果實頁一直讀不穩（清單要捲動）")
+
+    _arrived(lg, pos)
+
+    def fail(why: str) -> Action:
+        lg["fail"] = why
+        _say(pol, f"清單要捲動才看得完，但是{why}：不照它選")
+        return _wait("英雄果實：整份清單看不完，回最上面")
+
+    if "fail" in lg:
+        if pos != "top":
+            return _drag(pg, pix, st, v, "top", "整份清單看不完，回最上面") or _stop("清單拖不回最上面")
+        st["sig"] = None
+        bad = _read(pg, pol, st, lg["fail"], [r for r in lg.get("low") or [] if r.get("owner") == "new"])
+        return _stop(bad) if bad else _wait("英雄果實：整份清單看不完，留著原本的")
+    if "top" not in lg:
+        if pos != "top":
+            return _drag(pg, pix, st, v, "top", "先回清單最上面") or _stop("清單拖不回最上面")
+        whole = set(rows) == set(range(PAGE)) and not pg["holes"]
+        if not (whole and all("unknown" != r.get("owner") and (r["grade"] != "unknown" or r["kind"] == "一擊失心") for r in rows.values())) and st["looks"] < READ_LOOKS:
+            return _wait("英雄果實：最上面有列讀不清楚，再看一張")
+        if not whole:
+            return fail("最上面那一頁有列沒讀到")
+        lg["top"] = rows
+    if pos != "bottom":
+        return _drag(pg, pix, st, v, "bottom", "看下面還有哪些果實") or fail("拖不到最下面")
+    lst, bad = _merge(lg["top"], v, pg["slots"])
+    lg["low"] = list(rows.values())
+    if bad:
+        return _wait(f"英雄果實：{bad}，再看一張") if st["looks"] < READ_LOOKS else fail(bad)
+    lg["list"] = lst
+    lg.pop("before", None)
+    _say(pol, f"捲到底看完了，一共 {len(lst)} 列：{'、'.join(label(r) if 'owner' in r else '空' for r in lst)}")
+    bad = _read(dict(pg, rows=[r for r in lst if "owner" in r], empties=[r for r in lst if "owner" not in r], complete=True, holes=False), pol, st)
+    st["sig"] = None
+    return _stop(bad) if bad else _wait(f"英雄果實：整份讀完了，{'照計畫選' if st['phase'] == 'pick' else '留著原本的'}")
+
+
+def _fits(r: Row, m: Row, exact: bool = False) -> bool:
+    """這一張讀到的列 r 是不是整份清單的那一列 m。exact＝種類和等級都要讀得清楚；不然讀不清楚的不算對不上。"""
+    if ("owner" in r) != ("owner" in m):
+        return False
+    if exact:
+        return "owner" not in m or r["kind"] == m["kind"] and m["grade"] in (r["grade"], "unknown")
+    return "owner" not in m or all(x == y or x in (None, "unknown") or y in (None, "unknown") for x, y in ((r["kind"], m["kind"]), (r["grade"], m["grade"]), (r["owner"], m["owner"])))
+
+
+def _long_step(pg: Dict[str, Any], pix: Pix, st: Dict[str, Any], now: float) -> Action:
+    """7 列以上：留著原本的，或照計畫一列一列點。全部用「第幾列」記，每一張重新對出每一列現在在哪裡。
+    lg["sel"]＝已經選的（看不到的列沿用上次看到的，總數要和「還有N個」一樣）；lg["views"]＝選滿之後看過的那一頭：兩頭都看過才按「選定此能力」。"""
+    lg, lst, slots = st["long"], st["long"]["list"], st["slots"]
+    final, blanks = {r["i"] for r in st["final"]}, {r["i"] for r in lst if "owner" not in r}
+    if st["looks"] > STEP_LOOKS:
+        return _stop("橘框和計畫一直對不上（清單要捲動）")
+    v, state = _view(pg, pix), _state(pg)
+    if not v or v["n"] != len(lst) or state is None or not all(_fits(r, lst[i]) for i, r in v["rows"].items()):
+        return _wait("英雄果實：這一張和整份清單對不起來，再看一張")
+    pos, rows, ys = v["pos"], v["rows"], v["ys"]
+    on = {i for i, y in ys.items() if bordered(pix, y)}
+    if not _twice(st, ("long", st["phase"], pos, v["bar"], tuple(sorted(on)), state)):
+        return _wait("英雄果實：再看一張確認現在選了哪幾列")
+    clear = lambda need: all(i in rows and _fits(rows[i], lst[i], True) for i in need if i in ys)
+    finish = lambda: _press(st, "選定此能力", (pg["select"]["x"], pg["select"]["y"]), f"選定此能力（{'、'.join(map(label, st['final'])) or '沒有果實'}）", now)
+
+    if st["phase"] == "keep":                  # 「依照原樣」由遊戲自己選；按了之後不再捲動，看不到的那幾列靠確認框的名字（整份都要對）
+        if state != "full":
+            if pg["keep"] and not on and state == slots:
+                return _press(st, "依照原樣", (pg["keep"]["x"], pg["keep"]["y"]), "依照原樣（留著原本的，接著核對橘框）", now)
+            return _wait("英雄果實：等「依照原樣」生效")
+        if on - final - blanks:
+            return _stop("選到計畫以外的果實")
+        if pos == "mid" or on - blanks != final & set(ys) or not clear(final):
+            return _wait("英雄果實：核對橘框（看得到的要都是裝著的那幾列）")
+        st["borders_ok"] = True
+        return finish()
+
+    _arrived(lg, pos)
+    if state != "full":
+        lg["views"], st["borders_ok"] = {}, False
+    if "before" in lg:
+        if state != lg["before"]:
+            return _stop("捲動之後選取變了")
+        lg.pop("before")
+    if on - final - blanks or len(on & blanks) > slots - len(final):
+        return _stop("選到計畫以外的果實")
+    if pos == "mid":
+        return _drag(pg, pix, st, v, lg["leg"]["to"], "繼續捲到底") or _stop("清單捲到一半拖不動")
+    left = 0 if state == "full" else state
+    sel = on if left == slots else (set(lg.get("sel") or ()) - set(ys)) | on
+    if len(sel) != slots - left:
+        back = lg.pop("tapped", None)
+        if back not in (None, pos):               # 點完以後清單自己捲走了（沒看過，猜的）：回剛才點的那一頭看有沒有選到，只回去一次
+            return _drag(pg, pix, st, v, back, "回剛才點的那一頭看橘框") or _stop("捲不回剛才點的那一頭")
+        return _wait("英雄果實：橘框數和「還有N個」還對不上，再看一張")
+    lg["sel"] = sorted(sel)
+    todo = sorted(final - sel, key=lambda i: (lst[i]["owner"] != "equipped", i)) or ([] if state == "full" else sorted(blanks - sel, key=lambda i: (i not in ys, i)))
+    if state == "full":
+        if todo or sel - final - blanks or len(sel & blanks) != slots - len(final):
+            return _wait("英雄果實：選滿了，但和計畫不一樣，再看一張")
+        if not clear(sel):
+            return _wait("英雄果實：要留的列讀不清楚，再看一張")
+        views = lg.setdefault("views", {})
+        views[pos] = sorted(on)
+        other = "top" if pos == "bottom" else "bottom"
+        if other not in views:
+            return _drag(pg, pix, st, v, other, "選滿了，另一頭也要核對橘框") or _stop("另一頭捲不過去，沒辦法核對橘框")
+        if set(views["top"]) | set(views["bottom"]) != sel or any(set(views[p]) != {i for i in sel if (i < PAGE if p == "top" else i >= len(lst) - PAGE)} for p in views):
+            return _stop("兩頭看到的橘框不一樣")
+        st["borders_ok"] = True
+        return finish()
+    if not todo:
+        return _stop(f"計畫的都選了，還有 {left} 格不知道怎麼空著")
+    i = todo[0]
+    m = lst[i]
+    if i not in ys:
+        return _drag(pg, pix, st, v, "top" if i < PAGE else "bottom", f"要選的在第 {i + 1} 列") or _stop(f"捲不到第 {i + 1} 列")
+    if not clear([i]):
+        return _wait(f"英雄果實：要點的第 {i + 1} 列讀不清楚，再看一張")
+    r = rows[i]
+    if "owner" in m:
+        act = _press(st, f"{label(m)}＠第{i + 1}列", (r["x"], r["y"]), f"選「{label(m)}」（{'留著' if m['owner'] == 'equipped' else '新的'}，第 {i + 1} 列）", now, 2)
+    else:
+        act = _press(st, f"不選擇英雄果實＠第{i + 1}列", (r["x"], r["y"] + 0.012), f"剩下 {left} 格選「不選擇英雄果實」（第 {i + 1} 列）", now, 2)
+    if act["kind"] == "tap":
+        st["looks"], lg["tapped"] = 0, pos
+    return act
 
 
 def _borders(pix: Optional[Pix], st: Dict[str, Any]) -> Tuple[List[float], List[float]]:
@@ -881,12 +1171,18 @@ def policy_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Action:
             if st["looks"] < LIST_LOOKS:
                 return _wait("英雄果實清單：等底部按鈕出現")
             sel = [r for r in pg["rows"] if bordered(pix, r["y"])]
+            if st.get("long"):                    # 捲動時誤選的：空格也算；被切掉半張的不點
+                sel = [dict(r, y=r["y"] if r["kind"] or r["grade"] else r["y"] + 0.012) for r in _whole(pg) if bordered(pix, r["y"])]
             left = pg["remaining"]
             if pg["slots"] and left is not None and len(sel) == pg["slots"] - left == 1:
                 if _twice(st, ("undo", round(sel[0]["y"], 2))):
                     return _press(st, "取消誤選", (sel[0]["x"], sel[0]["y"]), f"取消誤選的「{sel[0]['text']}」", now, 1)
                 return _wait("英雄果實清單：有一列被誤選，再看一張")
             return _wait("英雄果實清單：等按鈕或橘框") if st["looks"] <= STEP_LOOKS else _stop("清單頁沒有按鈕，也看不出選了哪一列")
+        if st.get("long") or _too_long(pg, pix, pol, st):
+            return _scan(pg, pix, pol, st)
+        if pg["complete"] is False and _may_scroll(pol, st) and st["looks"] < READ_LOOKS:
+            return _wait("英雄果實：看不出清單有沒有看完（捲動條量不到，可能還在淡入），再看一張")
         sure = pg["slots"] and pg["rows"] and pg["keep"] and not pg["select"] and pg["remaining"] in (None, pg["slots"])
         stable = _twice(st, _sig(pg))
         murky = pg["holes"] or any(r["owner"] == "unknown" or r["grade"] == "unknown" and r["kind"] != "一擊失心" for r in pg["rows"])
@@ -898,6 +1194,8 @@ def policy_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Action:
             return _stop("果實頁一直讀不穩")
         return _wait("英雄果實：讀果實頁（要連續兩張一樣）")
 
+    if (st.get("long") or {}).get("list"):
+        return _long_step(pg, pix, st, now)
     ys, empty_on = _borders(pix, st)
     want = [r["y"] for r in st["final"]]
     wrong = [y for y in ys if y not in want]
@@ -947,12 +1245,15 @@ def _confirm(items: List[Item], st: Dict[str, Any], now: float) -> Action:
         # 清單沒看完、照「依照原樣」：看不到的那幾個沒辦法核對，只要看得到的都在、數量對就好
         rest = list(got)
         ok = len(got) == st["slots"] and "？" not in got and all(k in rest and not rest.remove(k) for k in (r["kind"] for r in st["final"]))
+    # 有變動時框裡會分「變更前」「變更後」：要和計畫有沒有換一致（留著原本的卻有變動＝選到別的了）
+    moved = any(w in _n(i["text"]) for i in items for w in ("變更前", "變更後"))
+    ok = ok and moved == any(all(f is not e for e in st["equipped"]) for f in st["final"])
     if not _twice(st, ("confirm", tuple(got), ok)) or not ok:
         return _wait(f"英雄果實確認框：核對名字（{'、'.join(got) or '還沒讀到'}）") if st["looks"] <= READ_LOOKS else \
             _stop(f"確認框的名字（{'、'.join(got)}）和計畫（{'、'.join(want)}）不一樣")
     b = _ok(items)
     if not b:
-        return _wait("英雄果實確認框：等 OK")
+        return _wait("英雄果實確認框：等 OK") if st["looks"] <= STEP_LOOKS else _stop("確認框讀不到 OK")
     act = _press(st, "確認 OK", (b["x"], b["y"]), f"確認框：OK（{'、'.join(got)}，和計畫一樣）", now)
     if act["kind"] == "tap":
         st["phase"] = "confirmed"
@@ -1047,6 +1348,9 @@ def note_prompt(mem: Dict[str, Any]) -> str:
     st = mem["acc"]["fruit_policy"].setdefault("st", {})
     if st.get("phase") in ("confirmed", "after"):
         st["phase"], st["restart"] = "confirmed", True
+    elif st.get("long"):                  # 果實頁會重新打開（捲動位置、選取都重來）：從頭讀
+        for k in ("long", "phase", "sig", "last", "taps", "where", "borders_ok"):
+            st.pop(k, None)
     return reopen(mem["acc"]["fruit_policy"], "英雄果實的資料處理中斷，還沒選完")
 
 

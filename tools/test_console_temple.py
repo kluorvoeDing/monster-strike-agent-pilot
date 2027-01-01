@@ -162,7 +162,7 @@ def test_same_as_script():
 def test_save_wanted():
     with box() as d:
         path = os.path.join(d, FR.WANTED_NAME)
-        assert W.fruit_wanted(A11) == {"mode": "observe", "sets": [], "min_grade": "L", "allow_replace_top": False} and not os.path.exists(path)
+        assert W.fruit_wanted(A11) == {"mode": "observe", "sets": [], "min_grade": "L", "allow_replace_top": True} and not os.path.exists(path)
         other = {"sets": [["熱血友擊"]], "note": "別人的"}
         put(d, FR.WANTED_NAME, {A28: other, "A11": {"mode": "observe", "memo": "自己寫的"}})
         assert save(min_grade="EL", allow_replace_top=True) == ""
@@ -436,7 +436,7 @@ FRONT = r"""
   check('沒選帳號不能讀 TOP10', $('fruitTopBtn').disabled);
   pick(A); await wait();
   const form = () => txt($('fruitSets')), btn = (box, t) => $(box).walk().filter(e => e.tagName === 'BUTTON' && e._text === t), by = tip => $('fruitSets').walk().find(e => e.tagName === 'BUTTON' && e.title === tip && !e.cls.has('on') && e.parent.parent.cls.has('sk-slot'));
-  check('預設只記錄、不換掉；沒有組合不能選「刷到就選」', !$('fruitForm').hidden && q('#fruitMode [data-m="observe"]').cls.has('on') && q('#fruitMode [data-m="pick"]').disabled && !$('fruitReplace').checked);
+  check('預設只記錄、准換掉；沒有組合不能選「刷到就選」', !$('fruitForm').hidden && q('#fruitMode [data-m="observe"]').cls.has('on') && q('#fruitMode [data-m="pick"]').disabled && $('fruitReplace').checked);
   check('還沒讀取', $('fruitTopNote').textContent.startsWith('還沒讀取'), $('fruitTopNote').textContent);
   check('最近掉的', txt($('fruitPages')).includes('戰型加命 特級') && txt($('fruitPages')).includes('留著：兵命削減 特級L'), txt($('fruitPages')));
   check('不吃體力罐的關卡不放那個開關', !txt($('evTogs')).includes('體力罐') && $('evTogNote').textContent.includes('不吃體力罐'), $('evTogNote').textContent);
@@ -444,7 +444,7 @@ FRONT = r"""
   check('看不出等級的不能選', $('fruitSets').walk().find(e => e._text === '一擊失心').disabled);
   const old = by('同族加擊'); run('paintBattle()'); check('沒變不重建（按下去那一刻不會換掉）', by('同族加擊') === old);
   by('同族加擊').click(); by('同族加擊速').click(); await wait();
-  check('每改一次就存，帶完整設定', JSON.stringify(SENT.at(-1)) === JSON.stringify(['/api/fruit/wanted', {account: A, mode: 'observe', sets: [['同族加擊', '同族加擊速']], min_grade: 'L', allow_replace_top: false}]), SENT.at(-1));
+  check('每改一次就存，帶完整設定', JSON.stringify(SENT.at(-1)) === JSON.stringify(['/api/fruit/wanted', {account: A, mode: 'observe', sets: [['同族加擊', '同族加擊速']], min_grade: 'L', allow_replace_top: true}]), SENT.at(-1));
   q('#fruitMode [data-m="pick"]').click(); await wait(); check('刷到就選', F[A].wanted.mode === 'pick');
   $('fruitGrade').walk().find(e => e._text === '只要特級EL').click(); $('fruitReplace').checked = true; $('fruitReplace').fire('change'); await wait();
   check('等級、換掉', F[A].wanted.min_grade === 'EL' && F[A].wanted.allow_replace_top === true, F[A].wanted);

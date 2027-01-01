@@ -258,7 +258,7 @@ except Exception as ex:          # noqa: BLE001
     check("壞輸入不丟例外", False, repr(ex))
 
 # ---------- 5. 耗時 ----------
-# 每張盤面跑 3 次取最快的一次當這張的耗時（check_nav 會並行跑別的測試，單次可能被搶 CPU）；原始的最大值也印出來。
+# 每張盤面跑 3 次取最快的一次當這張的耗時（check_nav 會並行跑別的測試，單次可能被搶 CPU），量的是 CPU 時間，不算等別的程式的時間；原始的最大值也印出來。
 best, raw = [], []
 for f, stage, _, _ in GROUND_TRUTH:
     if not os.path.exists(rel(f)):
@@ -267,9 +267,9 @@ for f, stage, _, _ in GROUND_TRUTH:
     ts = V.targets(a, None, stage)
     one = []
     for _ in range(3):
-        t0 = time.perf_counter()
+        t0 = time.process_time()
         C.attach_countdowns(a, ts)
-        one.append((time.perf_counter() - t0) * 1000)
+        one.append((time.process_time() - t0) * 1000)
     best.append(min(one))
     raw += one
 mean_ms, max_ms = float(np.mean(best)), float(np.max(best))
