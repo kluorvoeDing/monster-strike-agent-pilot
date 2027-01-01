@@ -181,7 +181,7 @@ check("轉蛋推廣後的轉蛋頁 -> 只點底部「主選單」圖示", a["kin
 rp = json.load(open(os.path.join(ROOT, "tools", "fixtures", "gacha_signin", "record_page_tutorial.vision.json"), encoding="utf-8"))
 m = {"seen_home": True}
 acts = [G.signin_step(rp, m) for _ in range(3)]
-check("彈珠好手紀錄＋說明 -> 等 2 張後按說明的 OK", [a["kind"] for a in acts] == ["wait", "wait", "tap"] and "說明：OK" in acts[2]["why"], str(acts[2]))
+check("彈珠好手紀錄＋說明（本月的紀錄）-> 按 OK（2027-01-01 起共用規則認成 info_popup）", acts[0]["kind"] == "tap" and "OK" in acts[0]["why"] and abs(acts[0]["y"] - 0.655) < 0.02, str(acts[0]))
 rp2 = [i for i in rp if i["text"] != "OK"]   # 說明關掉後（手動重建：拿掉 OK）
 acts = [G.signin_step(rp2, m) for _ in range(3)]
 check("說明關掉後還在紀錄頁 -> 點底部「主選單」", acts[2]["kind"] == "tap" and acts[2]["why"] == "底部分頁：主選單", str(acts[2]))

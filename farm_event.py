@@ -5,6 +5,8 @@
   python3 farm_event.py --plan roa:2,maou:1 --account "1 羈絆主力/A01 (418615927)"
   python3 farm_event.py --device main16pm --stage maou --count 3       主手機：不換帳號，打目前登入的帳號
   python3 farm_event.py --stage xmas_queen --account "..." --keep-phone-save    沿用手機上現在的存檔（不用資料夾裡的覆蓋）
+  python3 farm_event.py --stage temple_gensei --count 10 --account "..."        刷神殿：觀察模式，只記果實、一律留著原本的
+  python3 farm_event.py --stage temple_gensei --count 30 --account "..." --fruit-mode pick --fruit-sets "同族加擊+同族加擊速,同族加擊+熱血友擊"
   停止：touch event.stop
 
 - 關卡設定在 event_screens.STAGES（清單上找的字、幫手／隊伍頁標題、難度）。新增活動關卡就在那裡加一筆，並錄畫面補測試。
@@ -19,6 +21,16 @@
   2026-12-09 起活動關卡在 iPhone 8（原本還有已退役的 iPhone 7；iPhone XS 2026-12-22 起）用 --account 換進 A28 時也一樣（TEAM_SWIPE_DEVICES、TEAM_SWIPE_ACCOUNTS）；其他情況腳本不換隊伍（寫了 team 但不符就停）。
 - 打輸（出現接關）：不點，關遊戲，停止。體力不夠只用帳上已有的體力罐（所有裝置含 iPad；每場最多點 3 次），指揮艙「體力罐」關、持有數讀不到或 0、有寶珠字樣就停（common.stamina_step）。
 - iPad 點擊前先查前景 App（guard_device）：不是怪物彈珠就不送。
+- 神殿關卡（nav.source＝temple，2027-01-01）：用當下選好的隊伍，打完自己選英雄果實（ms/screens/fruit.py）。果實是給隊伍第一位的，換錯救不回來，
+  所以選取模式要綁定隊伍＋第一位角色（讀 TOP10 時記下的名字和頭像；指揮艙按「綁定」存進設定，只給 --fruit-sets 時用最近一次讀的 TOP10），
+  沒有綁定不開打；隊伍或頭像不同不出擊；接回、登入補選時，不知道那一場是哪一隊打的就停在果實頁。同一種角色的兩隻頭像一樣，分不出來。
+  預設觀察模式；選取模式、想要的組合可以寫在
+  fruit_wanted_config.json（不用加參數，指揮艙照樣能開），或用 --fruit-mode／--fruit-wanted／--fruit-sets。--count 是最多幾場，集滿想要的組合、
+  或裝著的特級L 擋住永遠放不進去就提早結束（回到選單後照常存回）。只開放量過果實頁的裝置（FR.FRUIT_DEVICES），一定要給 --account。
+  神殿一出擊就留「果實還沒選完」的標記（fruit_pending_status.json），選完、打輸、或沒有果實可選才清；打到一半或停在果實頁斷掉時，
+  刷羈絆、訓練冒險會跳過這個帳號，連線和別的活動關卡不開打；下次用同一個模式再刷神殿會先接回去、接著選完。
+  回到選單要連看約 6 秒才算這一場結束（果實頁可能晚一點才出現）；那時還沒核對過暱稱，就回主選單核對一次再存回。
+  加了 --keep-phone-save、還沒到主選單就先跳果實頁：看不到暱稱，不選、停下來，請自己在遊戲裡選完再重跑。
 - 規則：AGENTS.md（不花寶珠、不點獎勵關卡、每次點擊寫日誌、認不出就停）。
 """
 import datetime
@@ -39,6 +51,7 @@ from ms.battle import loop as F  # noqa: E402   單人主迴圈 F.play_stage（2
 from ms.battle.loop import RoundFailed  # noqa: E402
 from ms.core import cli as CLI  # noqa: E402
 from ms.screens import common as S  # noqa: E402
+from ms.screens import fruit as FR  # noqa: E402
 from account_runner import jload, jsave  # noqa: E402
 from bond_devices import GAME_RECTS, MSCTL_DIR, PROFILES  # noqa: E402
 
@@ -47,6 +60,8 @@ LEDGER = os.path.join(HERE, "event_ledger.json")
 STOPFILE = os.path.join(HERE, "event.stop")
 PAUSEFILE = os.path.join(HERE, "event.pause")          # 有這個檔就暫停（只在出手前檢查）；指揮艙的暫停鈕建立／刪除
 STATUS = os.path.join(HERE, "event_status.json")       # 指揮艙進度卡讀：第幾場、輪到誰、瞄哪裡（每一發更新）
+FRUIT: Dict[str, str] = {}                             # 神殿：--fruit-mode／--fruit-wanted／--fruit-sets（沒給的照 fruit_wanted_config.json）
+FRUIT_DIR = os.path.join(HERE, ".debug_captures", "fruit")   # 每一頁果實的截圖和判讀（<帳號代號>/<時間>_page.png、.json）
 SEMI = False                                           # --semi：半自動，每一發等指揮艙送來的決定才拉
 
 
@@ -157,6 +172,78 @@ TEAM_SWIPE_DEVICES = ("iphone8", "iphonexs")    # 活動隊伍頁可以自動換
 TEAM_SWIPE_ACCOUNTS = ("1 羈絆主力/A28 (010160767)",)
 
 
+def temple_refusal(dev_name: str, plan: List[Tuple[str, int]], key: str) -> str:
+    """計畫裡有神殿時能不能跑；可以回空字串。也擋「果實還沒選完」的帳號去打別的關卡（登入時會照舊規則按掉，掉到的果實就沒了）。"""
+    temple = [sid for sid, _ in plan if E.STAGES[sid]["source"] == "temple"]
+    try:
+        pend = FR.pending_all().get(key)
+    except ValueError as e:
+        return f"{e}；請先看一下這個檔"
+    if pend and len(temple) < len(plan):
+        return f"這個帳號的英雄果實還沒選完（{pend.get('why')}，{pend.get('time')}），只能先跑神殿關卡；或自己在遊戲裡打完、選完，再執行 {FR.clear_cmd(key)}"
+    if not temple:
+        return "--fruit-* 只有神殿關卡能用" if FRUIT else ""
+    if dev_name not in FR.FRUIT_DEVICES:
+        return f"神殿選果實只在 {'、'.join(FR.FRUIT_DEVICES)} 量過畫面位置，{dev_name} 還不能用"
+    if not key or key.startswith("device:"):
+        return "神殿要用 --account 指定帳號（想要的果實、還沒選完的標記都跟著帳號）"
+    try:
+        pol = fruit_policy(None, key)
+    except ValueError as e:
+        return str(e)
+    if pend and pend.get("mode") == "pick" and pol["mode"] != "pick":
+        return "上次是選取模式、果實還沒選完；這次是觀察模式，會留著原本的把它按掉。請用選取模式接著選，或自己在遊戲裡選完"
+    return FR.observed_problem(pend, pol["wanted"], key) if pol["mode"] == "pick" else ""
+
+
+def fruit_policy(dev, key: str) -> Dict[str, Any]:
+    """這一輪選果實的設定。參數優先，其次是設定檔裡這個帳號的；都沒有＝觀察模式。內容不對丟 ValueError。"""
+    wanted = FR.load_wanted(key, FRUIT.get("wanted", "")) or {}
+    if FRUIT.get("sets"):
+        wanted = FR.make_wanted(FR.parse_sets(FRUIT["sets"]), **{k: v for k, v in wanted.items() if k != "sets"})
+        top = {} if FR.bound(wanted) else FR.top10_bind(key)          # 設定檔沒有綁定（或只寫了隊伍）：用讀 TOP10 時的那一隊
+        if FR.bound(top) and (not wanted.get("team") or FR.same_team(top["team"], wanted["team"])):
+            wanted.update({k: top[k] for k in FR.BIND_KEYS})
+    mode = FRUIT.get("mode") or wanted.get("mode") or "observe"
+    if mode not in FR.MODES:
+        raise ValueError(f"--fruit-mode 只能是 {'、'.join(FR.MODES)}：{mode}")
+    if mode == "pick" and not wanted.get("sets"):
+        raise ValueError(f"選取模式要先寫想要的組合：--fruit-sets，或 {FR.WANTED_NAME} 裡這個帳號的 sets")
+    bad = FR.bind_problem(wanted, key) if mode == "pick" else ""
+    if bad:
+        raise ValueError(bad)
+    return {"key": key, "mode": mode, "wanted": wanted, "dev": getattr(dev, "name", "")}
+
+
+def fruit_save(dev, key: str, tag: str, info: Dict[str, Any]) -> None:
+    """存這一頁果實的截圖和判讀（觀察模式的資料；失敗只寫日誌，不影響選果實）。"""
+    try:
+        d = os.path.join(FRUIT_DIR, FR.account_code(key) or "unknown")
+        os.makedirs(d, exist_ok=True)
+        base = os.path.join(d, f"{datetime.datetime.now(TW).strftime('%Y%m%d-%H%M%S')}_{tag}")
+        if dev.last_png and os.path.exists(dev.last_png):
+            shutil.copy(dev.last_png, base + ".png")
+        jsave(base + ".json", dict(info, account=key, device=dev.name))
+    except (OSError, TypeError, ValueError) as e:
+        log(f"[{dev.name}] 果實頁沒存到：{e}")
+
+
+def after_temple(dev, pol: Dict[str, Any], key: str) -> str:
+    """神殿打完回到選單之後：果實流程要走完才算。回傳要提早結束的原因（空字串＝繼續下一場）。"""
+    if pol.get("no_battle"):
+        got = pol["resumed"]
+    else:
+        got = FR.outcome(pol)
+        if got["seen"] and not got["completed"]:
+            raise RoundFailed("回到選單了，但英雄果實的選取沒有走完：不存回，請看日誌和截圖")
+        if not got["seen"]:
+            FR.release(pol, "回到選單了，沒有果實可以選")          # 只清這一場出擊時記的；之前留下的不清
+            return "這一場沒有看到選果實的畫面（隊伍第一位可能沒有英雄之証）"
+    if got["goal"]:
+        return f"目標達成：{'、'.join(got['final'])}"
+    return f"達不到目標：{got['blocked']}" if got["blocked"] else ""
+
+
 def play_plan(dev, plan: List[Tuple[str, int]], key: str, my_name: str, name_first: bool = False) -> Tuple[int, int]:
     """照計畫打。回傳（打完幾場、計畫幾場）。打輸、出錯丟 RoundFailed。name_first：暱稱核對無誤才往下走（NameFirst）。"""
     total, done = sum(n for _, n in plan), 0
@@ -167,10 +254,21 @@ def play_plan(dev, plan: List[Tuple[str, int]], key: str, my_name: str, name_fir
         # （2026-11-29 使用者：聚能都是失敗的）。按住 30ms，拉的時間由 gauge.pull 補到這台的總按壓（devices.GAUGE，預設 30＋455）
         dev.drag_hold_ms = 30
     name_st: Dict[str, Any] = {}        # name_first：這一輪核對暱稱的結果
+    lock: Dict[str, str] = {}           # 神殿：這一輪第一場用的隊伍，之後每一場都要是這一隊（event._keep_team 寫）
     lib_state: Dict[str, Any] = {}      # 書庫掃蕩整輪保留：讀過的陷阱、跳過的關卡（用關卡名稱記）
+    bad = temple_refusal(dev.name, plan, key)
+    if bad:
+        raise RoundFailed(bad)
     for sid, n in plan:
         tgt = E.STAGES[sid]
         is_lib = tgt["source"] == "library_sweep"
+        pol = fruit_policy(dev, key) if tgt["source"] == "temple" else None
+        tgt = dict(tgt) if pol else tgt          # 神殿會把讀到的隊伍記進去，不能改到共用的關卡設定
+        if pol:
+            pol.update(lock=lock, png=lambda: dev.last_png, rect=GAME_RECTS[dev.name], log=lambda t: log(f"[{dev.name}] {t}"),
+                       save=lambda tag, info: fruit_save(dev, key, tag, info))
+            log(f"[{dev.name}] 選果實：{'選取' if pol['mode'] == 'pick' else '觀察（一律留著原本的）'}"
+                + (f"，想要 {'／'.join('＋'.join(s) for s in pol['wanted']['sets'])}，{pol['wanted']['min_grade']} 以上" if pol["wanted"].get("sets") else ""))
         lib_no = lambda t: (L.refusal(dev.name, t) or L.account_refusal(dev.name, t, key)) if is_lib else ""      # 裝置、重打／換隊的帳號限制
         if lib_no(tgt):
             raise RoundFailed(f"{tgt['name']}：{lib_no(tgt)}")
@@ -179,6 +277,8 @@ def play_plan(dev, plan: List[Tuple[str, int]], key: str, my_name: str, name_fir
                 raise RoundFailed("已停止")
             log(f"[{dev.name}] ---- {tgt['name']} 第 {k + 1}/{n} 場 ----")
             tgt = E.load_stage(sid) or tgt   # 每一場重讀關卡檔：指揮艙改了瞄準方式，下一場就生效（檔案讀不到就用上一場的）
+            if pol and lock.get("team"):
+                tgt["team"] = lock["team"]   # 重讀會把第一場讀到的隊伍洗掉：第二場變成別隊要停
             if lib_no(tgt):
                 # 指揮艙書庫卡片的篩選每一場重讀：只准無陷阱掃蕩的裝置（library.NOTRAP_ONLY_DEVICES），中途改成陷阱篩選就停
                 raise RoundFailed(f"{tgt['name']}：{lib_no(tgt)}")
@@ -187,9 +287,14 @@ def play_plan(dev, plan: List[Tuple[str, int]], key: str, my_name: str, name_fir
             mem_acc: Dict[str, Any] = {"target": tgt, "key": key, "resume_risk": risky, "aim": tgt["aim"], "aim_slot": tgt["aim_slot"],
                                        "lucifer_slots": tgt["lucifer_slots"], "shot_ms": tgt["shot_ms"], "ss": tgt["ss"], "film": tgt.get("film") or False,
                                        "gauge": True}    # 聚能：總按壓照裝置設定（devices.GAUGE）、每一發驗證 FANTASTIC（ms/battle/gauge.py）
+            if pol:
+                pol.pop("no_battle", None)
+                pol.pop("now", None)
+                pol["st"] = {}
+                mem_acc.update(fruit_policy=pol, team_late=True)
             if dev.name == "main16pm":
                 mem_acc["pixel"] = dev.pixel      # 出擊道具的橘框只在主手機量過；其他台沒有 pixel 就不動道具
-            if not is_lib and dev.name in TEAM_SWIPE_DEVICES and key in TEAM_SWIPE_ACCOUNTS:
+            if not is_lib and not pol and dev.name in TEAM_SWIPE_DEVICES and key in TEAM_SWIPE_ACCOUNTS:      # 神殿一律用當下選好的隊伍，不換隊
                 # 活動關卡檔寫了 team：隊伍頁照書庫那套橫向滑到指定隊伍（2026-12-09 使用者指定 A28 的聖誕兩關用隊伍4）。
                 # 只有 TEAM_SWIPE_DEVICES、而且是同意過的帳號；其他情況沒有 team_swipe，隊伍不符就停（event_screens.team_check）
                 mem_acc["team_swipe"] = (PROFILES[dev.name].get("library") or {}).get("team_swipe")
@@ -246,7 +351,7 @@ def play_plan(dev, plan: List[Tuple[str, int]], key: str, my_name: str, name_fir
 
             if SEMI:
                 mem_acc["semi_base"] = (done + 1) * 1000      # 回合編號跨場不重複
-            scr: Any = L if is_lib else E
+            scr: Any = L if is_lib else E.TEMPLE if pol else E
             r = F.play_stage(dev, mem_acc, my_name, screens=NameFirst(scr, my_name, lambda: dev.m.confirm_account(key), name_st, dev.name) if name_first else scr, timeout_s=TIMEOUT_S, semi_fn=semi_fn if SEMI else None, stopped_fn=stopped, log_fn=log,
                              paused_fn=paused, on_shot=on_shot)
             if name_first and not name_st.get("ok"):
@@ -263,11 +368,20 @@ def play_plan(dev, plan: List[Tuple[str, int]], key: str, my_name: str, name_fir
                 break
             if r != "done":
                 raise RoundFailed(f"{tgt['name']}：沒有打完（{r}）")
+            early = after_temple(dev, pol, key) if pol else ""
+            if pol and pol.get("no_battle"):
+                log(f"[{dev.name}] 神殿：補選完上次的果實，{early}，這一輪不打")
+                R.note_end(dev.name, f"神殿{early}")
+                return done, total
             risky = False
             done += 1
             log(f"[{dev.name}] 過關：{tgt['name']}（第 {k + 1}/{n} 場）")   # 指揮艙用這行數今天過幾場
             prev = jload(LEDGER, {}).get(key, {}).get(sid, {})
             mark(key, sid, clears=prev.get("clears", 0) + 1, last="cleared")
+            if early:
+                log(f"[{dev.name}] 神殿提早結束（打了 {k + 1}/{n} 場）：{early}")
+                R.note_end(dev.name, f"神殿{early}")
+                return done, total
     return done, total
 
 
@@ -278,7 +392,7 @@ class NameFirst:
     中斷的關卡照既有規則處理（接回，或 MS_DECLINE_RESUME=1 放棄；那個視窗看不到暱稱），回到主選單再核對。
     on_ok：核對無誤後、往下走之前呼叫一次（把帳號記錄寫成這個帳號）；失敗就停。st：這一輪共用（第二場不用再核對），ok＝核對無誤。"""
     LOOKS = 12
-    BLOCK = ("quest_grid", "event_list", "train_list", "play_type", "helper", "team", "stamina")
+    BLOCK = ("quest_grid", "event_list", "train_list", "temple_list", "temple_excl", "play_type", "helper", "team", "stamina")
 
     def __init__(self, screens: Any, name: str, on_ok: Any = None, st: Optional[Dict[str, Any]] = None, dev: Optional[str] = None) -> None:
         self._s, self._name, self._on_ok, self._dev = screens, name, on_ok, dev       # dev：header_name 的裝置（XS 暱稱位置不同）
@@ -292,10 +406,21 @@ class NameFirst:
             self._on_ok()
         self.st["ok"] = True
 
+    def fruit_stop(self, pol: Dict[str, Any]) -> Dict[str, Any]:
+        """主選單之前就是果實頁：這裡看不到暱稱，不能確定是哪個帳號，所以不按、不選。先記標記（多擋比漏擋安全）。重跑還是一樣，要使用者自己選完。"""
+        bad = FR.reopen(pol, "沿用手機存檔、暱稱還沒核對就到了選果實的畫面")
+        return {"kind": "stop", "keep": "fruit_stop", "why":
+                "沿用手機上的存檔：主選單的暱稱還沒核對就到了英雄果實的畫面，這裡看不到暱稱、不能確定是哪個帳號，所以沒有選（果實還在，重跑也會停在這裡）。"
+                "請自己打開遊戲把果實選完、回到主選單，再用同樣的參數（--keep-phone-save）重跑；"
+                + (f"「果實還沒選完」記不下來（{bad}），選完以前不要刷這個帳號的羈絆" if bad else f"要先刷羈絆或別的關卡，選完後執行 {FR.clear_cmd(pol['key'])}")}
+
     def step(self, screen: str, items: List[Dict[str, Any]], mem: Dict[str, Any]) -> Dict[str, Any]:
         st = self.st
         if st.get("ok") or mem.get("defeated"):
             return self._s.step(screen, items, mem)
+        pol = (mem.get("acc") or {}).get("fruit_policy")
+        if pol and (screen in FR.FRUIT_SCREENS or FR.resume_prompt(screen, items)):
+            return self.fruit_stop(pol)           # 過關後（接回中斷的戰鬥）也一樣
         if screen == "home":
             acc = mem.get("acc") or {}
             shown = S.header_name(items, self._dev)
@@ -392,8 +517,11 @@ def single_run(dev, plan: List[Tuple[str, int]]) -> None:
     log(f"[{dev.name}] 完成：打了 {done}/{total} 場")
 
 
+FRUIT_ARGS = ("--fruit-mode", "--fruit-wanted", "--fruit-sets")
+
+
 def check_args(args: List[str]) -> None:
-    CLI.check(args, ("--device", "--plan", "--stage", "--count", "--account"), ("--semi", CLI.KEEP), numbers=("--count",))
+    CLI.check(args, ("--device", "--plan", "--stage", "--count", "--account", *FRUIT_ARGS), ("--semi", CLI.KEEP), numbers=("--count",))
 
 
 def main() -> None:
@@ -411,6 +539,11 @@ def main() -> None:
         raise SystemExit("--keep-phone-save 要和 --account 一起用（要核對手機上是不是這個帳號）")
     if account:
         account_name(account, keep_phone_save)
+    FRUIT.clear()
+    FRUIT.update({a[len("--fruit-"):]: args[args.index(a) + 1] for a in FRUIT_ARGS if a in args})
+    bad = temple_refusal(dev_name, plan, account or f"device:{dev_name}")
+    if bad:
+        raise SystemExit(f"{bad}。沒有啟動")
     global SEMI
     SEMI = "--semi" in args
     for f in (STOPFILE, PAUSEFILE, semi_decision_file(dev_name)):

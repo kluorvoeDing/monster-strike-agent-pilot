@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 from ms.battle import skills as SK          # 球能力代碼（關卡檔 route.skills；唯一的常數表）
 from ms.core import phone_link as PL          # 主手機、iPad 的連接／關閉／續簽
 from ms.battle import ss_mode as SSMODE     # 自動 SS 三段（off／stage1／stage2）的正規化
+from ms.screens import fruit as FR          # 英雄果實：種類、等級、想要的組合、還沒選完的標記
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # 資料（設定、關卡、遙測、截圖）預設跟程式放一起；測試時可用 MS_CONSOLE_DATA 指到另一個資料夾，不碰正式設定。
@@ -458,13 +459,15 @@ def event_stage_list() -> list:
     """活動冒險（farm_event.py，四台都能跑）的關卡，代號 event:<id>，不寫進 config.json。"""
     out = []
     for sid, name in event_stages():
-        lib = unified_source(sid) == "library_sweep"
+        source = unified_source(sid)
+        lib, temple = source == "library_sweep", source == "temple"
         out.append({"id": f"event:{sid}", "name": name, "notes": unified_notes(sid), "script": "farm_event.py", "group": "event", "difficulty": "",
                     "ended": stage_ended(stage_file(sid)),
                     "caps": {"keys": list(LIBRARY_KEYS) if lib else [], "semi": False, "stats": False, "luck": False, "exists": True},
-                    "scenario": "sweep" if lib else "farm", "engine": "event",
-                    "devices": list(lib_devices(sid)) if lib else list(BATTLE_DEVICES),      # 書庫只開放量過位置的裝置（lib_devices）
-                    "src_group": "追憶書庫" if lib else "活動冒險", "guide": unified_guide(sid), "unified": unified_settings(sid)})
+                    "scenario": "sweep" if lib else "farm", "engine": "event", "source": source,
+                    # 書庫、神殿只開放量過畫面位置的裝置
+                    "devices": list(lib_devices(sid)) if lib else [d for d in BATTLE_DEVICES if d in FR.FRUIT_DEVICES] if temple else list(BATTLE_DEVICES),
+                    "src_group": "追憶書庫" if lib else "英雄神殿" if temple else "活動冒險", "guide": unified_guide(sid), "unified": unified_settings(sid)})
     return out
 
 
@@ -900,7 +903,7 @@ def script_procs(pattern: str) -> List[Tuple[int, str]]:
 
 def _list_procs() -> List[Tuple[int, str]]:
     """候選的腳本行程（檔名對得上的都列，還沒看 pattern）。"""
-    pids = subprocess.run(["pgrep", "-f", r"(farm_[a-zA-Z0-9_]+|gacha_signin|hero_check|assist)\.py"], capture_output=True, text=True).stdout.split()
+    pids = subprocess.run(["pgrep", "-f", r"(farm_[a-zA-Z0-9_]+|gacha_signin|hero_check|assist|fruit_top10)\.py"], capture_output=True, text=True).stdout.split()
     if not pids:
         return []
     out = subprocess.run(["ps", "-ww", "-o", "pid=,args=", "-p", ",".join(pids)], capture_output=True, text=True, errors="replace").stdout
@@ -1066,7 +1069,7 @@ def battle_plan(data: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], str]:
         if em and em.get("ended"):
             return None, "這個活動已經結束"
         if em and dev not in em["devices"]:
-            return None, "這關目前只能用主手機"
+            return None, f"這關目前只能用 {'、'.join(DEV_LABEL.get(d, d) for d in em['devices'])}"
         args, err = event_args({"device": dev, "plan": {stage[6:]: runs}, "account": data.get("account"), "semi": data.get("semi"),
                                 "keep_phone_save": keep})
         return ({"kind": "event", "args": args} if args else None), err
@@ -1089,13 +1092,17 @@ def battle_accounts() -> List[Dict[str, Any]]:
     accounts = _read_json(BOND_ACCOUNTS) if os.path.isfile(BOND_ACCOUNTS) else {}
     ranks = _read_json(os.path.join(BASE_DIR, "ranks.json")) if os.path.isfile(os.path.join(BASE_DIR, "ranks.json")) else {}
     busy = accounts_busy()
+    try:
+        pend = FR.pending_all()
+    except ValueError:
+        pend = {}                 # 讀不出來：開始時會擋（fruit_refusal），這裡不標
     rows = []
     for k in accounts:
         if k.split("/")[0] not in TRAINING_GROUPS:
             continue
         r = ranks.get(k) if isinstance(ranks.get(k), dict) else {}
         rows.append({"path": k, "name": re.sub(r"\s*\((?:\d+|ID未知)\)$", "", k.rsplit("/", 1)[-1]).strip(),
-                     "rank": r.get("rank"), "busy": busy.get(k, "")})
+                     "rank": r.get("rank"), "busy": busy.get(k, ""), "fruit_pending": k in pend})
     rows.sort(key=lambda x: (-(x["rank"] or 0), x["name"]))
     return rows
 
@@ -1110,6 +1117,7 @@ def battle_state() -> Dict[str, Any]:
     users, ids = device_users(), usb_ids()
     return {"coop": {"hosts": list(COOP_HOSTS), "smalls": list(EVENT_SMALLS)},
             "keep_phone_save": list(EVENT_SMALLS),     # 哪幾台能勾「沿用手機存檔」；前端沒看到這個鍵（伺服器還是舊版）就不顯示
+            "fruit": {"devices": list(FR.FRUIT_DEVICES), "top10": top10_running()},      # 前端沒看到這個鍵（伺服器還是舊版）就不顯示果實卡
             "event": ev, "boards": boards, "farm": farm_running(), "in_use": users, "accounts": battle_accounts(),
             "usb": {n: BOND_DEVICE_UDIDS[n] in ids for n in BATTLE_DEVICES},
             "link": device_links(ids, users, _tail(EVENT_LOG, 400)), "usb_error": usb_error(),     # link：usb／wifi／""（都沒有在線證據）
@@ -1259,7 +1267,8 @@ TRAINING_GROUPS = ("1 羈絆主力", "2 羈絆養成")
 
 # 四台連線（farm_coop.py）共用日誌、狀態、停止檔，算同一個任務
 EVENT_PATTERN = script_pattern("farm_event|farm_coop", flags_tail("--device", "--plan", "--stage", "--count", "--account", "--semi", "--keep-phone-save",
-                                                                  "--host", "--accounts", "--no-main", "--dry", "--smalls-only"))
+                                                                  "--host", "--accounts", "--no-main", "--dry", "--smalls-only",
+                                                                  "--fruit-mode", "--fruit-wanted", "--fruit-sets"))
 EVENT_SCRIPT = os.path.join(BASE_DIR, "farm_event.py")
 COOP_SCRIPT = os.path.join(BASE_DIR, "farm_coop.py")
 COOP_HOSTS = ("ipad", "main16pm", "iphone8", "iphonexs")      # 都可以當房主；小帳體力多，當房主就不用吃主帳、副帳的體力罐
@@ -1366,12 +1375,14 @@ def event_args(data: Dict[str, Any]) -> Tuple[Optional[List[str]], str]:
     if err:
         return None, err
     if keep:          # 要核對「手機上就是這個帳號」，所以帳號要先講清楚；「階級最高」不行（不知道會挑到誰）
-        if any(unified_source(x.split(":")[0]) != "event" for x in plan):
+        if any(unified_source(x.split(":")[0]) not in ("event", "temple") for x in plan):
             return None, KEEP_SAVE_SOLO
         if dev not in EVENT_SMALLS:
             return None, "「沿用手機存檔」只能用在 iPhone XS、iPhone 8"
         if not isinstance(data.get("account"), str) or data["account"] in ("", "best"):
             return None, "「沿用手機存檔」要先選定一個帳號，不能用「階級最高」"
+    if any(unified_source(x.split(":")[0]) == "temple" for x in plan) and (not isinstance(data.get("account"), str) or data["account"] in ("", "best")):
+        return None, "刷神殿要先選定一個帳號，不能用「階級最高」（想要的果實跟著帳號存）"
     args = ["--device", dev, "--plan", ",".join(plan)]
     if dev in EVENT_SMALLS:
         acc = data.get("account") or "best"
@@ -1389,7 +1400,8 @@ def event_args(data: Dict[str, Any]) -> Tuple[Optional[List[str]], str]:
             if who:
                 return None, f"這個帳號正在跑{who}，先等它結束"
         args += ["--account", acc]
-    err = lib_account_refusal(dev, plan, args[args.index("--account") + 1] if "--account" in args else f"device:{dev}")
+    key = args[args.index("--account") + 1] if "--account" in args else f"device:{dev}"
+    err = lib_account_refusal(dev, plan, key) or fruit_refusal(dev, plan, key)
     if err:
         return None, err
     if data.get("semi") is True:
@@ -1397,6 +1409,312 @@ def event_args(data: Dict[str, Any]) -> Tuple[Optional[List[str]], str]:
     if keep:
         args.append("--keep-phone-save")
     return args, ""
+
+
+# ---------- 英雄神殿：想要的果實、TOP10、最近掉的（2027-01-01；規則都在 ms/screens/fruit.py） ----------
+FRUIT_SETS_MAX = 3
+FRUIT_LOCK = threading.Lock()
+FRUIT_PAGE_RE = re.compile(r"(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)_page\.json")
+TOP10_SCRIPT = os.path.join(BASE_DIR, "fruit_top10.py")
+TOP10_LOG = os.path.join(BASE_DIR, "fruit_top10.log")
+TOP10_STOPFILE = os.path.join(BASE_DIR, "fruit_top10.stop")
+TOP10_NAME = FR.TOP10_NAME
+TOP10_PATTERN = script_pattern("fruit_top10", flags_tail("--device", "--account", "--keep-phone-save"))
+
+
+def top10_running() -> bool:
+    return bool(script_procs(TOP10_PATTERN))
+
+
+def _fruit_set_max() -> int:
+    """一組最多幾種：照 fruit.make_wanted 真的收的數量，那邊放寬這裡就跟著放寬（最多 4）。"""
+    for n in range(4, 1, -1):
+        try:
+            FR.make_wanted([list(FR.KINDS[:n])])
+            return n
+        except ValueError:
+            pass
+    return 1
+
+
+FRUIT_NO_GRADE = tuple(k for k in FR.KINDS if not FR._table(k))       # 效果沒有數字、等級核對不了的（一擊失心）：選進去永遠不會算刷到
+
+
+def fruit_options() -> Dict[str, Any]:
+    groups = [[f, [k for k in FR.KINDS if k.startswith(f)]] for f in FR.FAMILIES] + [["其他", list(FR.SINGLES)]]
+    return {"groups": groups, "no_grade": list(FRUIT_NO_GRADE), "set_max": _fruit_set_max(), "sets_max": FRUIT_SETS_MAX,
+            "grades": sorted(FR.RANK, key=lambda g: FR.RANK[g])}
+
+
+def _fruit_raw(path: str, acc: str) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """果實設定檔 → (整份, 這個帳號現在的那一筆)。不存在＝空的；整份壞掉、或這個帳號的內容不合格丟 ValueError。"""
+    try:
+        d = _read_json(path)
+    except FileNotFoundError:
+        return {}, {}
+    except (OSError, ValueError) as e:
+        raise ValueError(f"果實設定檔讀不出來：{path}（{e}）")
+    if not isinstance(d, dict):
+        raise ValueError(f"果實設定檔內容不對：{path}")
+    FR.load_wanted(acc, path)
+    return d, dict(d.get(acc) or d.get(FR.account_code(acc)) or {})
+
+
+def fruit_wanted(acc: str) -> Dict[str, Any]:
+    """這個帳號現在的設定 {mode, sets, min_grade, allow_replace_top}；沒設過＝只記錄。內容不對丟 ValueError。"""
+    path = os.path.join(FR.data_dir(), FR.WANTED_NAME)
+    _, raw = _fruit_raw(path, acc)
+    w = FR.load_wanted(acc) or {}
+    sets = w.get("sets") or []
+    src = w if sets else raw          # 還沒有組合時 load_wanted 一律回預設的等級，這裡要顯示真的存著的
+    grade = src.get("min_grade")
+    return {"mode": w.get("mode") or "observe", "sets": sets, "min_grade": grade if grade in FR.RANK else "L",
+            "allow_replace_top": src.get("allow_replace_top") is True}
+
+
+def fruit_bind(acc: str) -> Dict[str, Any]:
+    """想要的組合綁定給誰：{"bound": {team, leader, time}／None（還沒綁定，刷到就選不會開始）, "top": 最近讀的 TOP10 可以綁定的那一隻／None,
+    "changed": TOP10 換了隊伍或角色，要使用者重新確認}。設定檔、TOP10 讀不出來的那一邊當作沒有（各自的錯誤另外寫）。"""
+    try:
+        rec = _fruit_raw(os.path.join(FR.data_dir(), FR.WANTED_NAME), acc)[1]
+    except ValueError:
+        rec = {}
+    try:
+        top = FR.top10_bind(acc)
+    except ValueError:
+        top = {}
+    show = lambda b: {k: str(b.get(k) or "") for k in ("team", "leader", "time")} if FR.bound(b) else None
+    return {"bound": show(rec), "top": show(top), "changed": FR.bound(rec) and bool(top.get("team")) and not FR.same_bind(top, rec)}
+
+
+def _fruit_rebind(rec: Dict[str, Any], acc: str, ask: Any, fresh: bool) -> None:
+    """這次存檔要不要（重新）綁定隊伍和第一位，直接改 rec。已經有的綁定只有使用者按確認（ask＝他看到的那次 TOP10 的時間）才換；
+    fresh＝第一次加組合、還沒綁定過：照最近讀的 TOP10 綁定，沒有就先不綁（開始時會擋）。ask 對不上丟 ValueError。"""
+    try:
+        top = FR.top10_bind(acc)
+    except ValueError:
+        if ask is None:
+            return
+        raise
+    if ask is not None and (not FR.bound(top) or ask != top["time"]):
+        raise ValueError("TOP10 剛換過，請再看一次組合再確認" if FR.bound(top) else FR.READ_TOP10)
+    if FR.bound(top) and (ask is not None or fresh):
+        rec.update({k: top[k] for k in (*FR.BIND_KEYS, "time")})
+
+
+def fruit_save_wanted(data: Any) -> str:
+    """/api/fruit/wanted：存一個帳號想要的果實，回錯誤訊息（空字串＝存好了）。只改這個帳號那一筆；
+    先寫暫存檔、用腳本的讀法（FR.load_wanted）讀過沒問題才換上去。原本的檔案壞掉就不存、不動它。
+    rebind（可以不給）：使用者按了「確認組合」，照他看到的那次 TOP10（time）重新綁定隊伍和第一位；沒給就不動既有的綁定。"""
+    data = data if isinstance(data, dict) else {}
+    acc, mode, sets, allow = data.get("account"), data.get("mode"), data.get("sets"), data.get("allow_replace_top")
+    accounts = _read_json(BOND_ACCOUNTS) if os.path.isfile(BOND_ACCOUNTS) else {}
+    if not isinstance(acc, str) or acc not in accounts:
+        return "找不到這個帳號"
+    if mode not in FR.MODES:
+        return "模式只能是 只記錄、刷到就選"
+    if type(allow) is not bool:
+        return "「可以換掉」只能是 true 或 false"
+    if not isinstance(data.get("min_grade"), str):
+        return "最低等級沒有選"
+    if not isinstance(sets, list) or any(not isinstance(s, list) for s in sets):
+        return "組合的格式不對"
+    if len(sets) > FRUIT_SETS_MAX:
+        return f"最多 {FRUIT_SETS_MAX} 組"
+    if mode == "pick" and not sets:
+        return "「刷到就選」要先加一組想要的果實"
+    try:
+        made = FR.make_wanted(sets or [[FR.KINDS[0]]], data.get("min_grade"), allow)      # 沒有組合時只借來檢查等級
+        keys = [frozenset(s) for s in made["sets"]]
+        if len(set(keys)) != len(keys):
+            return "有兩組一模一樣"
+        never = [k for s in made["sets"] for k in s if k in FRUIT_NO_GRADE]
+        if sets and never:
+            return f"{never[0]} 的效果沒有數字，等級沒辦法核對，不能選"
+        path = os.path.join(FR.data_dir(), FR.WANTED_NAME)
+        with FRUIT_LOCK:
+            d, rec = _fruit_raw(path, acc)
+            _fruit_rebind(rec, acc, data.get("rebind"), bool(sets) and not rec.get("sets") and not any(rec.get(k) for k in FR.BIND_KEYS))
+            rec.update(mode=mode, min_grade=made["min_grade"], allow_replace_top=allow)
+            rec.pop("sets", None)                 # 沒有組合就不寫這個鍵：空清單腳本會當成寫錯
+            if sets:
+                rec["sets"] = made["sets"]
+            d[acc] = rec
+            tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+            try:
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(d, f, ensure_ascii=False, indent=2)
+                    f.flush()
+                    os.fsync(f.fileno())
+                FR.load_wanted(acc, tmp)
+                os.replace(tmp, path)
+            finally:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+    except ValueError as e:
+        return f"沒有存：{e}"
+    except OSError:
+        return "沒有存：設定檔寫不進去"
+    return ""
+
+
+def fruit_refusal(dev: str, plan: List[str], acc: str) -> str:
+    """活動計畫和英雄果實有關、不能開始的原因（和 farm_event.temple_refusal 同一套；先擋才不會按了開始卻馬上結束）。"""
+    temple = [x for x in plan if unified_source(x.split(":")[0]) == "temple"]
+    try:
+        pend = FR.pending_all().get(acc)
+    except ValueError as e:
+        return f"{e}，這次沒有開始"
+    pend = pend if isinstance(pend, dict) else {"why": "標記內容不對"} if pend is not None else None
+    if pend and len(temple) < len(plan):
+        return f"這個帳號的英雄果實還沒選完（{pend.get('time') or '時間不明'}），先跑神殿關卡把它選完"
+    if not temple:
+        return ""
+    if dev not in FR.FRUIT_DEVICES:
+        return f"神殿目前只能用 {'、'.join(DEV_LABEL.get(d, d) for d in FR.FRUIT_DEVICES)}"
+    try:
+        wanted = FR.load_wanted(acc) or {}
+    except ValueError as e:
+        return str(e)
+    mode = wanted.get("mode") or "observe"
+    if pend and pend.get("mode") == "pick" and mode != "pick":
+        return "上次是「刷到就選」、果實還沒選完；現在是「只記錄」，會留著原本的把它按掉。先改回「刷到就選」再開始"
+    return FR.bind_problem(wanted, acc) or FR.observed_problem(pend, wanted, acc) if mode == "pick" else ""
+
+
+def _top10_ranks(raw: Any, n: int) -> Tuple[List[Optional[int]], List[int]]:
+    """n 組各是第幾名、哪幾名讀不準。讀不準的名次不在 sets 裡，只寫在 raw（「第 3 名：…」），所以名次要跳過它；raw 看不懂就不知道名次（None），不猜。"""
+    hit = [re.match(r"第\s*(\d+)\s*名", x) if isinstance(x, str) else None for x in raw] if isinstance(raw, list) else [None] if raw else []
+    if None in hit:
+        return [None] * n, []
+    lost = {int(m.group(1)) for m in hit}
+    return [r for r in range(1, n + len(lost) + 1) if r not in lost][:n], sorted(lost)
+
+
+def fruit_top10(acc: str) -> Optional[Dict[str, Any]]:
+    """這個帳號讀到的 TOP10 組合 {time, character, sets: [{kinds, ok, rank}], missing: [讀不準的名次]}；沒讀過回 None，檔案壞掉丟 ValueError。
+    ok＝每個名字都認得、放得進想要的組合；rank 是 None＝不知道第幾名。"""
+    path = os.path.join(FR.data_dir(), TOP10_NAME)
+    try:
+        d = _read_json(path)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        raise ValueError(f"TOP10 的檔案讀不出來：{path}（{e}）")
+    rec = d.get(acc) if isinstance(d, dict) else None
+    if not isinstance(rec, dict):
+        return None
+    out = []
+    found = rec["sets"][:10] if isinstance(rec.get("sets"), list) else []
+    ranks, missing = _top10_ranks(rec.get("raw"), len(found))
+    for rank, s in zip(ranks, found):
+        names = [str(x) if x else "？" for x in s] if isinstance(s, list) else []
+        kinds = [FR.canon_kind(n) for n in names]
+        if not names:
+            continue
+        ok = None not in kinds and len(set(kinds)) == len(kinds) <= _fruit_set_max() and not set(kinds) & set(FRUIT_NO_GRADE)
+        out.append({"kinds": [k or n for k, n in zip(kinds, names)], "ok": ok, "rank": rank})
+    return {"time": str(rec.get("time") or ""), "character": str(rec.get("character") or ""), "team": str(rec.get("team") or ""),
+            "equipped": [str(x) for x in rec["equipped"]] if isinstance(rec.get("equipped"), list) else [], "sets": out, "missing": missing}
+
+
+def fruit_pages(acc: str, n: int = 3) -> List[Dict[str, Any]]:
+    """最近幾次看到果實頁的判讀（farm_event 存的 <時間>_page.json），新的在前；資料夾只用帳號代號，所以再核對檔案裡的帳號。壞檔跳過。"""
+    d = os.path.join(CAPTURES_DIR, "fruit", os.path.basename(FR.account_code(acc)) or "unknown")
+    try:
+        names = sorted((x for x in os.listdir(d) if FRUIT_PAGE_RE.fullmatch(x)), reverse=True)
+    except OSError:
+        return []
+    out: List[Dict[str, Any]] = []
+    for name in names[:60]:
+        try:
+            page = _read_json(os.path.join(d, name))
+            if page.get("account") != acc:
+                continue
+            rows = [r for r in page["rows"] if isinstance(r, dict)]
+            m = FRUIT_PAGE_RE.fullmatch(name)
+            fruit = lambda rs: [{"text": FR.label(r), "top": FR.RANK.get(r.get("grade") or "", 0) > 0} for r in rs]
+            picked = page.get("act") == "pick"
+            if picked:
+                kept = [str(x) for x in (page.get("decision") or {}).get("final") or []]
+                after = [next((r for r in rows if FR.label(r) == x), None) for x in kept]
+            else:            # 沒有換：留下的就是原本裝著的。「只記錄」有設組合時，decision.final 是「換成刷到就選會留的」，不能拿來寫
+                after = [r for r in rows if r.get("owner") == "equipped"]
+                kept = [FR.label(r) for r in after]
+            out.append({"time": f"{m.group(2)}-{m.group(3)} {m.group(4)}:{m.group(5)}", "mode": page.get("mode"), "slots": page.get("slots"),
+                        "drops": fruit([r for r in rows if r.get("owner") == "new" or r.get("is_new")]),
+                        "other": fruit([r for r in rows if r.get("owner") == "unknown" and not r.get("is_new")]),
+                        "kept": kept, "picked": picked, "_after": after})
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+        if len(out) >= n:
+            break
+    return out
+
+
+def fruit_state(acc: str) -> Dict[str, Any]:
+    """GET /api/fruit/state?account=…：神殿關卡的「想要的果實」卡片要的全部資料。每一塊各自讀，一塊壞掉不影響其他。"""
+    accounts = _read_json(BOND_ACCOUNTS) if os.path.isfile(BOND_ACCOUNTS) else {}
+    if acc not in accounts:
+        return {"ok": False, "msg": "找不到這個帳號", "account": acc}
+    out: Dict[str, Any] = {"ok": True, "account": acc, "options": fruit_options(), "wanted": None, "wanted_error": "", "top10": None, "top10_error": "",
+                           "pending": None, "blocked": "", "pages": fruit_pages(acc), "bind": fruit_bind(acc)}
+    try:
+        out["wanted"] = fruit_wanted(acc)
+    except ValueError as e:
+        out["wanted_error"] = str(e)
+    try:
+        out["top10"] = fruit_top10(acc)
+    except ValueError as e:
+        out["top10_error"] = str(e)
+    rec = FR.pending_get(acc)
+    if rec is not None:
+        out["pending"] = {"why": str(rec.get("why") or ""), "time": str(rec.get("time") or ""), "mode": rec.get("mode"), "unreadable": bool(rec.get("unreadable")), "problem": ""}
+        try:          # 刷到就選：那一場不是綁定的那一隻（或不知道）打的，腳本不會選，不能叫他再開始一次
+            w = FR.load_wanted(acc) or {}
+            if w.get("mode") == "pick" and not rec.get("unreadable"):
+                out["pending"]["problem"] = FR.marker_problem(rec, w)
+        except ValueError:
+            pass
+    last = out["pages"][0] if out["pages"] else None
+    for page in out["pages"]:
+        after = page.pop("_after")
+        if page is last and out["wanted"] and out["wanted"]["sets"] and after and None not in after and type(page["slots"]) is int:
+            try:          # 照上次選完的樣子先算一次：永遠放不進去就先說，不用打完一場才知道
+                out["blocked"] = FR.decide(after, [], out["wanted"], page["slots"])["blocked"]
+            except (KeyError, TypeError, ValueError):
+                pass
+    runs = [line for _, line in script_procs(TOP10_PATTERN)]
+    tail = re.search(r"\(\w+\)$", acc)            # 中文在 ps 裡會變成別的寫法，用資料夾名最後的 ID 對
+    out["top10_run"] = {"running": bool(runs), "mine": bool(tail) and any(tail.group(0) in x for x in runs), "ready": os.path.isfile(TOP10_SCRIPT),
+                        "stopping": bool(runs) and os.path.exists(TOP10_STOPFILE), "last": run_summary(TOP10_LOG, bool(runs), top10_running)}
+    return out
+
+
+def top10_args(data: Any) -> Tuple[Optional[List[str]], str]:
+    """/api/fruit/top10/start 的參數 → (fruit_top10.py 參數, 不能開始的原因)。會換帳號、開遊戲，所以裝置、帳號有人用、果實還沒選完都不開始。"""
+    data = data if isinstance(data, dict) else {}
+    dev, acc = data.get("device"), data.get("account")
+    if not os.path.isfile(TOP10_SCRIPT):
+        return None, "讀取 TOP10 的程式還沒裝好"
+    if dev not in FR.FRUIT_DEVICES:
+        return None, f"讀取 TOP10 目前只能用 {'、'.join(DEV_LABEL.get(d, d) for d in FR.FRUIT_DEVICES)}"
+    accounts = _read_json(BOND_ACCOUNTS) if os.path.isfile(BOND_ACCOUNTS) else {}
+    if not isinstance(acc, str) or acc not in accounts:
+        return None, "先選定一個帳號"
+    if top10_running():
+        return None, "已經在讀 TOP10，等它讀完"
+    for a in _running_args(EVENT_PATTERN):          # 活動剛啟動、還沒拿到裝置鎖的那幾秒也算；沒寫 --device 的是多台連線
+        if "--device" not in a or a[a.index("--device") + 1:][:1] == [dev]:
+            return None, f"{DEV_LABEL.get(dev, dev)} 正在跑活動冒險，等它結束"
+    if busy_msg([dev]):
+        return None, busy_msg([dev]) or ""
+    who = accounts_busy().get(acc)
+    if who:
+        return None, f"這個帳號正在跑{who}，先等它結束"
+    if FR.pending_get(acc) is not None:
+        return None, "這個帳號的英雄果實還沒選完，先跑神殿關卡把它選完"
+    return ["--device", dev, "--account", acc], ""
 
 
 def coop_devices(args: List[str]) -> List[str]:
@@ -2360,6 +2678,12 @@ def stats_state() -> Dict[str, Any]:
 DEV_LABEL = {"iphone8": "iPhone 8", "iphonexs": "iPhone XS", "iphone7": "iPhone 7", "ipad": "iPad", "main16pm": "主手機"}   # iphone7 留著：舊紀錄／舊程式的名稱
 
 
+def _lock_task(o: Dict[str, Any]) -> str:
+    """鎖裡寫的任務名稱。fruit_top10.py 不在 ms/core/orbs.py 的 SRC_NAMES，鎖裡寫的是檔名，這裡換成看得懂的。"""
+    t = o.get("task") or ""
+    return "讀取 TOP10" if t == os.path.basename(TOP10_SCRIPT) else t
+
+
 def device_users() -> Dict[str, str]:
     """{裝置: 正在用它的任務}。讀腳本拿的裝置鎖（msctl/devlock.py）；刷關／代打也算佔用主手機。"""
     out: Dict[str, str] = {}
@@ -2368,7 +2692,7 @@ def device_users() -> Dict[str, str]:
         if msctl_dir not in sys.path:
             sys.path.insert(0, msctl_dir)
         import devlock
-        out = {n: (o.get("task") or "別的腳本") for n, o in devlock.devices_in_use().items()}
+        out = {n: (_lock_task(o) or "別的腳本") for n, o in devlock.devices_in_use().items()}
     except Exception:
         pass
     if "main16pm" not in out:
@@ -2380,7 +2704,8 @@ def device_users() -> Dict[str, str]:
     for pat, task, flag, default in ((BOND_PATTERN, "刷羈絆", "", ("ipad", "main16pm", "iphone8", "iphonexs")),
                                      (TRAINING_PATTERN, "訓練冒險", "--devices", ("ipad", "iphone8")),
                                      (GACHA_PATTERN, "簽到領獎", "--phones", BOND_SMALLS),
-                                     (HERO_PATTERN, "英雄神殿檢查", "--phones", BOND_SMALLS)):
+                                     (HERO_PATTERN, "英雄神殿檢查", "--phones", BOND_SMALLS),
+                                     (TOP10_PATTERN, "讀取 TOP10", "--device", FR.FRUIT_DEVICES)):
         if task in out.values():
             continue
         for args in _running_args(pat):
@@ -2404,7 +2729,7 @@ def accounts_busy() -> Dict[str, str]:
     """{帳號路徑: 正在用它的任務}（腳本拿的帳號鎖）。全部小帳那一區用來標「正在跑」。"""
     try:
         import devlock
-        return {o["account"]: o.get("task") or "" for o in devlock.accounts_in_use() if o.get("account")}
+        return {o["account"]: _lock_task(o) for o in devlock.accounts_in_use() if o.get("account")}
     except Exception:
         return {}
 
@@ -2429,7 +2754,7 @@ def any_task_running() -> List[str]:
     names = []
     for ok, n in ((farm_running, "刷關"), (bond_running, "刷羈絆"), (training_running, "訓練冒險"),
                   (gacha_running, "簽到領獎"), (hero_running, "英雄神殿檢查"), (assist_running, "代打"),
-                  (event_running, "活動冒險")):
+                  (event_running, "活動冒險"), (top10_running, "讀取 TOP10")):
         if ok():
             names.append(n)
     return names
@@ -2799,6 +3124,10 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                     self._send(200, f.read(), "image/png")
             else:
                 self._send(404, b"", "text/plain")
+        elif p == "/api/fruit/state":
+            with proc_snapshot():
+                state = fruit_state((parse_qs(u.query).get("account") or [""])[0])
+            self._json(state)
         elif p == "/api/stats":
             self._json(stats_state())
         elif p == "/api/team.jpg":
@@ -3152,6 +3481,24 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "msg": launch[1]})
             else:
                 self._launch("event", seen, [EVENT_SCRIPT, *args], launch[0], EVENT_LOG, EVENT_STOPFILE)
+        elif p == "/api/fruit/wanted":
+            try:
+                data = json.loads(raw or "{}")
+            except ValueError:
+                data = None
+            err = fruit_save_wanted(data)
+            self._json({"ok": False, "msg": err} if err else {"ok": True, "wanted": fruit_wanted(data["account"])})
+        elif p == "/api/fruit/top10/start":
+            data = json.loads(raw or "{}")
+            args, err = top10_args(data)
+            env, err = (None, err) if err else launch_env([data["device"]])
+            if err:
+                self._json({"ok": False, "msg": err})
+            else:
+                self._launch("top10", seen, [TOP10_SCRIPT, *args], env, TOP10_LOG, TOP10_STOPFILE)
+        elif p == "/api/fruit/top10/stop":
+            note_stop("top10", stopfile=TOP10_STOPFILE)      # 腳本每半秒檢查；關遊戲、不存回
+            self._json({"ok": True})
         elif p == "/api/event/stop":
             note_stop("event", stopfile=EVENT_STOPFILE)      # 腳本每秒檢查；正在打的帳號關遊戲、不存回
             self._json({"ok": True})

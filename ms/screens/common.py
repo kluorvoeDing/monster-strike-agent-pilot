@@ -317,6 +317,10 @@ def classify(items: List[Item]) -> str:
         return "popup"               # 「剛剛的資料處理於途中中斷了…」會疊在連線中上面
     if "連線中" in txt:
         return "loading"
+    # 每月第一次登入自動開「彈珠好手紀錄」，上面蓋「本月的紀錄／確認目前的紀錄吧〔OK〕」（2027-01-01 iPhone 8 六個小帳全卡在這裡，
+    # 以前被當成其他選單頁，底部主選單被蓋住點不到）：只按 OK，之後那一頁照其他選單頁回主選單。fixtures/monthly_record
+    if has(items, "本月的紀錄") and "確認目前的紀錄" in txt and ok_button(items):
+        return "info_popup"
     if "確定選擇這個英雄果實嗎" in txt:
         return "fruit_confirm"
     # 「獲得的新果實已替換如下！已重置英雄果實。」出現在選定之前（2026-11-05 23:37 iPhone 8 沒有確認那步），
@@ -661,6 +665,9 @@ def common_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Optional
             return stop(f"連線錯誤：{int(CONN_OK_WINDOW)} 秒內按了 {CONN_OK_MAX} 次 OK 還是一直跳出（網路或伺服器有問題），停止")
         if not ts or now - ts[-1] >= CONN_OK_GAP:   # 同一個 OK 會被判斷好幾次才真的點（點完要等畫面變）：隔 CONN_OK_GAP 秒才算一次
             mem["conn_ok_ts"] = ts + [now]
+    if screen in ("fruit", "fruit_list", "fruit_confirm", "fruit_popup", "fruit_replaced") and (mem.get("acc") or {}).get("fruit_policy"):
+        from ms.screens import fruit as FR       # 刷神殿選果實（只有帶 fruit_policy 的流程）；刷羈絆等沒有這個鍵，走下面原本的
+        return FR.policy_step(screen, items, mem)
     if screen in ("conn_error", "info_popup", "popup", "fruit_replaced", "fruit_popup"):
         if screen == "fruit_replaced":
             mem["fruit_done"] = True

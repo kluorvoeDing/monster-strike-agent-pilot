@@ -751,6 +751,22 @@
   .keep-row.on b { color: var(--yellow); }
   .keep-row label.switch { cursor: pointer; }
   .keep-row input:disabled + i { opacity: .45; cursor: not-allowed; }
+  /* 想要的果實（神殿關卡）：沿用打法卡的一列一項；模式、等級的說明放在按鈕右邊 */
+  .ev-row.fr-row { grid-template-columns: 5em auto minmax(0, 1fr); }
+  .fr-set { align-items: start; }
+  .fr-set > .lbl { line-height: 26px; }
+  .fr-set .sk-chips { min-height: 26px; align-items: center; }
+  .fr-pick { display: grid; gap: 6px; margin: -2px 0 2px calc(5em + 10px); padding: 8px 10px; border-radius: 9px; background: var(--soft); }
+  #fruitPend[hidden], #fruitForm[hidden], .fr-list:empty, #fruitMsg:empty, #fruitTopEnd:empty, #fruitWarn[hidden], #fruitBind[hidden] { display: none; }
+  #fruitBind .btn { margin-top: 7px; display: block; }
+  .fr-list { display: grid; gap: 6px; }
+  .fr-list .gl { margin: 0; padding: 5px 10px; min-height: 36px; align-items: center; }
+  .fr-list .gl.top { grid-template-columns: 1.6em minmax(0, 1fr) auto; }
+  .fr-list .gl.page { grid-template-columns: 6.5em minmax(0, 1fr); align-items: start; }
+  .fr-list .gl b.hit { color: var(--accent); font-weight: 600; }
+  .fr-list .gl small { display: block; font-size: 11.5px; font-weight: 400; color: var(--muted); }
+  #fruitSeen h3 .btn { align-self: center; flex: none; }
+  @media (max-width: 560px) { .fr-pick { margin-left: 0; } .ev-row.fr-row small { grid-column: 2 / -1; } }
   .ss-pick { cursor: default; white-space: nowrap; }
   .tasks .task-opts .ss-pick .seg { height: 28px; }
   .tasks .task-opts .ss-pick .seg button { padding: 0 8px; }
@@ -1054,6 +1070,25 @@
           <p class="ev-last" id="evEnd"></p>
         </div>
         <div class="ev-left">
+          <div class="card" id="fruitCard" hidden>
+          <h3><span>想要的果實</span><small class="muted" id="fruitWho"></small></h3>
+          <div class="ev-rows">
+            <span class="save-stop" id="fruitPend" hidden></span>
+            <p class="note" id="fruitMsg"></p>
+            <div class="ev-rows" id="fruitForm" hidden>
+              <div class="ev-row fr-row"><span class="lbl">模式</span>
+                <span class="seg" id="fruitMode" role="group" aria-label="選果實的模式"><button type="button" data-m="observe">只記錄</button><button type="button" data-m="pick">刷到就選</button></span><small class="muted" id="fruitModeNote"></small></div>
+              <div class="ev-row fr-row"><span class="lbl">最低等級</span>
+                <span class="seg" id="fruitGrade" role="group" aria-label="最低等級"></span><small class="muted">低於這個等級的不拿</small></div>
+              <div class="ev-row keep-row"><span class="lbl">換掉</span>
+                <label class="switch"><input type="checkbox" id="fruitReplace" autocomplete="off" aria-label="可以換掉已裝備的特級L" aria-describedby="fruitReplaceNote"><i></i></label><small class="muted"><b>可以換掉已裝備的特級L</b><span id="fruitReplaceNote"></span></small></div>
+              <div class="ev-rows" id="fruitSets"></div>
+              <div id="fruitBind" hidden></div>
+              <p class="note" id="fruitWarn" hidden></p>
+              <p class="note">上面的組優先，集滿一組就停。改了馬上存，只存這個帳號。</p>
+            </div>
+          </div>
+        </div>
         <div class="card ev-tac">
           <h3><span>隊伍・打法</span></h3>
           <div class="ev-rows">
@@ -1096,6 +1131,14 @@
         </div>
         </div>
         <div class="ev-side">
+          <div class="card guide" id="fruitSeen" hidden>
+            <h3><span>大家的 TOP10 組合</span><button class="btn sm" type="button" id="fruitTopBtn" onclick="fruitReadTop()">讀取 TOP10</button></h3>
+            <p class="note" id="fruitTopNote"></p>
+            <p class="note" id="fruitTopEnd"></p>
+            <div class="fr-list" id="fruitTop"></div>
+            <h4>最近掉的果實</h4>
+            <div class="fr-list" id="fruitPages"></div>
+          </div>
           <div class="card guide" id="evGuideCard" hidden>
             <h3><span>攻略 <span class="i-tip" id="evGuideSrc" hidden>i</span></span></h3>
             <div class="guide-sec" id="evGuideGim"></div>
@@ -1535,6 +1578,10 @@ async function toggleRun() {
     try { d = await post('/api/battle/stop'); } catch (e) { toast(STOP_FAIL, 6000); return; }
     if (d.kind === 'farm') toast(d.forced ? '已強制停止，手機可能仍被占用' : '已停止，手機已釋放');
   } else {
+    if (isTemple()) {           // 腳本開始時讀設定檔：剛改的還沒存好、沒存成功就不開始
+      await fruitQ;
+      if (fruitBad) { toast('想要的果實沒有存成功，先看一下設定再開始', 4000); return; }
+    }
     if (starting) { toast('還在等指揮艙回應，先不要再按'); return; }      // 連點兩下：第二下不帶沿用，不要送出去
     const want = keepPhone, keep = want && keepOk() && keepCtx === keepCtxNow();
     resetKeep();                           // 只限這一次：先歸零再送，成功、被拒絕、網路錯誤都不會留到下一次
@@ -1554,7 +1601,8 @@ async function startRun(keep) {
     const d = await post('/api/battle/start', {stage: batStage, device: batDev, runs, account: acc, semi: scen === 'semi', ...(coop && {coop}), ...(keep && {keep_phone_save: true})});
     if (!d.ok) { toast((d.msg || '無法開始') + (keep ? '（「沿用手機存檔」已關掉，要用請重新勾）' : '')); return; }
     if (coop) { toast(coop.dry ? '連線演練：全員進房就取消' : `${coopN()} 台連線開始打 ${runs} 場`); return; }
-    toast(`開始打 ${runs} 場` + (keep ? '，這次沿用手機上的存檔' : '') + (scen === 'semi' ? '（半自動：每一發等你選）' : ''));
+    const fw = isTemple() && (fruitMine() || {}).wanted;       // 神殿：說清楚這次會不會換果實
+    toast(`開始打 ${runs} 場` + (fw ? (fw.mode === 'pick' ? '，刷到就選' : '，這次只記錄、不換果實') : '') + (keep ? '，這次沿用手機上的存檔' : '') + (scen === 'semi' ? '（半自動：每一發等你選）' : ''), fw ? 4000 : undefined);
 }
 /* 沿用手機存檔（--keep-phone-save）：只有單人活動＋小帳手機＋選定帳號能勾，只限這一次。
    只放在這個變數裡，不寫瀏覽器儲存、設定檔或伺服器；換裝置、帳號、關卡、情境、人數、分頁，或有任務開始跑，都會歸零。 */
@@ -1571,6 +1619,7 @@ function paintKeep() {
   box.disabled = !ok; box.checked = keepPhone;
   $('keepNote').textContent = battleBusy() ? '執行中不能改。' : ok ? '用手機上現在的存檔開打，打完存回。先確認手機上就是這個帳號；最近在另一台打過就先不要勾。'
     : '要先在上方選定一個帳號，「階級最高」不能用。';
+  if (ok && isTemple() && ((batState.accounts || []).find(a => a.path === $('batAcc').value) || {}).fruit_pending) $('keepNote').textContent += '果實還沒選完，' + FRUIT_KEEP_NOTE;
 }
 $('keepPhone').onchange = e => { keepPhone = e.target.checked && keepOk(); keepCtx = keepPhone ? keepCtxNow() : ''; paintKeep(); };
 window.addEventListener('pageshow', () => resetKeep());      // 重新整理、上一頁：瀏覽器可能自己還原勾選
@@ -1657,7 +1706,7 @@ async function batPoll() {
       if (es.device) batDev = es.device;
     }
   }
-  paintBattle();
+  paintBattle(); fruitLoad();
 }
 /* 兩台／三台／四台連線（farm_coop.py）：上方的裝置鍵只用來切換左邊看哪一台。三台＝不用主手機；兩台＝只用小帳 */
 let coopHost = ['ipad', 'main16pm', 'iphone8', 'iphonexs'].includes(store.get('ms_coop_host', '')) ? store.get('ms_coop_host', '') : 'iphonexs';
@@ -1702,7 +1751,7 @@ function devLink(st, d) {
 }
 function paintDevChips() {
   const st = batState || {}, use = st.in_use || {}, busy = battleBusy();
-  if (!devAllowed(batDev)) { batDev = 'main16pm'; }
+  if (!devAllowed(batDev)) { batDev = ((selMeta() || {}).devices || [])[0] || 'main16pm'; }      // 這一關不能用這台：換成它能用的第一台（神殿只有 iPhone 8）
   document.querySelectorAll('#batDevs .dchip').forEach(b => {
     const d = b.dataset.d, who = use[d], mine = busy && d === batDev;
     const coop = coopOn();
@@ -1713,18 +1762,18 @@ function paintDevChips() {
     b.querySelector('.usb').classList.toggle('on', ln.on);
     b.querySelector('small').textContent = other ? who + '中' : ln.tag;
     b.disabled = coop ? false : busy || other || !allowed;
-    b.title = !allowed ? '這關目前只能用主手機' : other ? `${who}正在用這台` : ln.tip;
+    b.title = !allowed ? `這關目前只能用 ${((selMeta() || {}).devices || ['main16pm']).map(x => DEV_NAME[x] || x).join('、')}` : other ? `${who}正在用這台` : ln.tip;
     b.setAttribute('aria-checked', d === batDev);
   });
   const acc = $('batAcc'), small = isEventSel() && !coopOn() && (batDev === 'iphone8' || batDev === 'iphonexs');
   acc.hidden = !small; acc.disabled = busy;
-  const accKey = JSON.stringify((st.accounts || []).map(a => [a.path, a.busy, a.rank]));
+  const accKey = JSON.stringify((st.accounts || []).map(a => [a.path, a.busy, a.rank, a.fruit_pending]));
   if (small && st.accounts && acc.dataset.key !== accKey && document.activeElement !== acc) {      // 正在選：先不重建
     const keep = acc.value || store.get('ms_bat_acc', 'best');
     acc.dataset.key = accKey;
     const top = st.accounts[0];
     acc.innerHTML = `<option value="best">階級最高${top ? `（${esc(top.name)}・${top.rank ?? '?'}）` : ''}</option>` +
-      st.accounts.map(a => `<option value="${esc(a.path)}"${a.busy ? ' disabled' : ''}>${esc(a.name)}${a.rank ? `・${a.rank}` : ''}${a.busy ? `（${esc(a.busy)}中）` : ''}</option>`).join('');
+      st.accounts.map(a => `<option value="${esc(a.path)}"${a.busy ? ' disabled' : ''}>${esc(a.name)}${a.rank ? `・${a.rank}` : ''}${a.busy ? `（${esc(a.busy)}中）` : a.fruit_pending ? '（果實還沒選完）' : ''}</option>`).join('');
     acc.value = [...acc.options].some(o => o.value === keep) ? keep : 'best';
   }
 }
@@ -1763,7 +1812,7 @@ function paintBattle() {
   document.body.classList.toggle('ev-sel', ev && tab === 'run');
   if (ev) paintEvHeader(); else paintHeader();
   paintModeNote(); paintReview();
-  paintCoop(); paintKeep(); paintEvPane(); paintTactics(); paintGuide(); paintAim(); evBoardSync();
+  paintCoop(); paintKeep(); paintEvPane(); paintTactics(); paintFruit(); paintGuide(); paintAim(); evBoardSync();
   if (libFor !== batStage) { libFor = batStage; renderLibrary(); }     // 只在換關卡時重畫（每次 poll 都重畫會打斷點擊）
 }
 let libFor = null;
@@ -1948,6 +1997,8 @@ function paintTactics() {
   const defs = [['寶箱+2', '這一關', it.chest !== false, '寶箱 +2（2100 徽章道具）', () => setAim({items: {chest: it.chest === false, hp10: it.hp10 === true}})],
                 ['HP−10%', '這一關', it.hp10 === true, '敵人 HP −10%（4200 徽章道具）', () => setAim({items: {chest: it.chest !== false, hp10: it.hp10 !== true}})],
                 ['體力罐', '全部', cfg.allow_stamina_cans !== false, '體力不足時用體力罐；不會用寶珠。關掉＝體力不夠就停', () => patch({allow_stamina_cans: cfg.allow_stamina_cans === false}).then(paintTactics)]];
+  const noCans = isTemple() && u.stamina_cans === false;      // 這一關自己寫不吃體力罐：全部共用的開關對它沒有用，不要擺在這裡
+  if (noCans) defs.pop();
   rebuild(box, [defs.map(d => d[2]), busy], () => defs.map(([label, scope, on, tip, fn]) => {
     const b = document.createElement('button'); b.type = 'button'; b.className = 'tog' + (on ? ' on' : ''); b.title = tip; b.disabled = busy;
     b.innerHTML = `${esc(label)}${scope === '這一關' ? '<small class="scope stage">這一關</small>' : ''}`; b.setAttribute('aria-pressed', on); b.onclick = fn;
@@ -1955,7 +2006,7 @@ function paintTactics() {
   }));
   const pauseHint = tacticsPausedEdit(ev) ? '暫停中可以調整，下一場生效（正在打的這場不變）。' : '';
   $('evPauseNote').textContent = pauseHint; $('evPauseNote').hidden = !pauseHint;
-  $('evTogNote').textContent = pauseHint + (coopOn() ? '道具只有房主生效。' : batDev === 'main16pm' ? '' : '道具只有主手機會調。');
+  $('evTogNote').textContent = pauseHint + (noCans ? '體力不夠就停，這一關不吃體力罐。' : '') + (coopOn() ? '道具只有房主生效。' : batDev === 'main16pm' ? '' : '道具只有主手機會調。');
   $('evTogNote').title = coopOn() ? '寶箱+2、HP−10% 僅房主生效：主手機、iPhone 8／XS 當房主會調（iPhone 8／XS 每個道具每場最多點 1 次）；iPad 當房主照遊戲裡現在的選擇；體力罐照上面的開關'
     : batDev === 'main16pm' ? '' : '其他台照遊戲裡現在的選擇';
   const ssKnown = coopOn() || ['main16pm', 'iphone8', 'iphonexs', 'ipad'].includes(batDev);
@@ -1970,6 +2021,186 @@ document.querySelectorAll('#aimSlots button').forEach(b => b.onclick = () => {
   else setAim({aim_slot: n});
 });
 document.querySelectorAll('#evSS button').forEach(b => b.onclick = () => setAim({ss: b.dataset.m}));
+/* ---------- 神殿關卡：想要的果實、TOP10、最近掉的（/api/fruit/state；規則在 ms/screens/fruit.py） ----------
+   改了馬上存（/api/fruit/wanted，只改選的那個帳號），fruitQ 排隊送出。腳本開始時讀一次，執行中不能改。
+   畫面不能被舊設定蓋回：fruitWait（每個帳號還沒存完的次數）不是 0 就不重讀；fruitAsk 是最後一次讀取，存檔或重讀會換掉它，舊的回應到了就丟。
+   fruitWas：哪個帳號是因為清空了組合才從「刷到就選」變成「只記錄」，加回果實要恢復。 */
+let fruitS = null, fruitEdit = -1, fruitQ = Promise.resolve(), fruitBad = false, fruitAsk = null, fruitT = 0, fruitTopBusy = false, fruitWas = '';
+const fruitWait = {};
+const isTemple = () => isEventSel() && (selMeta() || {}).source === 'temple' && !!(batState || {}).fruit;      // 伺服器還是舊版（沒有 fruit）就不顯示
+const fruitAcc = () => { const v = $('batAcc').value; return $('batAcc').hidden || !v || v === 'best' ? '' : v; };
+const fruitMine = () => fruitS && fruitS.ok && fruitS.account === fruitAcc() ? fruitS : null;      // 只用目前選的帳號的資料
+const fruitLocked = () => evRunning();
+const accName = acc => ((batState.accounts || []).find(a => a.path === acc) || {}).name || '';
+const FRUIT_KEEP_NOTE = '「沿用手機存檔」不能自動接著選：先自己在遊戲裡選完、回到主選單，再勾沿用開始。';      // farm_event.NameFirst.fruit_stop：核對暱稱之前看到果實頁一定停
+const GRADE_NAME = {L: '特級L 以上', EL: '只要特級EL'};
+async function fruitLoad(force) {
+  const acc = fruitAcc();
+  if (!isTemple() || !acc || fruitWait[acc]) return;       // 還在存：存完會重讀
+  if (!force && ((fruitAsk && fruitAsk.acc === acc) || (fruitS && fruitS.account === acc && Date.now() - fruitT < 3000))) return;
+  const ask = fruitAsk = {acc};
+  try {
+    const d = await (await fetch('/api/fruit/state?account=' + encodeURIComponent(acc))).json();
+    if (ask !== fruitAsk) return;      // 等的時候又改了設定、或重讀過：丟掉（換了帳號的，fruitMine 會擋）
+    if (!fruitS || fruitS.account !== d.account) fruitEdit = -1;
+    fruitS = d; fruitT = Date.now(); fruitBad = false;
+  } catch (e) { return; } finally { if (ask === fruitAsk) fruitAsk = null; }
+  paintFruit();
+}
+function fruitSave(delta) {
+  const S = fruitMine();
+  if (!S || !S.wanted || fruitLocked()) return;
+  const {rebind, ...change} = delta, acc = S.account, w = {...S.wanted, ...change};      // rebind：只有按「確認組合」才有，不留在設定裡
+  if (delta.mode) fruitWas = '';                         // 自己選的模式：照他的
+  if (!w.sets.length && w.mode === 'pick') { w.mode = 'observe'; fruitWas = acc; toast('沒有組合了，先改成「只記錄」；加回果實會恢復「刷到就選」', 4000); }
+  else if (w.sets.length && !S.wanted.sets.length && fruitWas === acc) { w.mode = 'pick'; fruitWas = ''; toast('恢復「刷到就選」', 3000); }
+  S.wanted = w; S.blocked = ''; fruitAsk = null; fruitWait[acc] = (fruitWait[acc] || 0) + 1; paintFruit();
+  fruitQ = fruitQ.then(async () => {
+    let d;
+    try { d = await post('/api/fruit/wanted', {account: acc, ...w, ...(rebind && {rebind})}); } catch (e) { d = {ok: false, msg: SEND_FAIL}; }
+    if (--fruitWait[acc]) return;              // 這個帳號後面還有更新的要送：看最後那一次的結果
+    if (d.ok) { fruitBad = false; fruitLoad(true); return; }
+    const here = acc === fruitAcc();
+    toast((here ? '' : accName(acc) + '：') + (d.msg || '沒有存成功'), 5000);
+    if (fruitS && fruitS.account === acc) fruitS = null;       // 沒存成功的內容不能留著（換了帳號又馬上換回來也一樣）
+    if (!here) return;
+    await fruitLoad(true);                     // 畫面換回真的存著的
+    fruitBad = true;
+  });
+}
+function fruitToggle(i, k) {
+  const S = fruitMine(); if (!S || !S.wanted) return;
+  const sets = S.wanted.sets.map(x => [...x]), cur = sets[i] || [];
+  if (cur.includes(k)) cur.splice(cur.indexOf(k), 1);
+  else if (cur.length >= S.options.set_max) { toast(`一組最多 ${S.options.set_max} 顆`); return; }
+  else cur.push(k);
+  if (i < sets.length) { sets[i] = cur; if (!cur.length) { sets.splice(i, 1); fruitEdit = -1; } } else if (cur.length) sets.push(cur);
+  if (cur.length && fruitHas(sets.filter((x, j) => j !== Math.min(i, sets.length - 1)), cur)) { toast('已經有一樣的組了，換一顆'); return; }
+  fruitSave({sets});
+}
+const fruitHas = (sets, s) => sets.some(x => x.length === s.length && x.every(k => s.includes(k)));
+function fruitAdd(s) {
+  const S = fruitMine(); if (!S || !S.wanted) return;
+  if (fruitHas(S.wanted.sets, s)) return;
+  if (S.wanted.sets.length >= S.options.sets_max) { toast(`最多 ${S.options.sets_max} 組，先清掉一組`); return; }
+  fruitEdit = -1; fruitSave({sets: [...S.wanted.sets, [...s]]});
+}
+async function fruitReadTop() {
+  const acc = fruitAcc();
+  if (fruitTopBusy) return;
+  if ((batState.fruit || {}).top10) {
+    try { await post('/api/fruit/top10/stop'); toast('停止中…（關遊戲、不存回）'); } catch (e) { toast(STOP_FAIL, 6000); }
+    return;
+  }
+  if (!acc) return;
+  fruitTopBusy = true; paintFruit();
+  try {
+    const d = await post('/api/fruit/top10/start', {device: batDev, account: acc});
+    toast(d.ok ? '開始讀 TOP10：會換成這個帳號，只看不打' : d.msg || '沒有開始', 4000);
+  } catch (e) { toast('連不上指揮艙，不確定有沒有開始，先看狀態', 5000); }
+  fruitTopBusy = false; await batPoll(); fruitLoad(true);
+}
+function mk(tag, cls, text, kids) { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; if (kids) e.append(...kids); return e; }
+function mkBtn(cls, text, fn, off, tip) { const b = mk('button', cls, text); b.type = 'button'; b.onclick = fn; b.disabled = !!off; b.title = tip || ''; return b; }
+function paintFruit() {
+  const on = isTemple();
+  $('fruitCard').hidden = $('fruitSeen').hidden = !on;
+  if (!on) return;
+  const acc = fruitAcc(), S = fruitMine(), W = S && S.wanted, busy = fruitLocked(), o = (S || {}).options || {};
+  if (!S) fruitLoad();
+  $('fruitWho').textContent = acc ? accName(acc) : '';
+  $('fruitMsg').textContent = !acc ? '先在上方選一個帳號；「階級最高」不能用，因為想要的果實跟著帳號存。' : !S ? '讀取中…'
+    : S.wanted_error ? `設定有問題，先不能改：${S.wanted_error}` : busy ? '執行中不能改；這一輪照開始時的設定。' : '';
+  const P = S && !busy && S.pending;       // 正在打的時候每一場都會先記、選完就清，不用提醒
+  $('fruitPend').hidden = !P;
+  const ph = !P ? '' : `<span class="hd"><b>果實還沒選完</b><small>${esc(P.time)}</small></span><span>${esc(P.why)}</span>` + (P.unreadable ? '' :
+    `<span>${P.problem ? `${esc(P.problem)}，不會自動選：請自己在遊戲裡選完、回到主選單，再清掉標記（python3 -m ms.screens.fruit --clear "${esc(acc)}"）。` : P.mode === 'pick' && W && W.mode !== 'pick' ? '上次是「刷到就選」：先把模式改回「刷到就選」再開始。' : '再開始一次神殿，會先接回去選完。'}沒選完之前，刷羈絆會跳過這個帳號。</span><span>${FRUIT_KEEP_NOTE}</span>`);
+  if ($('fruitPend').dataset.html !== ph) { $('fruitPend').innerHTML = ph; $('fruitPend').dataset.html = ph; }
+  $('fruitForm').hidden = !W;
+  if (W) {
+    document.querySelectorAll('#fruitMode button').forEach(b => {
+      const no = b.dataset.m === 'pick' && !W.sets.length;
+      b.classList.toggle('on', b.dataset.m === W.mode); b.setAttribute('aria-pressed', b.dataset.m === W.mode);
+      b.disabled = busy || no; b.title = no ? '先加一組想要的果實' : '';
+    });
+    $('fruitModeNote').textContent = W.mode === 'pick' ? '掉到想要的就換上' : W.sets.length ? '記下掉了什麼，一律留著原本的'
+      : fruitWas === acc ? '一律留著原本的；加回果實會恢復「刷到就選」' : '一律留著原本的；要自動選，先加一組';
+    rebuild($('fruitGrade'), [W.min_grade, busy], () => o.grades.map(g => { const b = mkBtn(g === W.min_grade ? 'on' : '', GRADE_NAME[g] || `特級${g}`, () => fruitSave({min_grade: g}), busy); b.setAttribute('aria-pressed', g === W.min_grade); return b; }));
+    $('fruitReplace').checked = W.allow_replace_top; $('fruitReplace').disabled = busy;
+    $('fruitReplaceNote').textContent = W.allow_replace_top ? '放不下時，不在組合裡的特級L、特級EL 會丟掉。' : '已裝備的特級L、特級EL 都留著；沒有空格就放不進去。';
+    if (busy) fruitEdit = -1;
+    rebuild($('fruitSets'), [S.account, W.sets, o, fruitEdit, busy], () => fruitSetRows(W, o, busy));
+    paintFruitBind(S, W, busy);
+    const slots = ((S.pages || [])[0] || {}).slots, big = Number.isInteger(slots) ? W.sets.filter(x => x.length > slots) : [];
+    const warn = S.blocked ? `照上次看到的果實，這樣刷不到：${S.blocked}。` : big.length ? `上次看到只有 ${slots} 格，${big.map(x => x.join('＋')).join('、')} 放不下。` : '';
+    $('fruitWarn').hidden = !warn; $('fruitWarn').className = 'lib-warn'; $('fruitWarn').textContent = warn;
+  }
+  paintFruitSeen(S, W, busy, acc);
+}
+function fruitSetRows(W, o, busy) {
+  const rows = [], n = W.sets.length;
+  for (let i = 0; i < Math.min(n + 1, o.sets_max); i++) {
+    const cur = W.sets[i] || [], open = fruitEdit === i;
+    if (!cur.length && busy) break;
+    const chips = mk('span', 'sk-chips', '', cur.map(k => mkBtn('on', k, () => fruitToggle(i, k), busy, '點一下拿掉')));
+    if (!cur.length) chips.append(mk('small', 'muted', open ? '點下面的果實加進來' : i ? '還可以再加一組' : '還沒有，選 1～' + o.set_max + ' 顆'));
+    const act = mkBtn('btn sm', open ? '收起' : cur.length ? '改' : '加一組', () => { fruitEdit = open ? -1 : i; paintFruit(); }, busy);
+    act.setAttribute('aria-expanded', open);
+    rows.push(mk('div', 'ev-row fr-set', '', [mk('span', 'lbl', `第 ${i + 1} 組`), chips, act]));
+    if (open) rows.push(mk('div', 'fr-pick', '', o.groups.map(([g, ks]) => mk('div', 'sk-slot', '', [mk('b', '', g), mk('span', 'sk-chips', '', ks.map(k => {
+      const no = (o.no_grade || []).includes(k), b = mkBtn(cur.includes(k) ? 'on' : '', g !== '其他' ? k.slice(g.length) : k, () => fruitToggle(i, k), busy || no || (!cur.includes(k) && cur.length >= o.set_max),
+        no ? '效果沒有數字，看不出等級，不能選' : k);
+      b.setAttribute('aria-pressed', cur.includes(k)); return b;
+    }))]))));
+  }
+  return rows;
+}
+/* 組合綁定給誰（隊伍＋第一位角色）：刷到就選會永久換掉那一隻的果實，所以 TOP10 換了角色時不自己改，要使用者看過組合再按確認 */
+function paintFruitBind(S, W, busy) {
+  const B = S.bind || {}, top = B.top, who = b => `${b.team} 第一位 ${b.leader}`, box = $('fruitBind'), ok = B.bound && !B.changed;
+  box.hidden = !W.sets.length; box.className = ok ? 'note' : 'lib-warn';
+  const text = ok ? `果實給 ${who(B.bound)}。出擊前會核對隊伍和頭像，不一樣就不打；同一種角色有兩隻時分不出來。`
+    : B.changed ? `這些組合是照 ${who(B.bound)} 選的，最近讀的 TOP10 是${top ? ' ' + who(top) : '另一隻'}，「刷到就選」先不能開始。` + (top ? '先看過組合，要改給這一隻再按確認；要照原本的，在遊戲裡換回去再讀一次。' : '請重新讀取 TOP10。')
+    : top ? `還沒確認這些果實要給誰，「刷到就選」先不能開始。最近讀的 TOP10 是 ${who(top)}。` : '還沒綁定隊伍和第一位角色，「刷到就選」先不能開始：' + (S.top10 ? '上次讀的缺隊伍或第一位的頭像，請再按一次「讀取 TOP10」。' : '請先按「讀取 TOP10」。');
+  rebuild(box, [S.account, B, busy, !!W.sets.length], () => [mk('span', '', text),
+    ...(!ok && top ? [mkBtn('btn sm', B.changed ? '確認組合，改給這一隻' : '確認組合，給這一隻', () => fruitSave({rebind: top.time}), busy)] : [])]);
+}
+/* 讀 TOP10 因為手機存檔停下來：這裡不能勾「沿用」（那個只管打關），所以要存回的話是先打一場 */
+function topStopHtml(L) {
+  const s = (L.stops || [])[0] || {};
+  return `<b>${esc(L.end)}</b>　<span class="bad">${esc(SAVE_STOP_TITLE[L.stop_code])}</span>${s.why ? `：${esc(s.why)}` : ''}。存檔沒有動。`
+    + (s.kind === 'keep' ? '要用手機上現在的隊伍：先勾「沿用手機存檔」打一場神殿，存回後再讀。' : esc((SAVE_HINT[s.kind] || SAVE_HINT.unsure)(s)));
+}
+function paintFruitSeen(S, W, busy, acc) {
+  const T = S && S.top10, R = (S && S.top10_run) || {}, going = !!(batState.fruit || {}).top10;
+  const btn = $('fruitTopBtn'), why = !acc ? '先選一個帳號' : busy ? '活動冒險在跑，等它結束' : S && !R.ready ? '讀取 TOP10 的程式還沒裝好' : S && S.pending ? '果實還沒選完，先跑神殿選完' : '';
+  const end = going || busy ? null : R.last;
+  btn.textContent = !going ? '讀取 TOP10' : R.stopping ? '停止中' : '停止讀取';
+  btn.disabled = going ? !!R.stopping : !S || !!why || fruitTopBusy; btn.title = going ? '關遊戲、不存回' : why || '換成這個帳號，打開隊伍第一位的角色頁讀 TOP10；只看不打';
+  const eh = !end ? '' : isSaveStop(end) ? topStopHtml(end) : endHead(end);
+  if ($('fruitTopEnd').dataset.html !== eh) { $('fruitTopEnd').innerHTML = eh; $('fruitTopEnd').dataset.html = eh; }
+  $('fruitTopNote').textContent = !acc ? '先選一個帳號。' : going ? (R.mine ? '正在讀這個帳號的 TOP10…' : '正在讀別的帳號的 TOP10…') : !S ? '' : S.top10_error ? S.top10_error
+    : !T ? '還沒讀取。' + (R.ready ? '' : '讀取的程式還沒裝好。') : `${T.team ? T.team + ' 第一位 ' : ''}${T.character ? T.character + '・' : ''}${T.time.slice(5, 16)} 讀的` + ((T.equipped || []).length ? `；現在裝著 ${T.equipped.join('、')}` : '') + (T.sets.length ? '；按「加入」放進想要的組合' : '；沒有認得的組合');
+  const sets = (W || {}).sets || [];
+  const top = [...((T || {}).sets || []), ...((T || {}).missing || []).map(rank => ({rank}))].sort((a, b) => (a.rank || 0) - (b.rank || 0));      // 讀不準的名次也列出來，後面的名次不往前移
+  rebuild($('fruitTop'), [acc, top, sets, busy, !!W], () => top.map(s => {
+    if (!s.kinds) return mk('div', 'gl top', '', [mk('span', '', String(s.rank)), mk('small', '', '讀不準')]);
+    const have = fruitHas(sets, s.kinds);
+    return mk('div', 'gl top', '', [mk('span', '', s.rank ? String(s.rank) : ''), mk('b', '', s.kinds.join('＋')),
+      mkBtn('btn sm', have ? '已加入' : '加入', () => fruitAdd(s.kinds), busy || !W || have || !s.ok, s.ok ? '' : '有認不得或不能選的果實')]);
+  }));
+  const pages = (S || {}).pages || [];
+  rebuild($('fruitPages'), [acc, pages], () => pages.length ? pages.map(p => {
+    const b = mk('div', '');
+    if (!p.drops.length) b.append(mk('b', '', '沒有掉果實'));
+    p.drops.forEach((d, i) => b.append(mk('b', d.top ? 'hit' : '', (i ? '、' : '') + d.text)));
+    if (p.other.length) b.append(mk('small', '', '分不出新舊：' + p.other.map(d => d.text).join('、')));
+    b.append(mk('small', '', (p.picked ? '選了：' : '留著：') + (p.kept.join('、') || '沒有')));
+    return mk('div', 'gl page', '', [mk('span', '', p.time), b]);
+  }) : [mk('p', 'note', acc ? '還沒有紀錄。' : '先選一個帳號。')]);
+}
+document.querySelectorAll('#fruitMode button').forEach(b => b.onclick = () => fruitSave({mode: b.dataset.m}));
+$('fruitReplace').onchange = e => fruitSave({allow_replace_top: e.target.checked});
 const AIM_NAME = {ally: '最近隊友', slot: '指定格', lucifer: '路西法優先', route: '自動選路線', combo: '撞兩個隊友', smart: '智慧戰術'};
 
 function paintGuide() {

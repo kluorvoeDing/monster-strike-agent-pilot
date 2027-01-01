@@ -163,7 +163,7 @@ class OrbWatch:
 SRC_NAMES = {"farm_bond.py": "刷羈絆", "farm_training.py": "訓練冒險", "gacha_signin.py": "簽到領獎",
              "hero_check.py": "英雄神殿檢查", "friend_links.py": "加好友", "rename_accounts.py": "改暱稱",
              "farm_373.py": "刷關", "farm_library.py": "刷關", "assist.py": "代打",
-             "farm_event.py": "活動冒險", "farm_coop.py": "活動連線"}
+             "farm_event.py": "活動冒險", "farm_coop.py": "活動連線", "fruit_top10.py": "讀取 TOP10"}
 
 
 def script_name() -> str:

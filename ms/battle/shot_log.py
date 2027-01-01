@@ -162,8 +162,9 @@ class Recorder:
     """一台裝置一場一個。fire() 在拉弓之前呼叫，observe() 每看到一張戰鬥畫面呼叫一次，close() 在這一場結束時呼叫。"""
 
     def __init__(self, dev: Any, stage: str, party: int, log: Any, images: bool = True,
-                 meta: Optional[Dict[str, Any]] = None) -> None:
-        """meta：這一場怎麼打的，寫進場次的開始紀錄（mode：auto 自動、semi 半自動、coop 連線；aim：打法）。驗證只收單人自動、指定打法的場次。"""
+                 meta: Optional[Dict[str, Any]] = None, late: Any = None) -> None:
+        """meta：這一場怎麼打的，寫進場次的開始紀錄（mode：auto 自動、semi 半自動、coop 連線；aim：打法）。驗證只收單人自動、指定打法的場次。
+        late：開打後才知道的欄位（神殿的隊伍，走到隊伍頁才讀到）。有給就等第一發（或這一場結束）才寫開始紀錄、那時再問一次；時間照樣是這一場開始的時間。"""
         self.dev, self.stage, self.party, self.log = dev, stage, party, log
         self.images = images                         # 刷羈絆一天上千發，只記數字不存圖（不然會把其他關卡的圖擠掉）
         self.run = time.strftime("%Y%m%d-%H%M%S")
@@ -176,7 +177,15 @@ class Recorder:
         self.films: List[str] = []
         self.gauge_ok_slots: set = set()             # 這一場看過聚能成功（FANTASTIC）的格：之後沒看到才算失敗（ms/battle/gauge.py）
         self.gauge_counts: Dict[str, int] = {}       # 這一場每一發的聚能結果（一發算一次；同一發重拉看最後的摘要）
-        self._safe(lambda: self._mark("start", party=party, **(meta or {})))
+        self._late, self._start = late, dict(meta or {}, party=party, **({"t": round(time.time(), 1)} if late else {}))
+        if not late:
+            self._safe(self._begin)
+
+    def _begin(self) -> None:
+        """寫開始紀錄（一場一次）。"""
+        if self._start is not None:
+            more, self._start = self._start, None
+            self._mark("start", **more, **(self._late() if self._late else {}))
 
     def _mark(self, ev: str, **more: Any) -> None:
         if not self.images:                          # 刷羈絆不記
@@ -251,6 +260,7 @@ class Recorder:
         self._safe(self._fire, me, p, q, ms, why, balls, turn, seen, sure, extra)
 
     def _fire(self, me, p, q, ms, why, balls, turn, seen, sure, extra) -> None:
+        self._begin()
         now = time.time()
         sure = sure and not self.blind_turn
         self.blind_turn = self.blind_turn or not sure
@@ -367,6 +377,7 @@ class Recorder:
         self._safe(self.flush)
         if self in _active:
             _active.remove(self)
+        self._safe(self._begin)
         self._safe(lambda: self._mark("end", n=self.n, result=result, films=self._film_state(), **more))
         self._safe(lambda: prune())
         if self.n:

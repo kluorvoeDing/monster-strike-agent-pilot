@@ -223,10 +223,12 @@ def play_stage(dev: Device, mem_acc: Dict[str, Any], my_name: str, *, screens: A
     turn 在「輪到的球換了」時才會變，所以舊回合的決定對不上號就不會被用到（出手前一定是剛看過畫面、還是同一顆球）。"""
     log_ = log_fn
     target = mem_acc.get("target") or {}
-    rec = shot_log.Recorder(dev, target.get("id") or "training", 1, log_,
+    team = lambda: {"team": str(target.get("team") or "").strip()}      # 關卡指定的隊伍（隊伍頁核對過才會出擊）
+    late = bool(mem_acc.get("team_late"))         # 神殿用當下選好的隊伍：走到隊伍頁才知道，開始紀錄等第一發才寫
+    rec = shot_log.Recorder(dev, target.get("id") or "training", 1, log_, late=team if late else None,
                             meta={"mode": "semi" if semi_fn else "auto", "aim": TC.normalize_aim(mem_acc.get("aim"))[0],
                                   "account": mem_acc.get("key") or "",        # 帳號：球型跟著帳號的隊伍走（compare_film 用）
-                                  "team": str(target.get("team") or "").strip()})   # 關卡指定的隊伍（隊伍頁核對過才會出擊）
+                                  **({} if late else team())})
     mem: Dict[str, Any] = {"tried": mem_acc.setdefault("tried", []), "acc": mem_acc,
                            "resume_risk": mem_acc.get("resume_risk", False),
                            "dev": dev.name}      # 底部分頁回主選單的點擊位置每台不同（S.home_tab／tab_bar）

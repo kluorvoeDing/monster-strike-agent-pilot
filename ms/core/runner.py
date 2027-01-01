@@ -68,7 +68,7 @@ def phone_reachable(name: str) -> bool:
     return r.stdout.strip() == "ok"
 
 
-SCRIPTS = ("farm_bond.py", "gacha_signin.py", "rename_accounts.py", "farm_training.py", "farm_event.py", "farm_coop.py")
+SCRIPTS = ("farm_bond.py", "gacha_signin.py", "rename_accounts.py", "farm_training.py", "farm_event.py", "farm_coop.py", "fruit_top10.py")
 
 
 def _ancestors() -> set:

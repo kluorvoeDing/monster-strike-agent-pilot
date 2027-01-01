@@ -19,10 +19,12 @@ import re
 from typing import Any, Dict, List, Optional
 
 from ms.screens import common as S
+from ms.screens import fruit as FR
 from ms.battle import tactics as TC
 from ms.battle import skills as SK
 from ms.battle import ss_mode as SSMODE
 from ms.core.safety import is_continue_or_purchase
+from ms.core import team_snap as TS
 from ms.screens import training as T
 from ms.screens.common import Item, Action, find, has, norm, ok_button, stop, tap, wait
 
@@ -41,7 +43,7 @@ STAGES_DIR = os.path.join(HERE, "stages")
 AIM_MODES = TC.AIMS
 ROUTE_FOCUS = ("enemy", "balance", "ally")
 BALL_KINDS = ("pierce", "bounce", "")       # 貫通／反射／還不知道
-SOURCES = ("event", "library_sweep")       # nav.source：活動冒險清單／追憶書庫掃蕩（library_screens）
+SOURCES = ("event", "library_sweep", "temple")       # nav.source：活動冒險清單／追憶書庫掃蕩（library_screens）／英雄神殿（本檔 temple_step）
 
 
 def _config() -> Dict[str, Any]:
@@ -74,6 +76,8 @@ def load_stage(sid: str) -> Optional[Dict[str, Any]]:
         return None
     if source == "event" and (not nav.get("list_kw") or not nav.get("title_kw")):
         return None
+    if source == "temple" and (not nav.get("temple") or not nav.get("room")):
+        return None
     aim, aim_note = TC.normalize_aim(d.get("aim"))          # 輪流角度已移除；不合法的改成最近隊友並說明，不會默默改掉
     out = dict(id=sid, name=d.get("quest_name") or sid, list_kw=tuple(nav.get("list_kw") or ()), title_kw=nav.get("title_kw") or "",
                difficulty=d.get("difficulty") or "究極", source=source, scenario=d.get("scenario") or "farm",
@@ -99,6 +103,11 @@ def load_stage(sid: str) -> Optional[Dict[str, Any]]:
     it = d.get("items") if isinstance(d.get("items"), dict) else {}
     out["items"] = {"chest": it.get("chest") is not False, "hp10": it.get("hp10") is True}   # 寶箱+2 預設開（和舊腳本一樣）、HP−10% 預設關
     out["stamina_cans"] = _config().get("allow_stamina_cans") is not False                    # 指揮艙的「體力罐」開關（全部關卡共用）
+    if d.get("stamina_cans") is False:
+        out["stamina_cans"] = False           # 這一關自己寫不吃體力罐（只能關，不能蓋過指揮艙的關）
+    if source == "temple":
+        # nav.temple 神殿名（清單上的字、幫手／隊伍頁標題）、nav.room 房間名（清單上的列、標題下一行）：is_target_page 兩個都會核對
+        out.update(temple=str(nav["temple"]), room=str(nav["room"]), list_kw=(str(nav["temple"]),), title_kw=str(nav["temple"]), difficulty=str(nav["room"]))
     if source == "library_sweep":
         # 書庫的陷阱設定沿用指揮艙「追憶書庫」卡片寫進 config.json 的三個鍵（每一場重讀，改了下一場生效）；
         # 關卡檔 nav 有寫 filter_traps／allow_traps／check_traps 的鍵就用關卡檔的（逐鍵看「有沒有寫」，check_traps: false 也算），
@@ -849,3 +858,311 @@ def step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Action:
         return tap(S.home_tab(items, mem, (0.09, 0.97)), "過關後停在其他選單頁：回主選單")
     # 主選單、選擇遊玩類型、戰鬥、結算、各種彈窗：和訓練冒險相同
     return T.step(screen, items, mem)
+
+
+# ---------- 英雄神殿（nav.source＝temple；2027-01-01 iPhone 8 A11 實機畫面 tools/fixtures/temple/live0101） ----------
+# 冒險分類「英雄神殿」→ 神殿清單（點神殿名展開）→ 房間（時之間）→ 單人 → 幫手 → 隊伍頁 → 戰鬥 → 結算 → 選果實（ms/screens/fruit.py）→ 選單。
+# 畫面名 temple_list／temple_excl 只有 Temple 這個轉接物件會回（farm_event 遇到神殿關卡才用它）；classify() 照舊回 menu_other，連線、書庫不受影響。
+TEMPLE_GRID_Y = (0.33, 0.90)      # 冒險分類格子的字；上面 y 0.17～0.28 是輪播廣告，也會寫「英雄神殿…」
+TEMPLE_LIST_Y = (0.27, 0.86)
+TEMPLE_NAME = re.compile(r".{2}神殿")
+TEMPLE_TAPS = 3
+EXCL_OPEN_MAX, EXCL_LOOKS, EXCL_SCROLLS = 2, 12, 3
+
+
+def temple_screen(items: List[Item]) -> str:
+    """classify() 回 menu_other 時再細分：temple_excl（出現一覽）／temple_list（神殿清單）／原樣。說明視窗（何謂英雄神殿）標題被蓋住，不算清單。"""
+    if FR.is_exclusion(items):
+        return "temple_excl"
+    title = any(_bare(i["text"]) == "英雄神殿" and 0.15 <= i["y"] <= 0.21 and i["x"] < 0.45 for i in items)
+    return "temple_list" if title and not any("何謂英雄神殿" in norm(i["text"]) for i in items) else "menu_other"
+
+
+def temple_labels(items: List[Item]) -> List[Item]:
+    """清單上的神殿名（整段剛好是「○○神殿」、靠左；橫幅「光明神殿 特級L之園」、廣告都不是）。"""
+    return [i for i in items if TEMPLE_LIST_Y[0] <= i["y"] <= TEMPLE_LIST_Y[1] and i["x"] < 0.30 and TEMPLE_NAME.fullmatch(norm(i["text"]))]
+
+
+def temple_room(items: List[Item], tgt: Dict[str, Any]) -> Optional[Item]:
+    """展開後的房間列：字和設定的房間名一樣、下面有「消耗」，而且往上第一個神殿名就是目標神殿（別的神殿也有時之間）。"""
+    for r in items:
+        if r["x"] > 0.35 or not TEMPLE_LIST_Y[0] <= r["y"] <= TEMPLE_LIST_Y[1] or diff_key(r["text"]) != diff_key(tgt["room"]):
+            continue
+        if not any("消耗" in norm(c["text"]) and 0.015 <= c["y"] - r["y"] <= 0.05 and c["x"] < 0.35 for c in items):
+            continue
+        above = [t for t in temple_labels(items) if t["y"] < r["y"]]
+        if above and norm(max(above, key=lambda t: t["y"])["text"]) == norm(tgt["temple"]):
+            return r
+    return None
+
+
+def exclusion_switch(items: List[Item]) -> str:
+    """右上「轉出設定」開關的字：ON／OFF／""（讀不到）。只看，絕不點。"""
+    return next((norm(i["text"]).upper() for i in items if norm(i["text"]).upper() in ("ON", "OFF") and i["x"] > 0.85 and 0.15 <= i["y"] <= 0.22), "")
+
+
+def _excl_need(mem: Dict[str, Any]) -> bool:
+    pol = mem["acc"].get("fruit_policy") or {}
+    return pol.get("mode") == "pick" and bool((pol.get("wanted") or {}).get("sets")) and not pol.get("excl_done")
+
+
+def temple_list_step(items: List[Item], mem: Dict[str, Any], tgt: Dict[str, Any]) -> Action:
+    room = temple_room(items, tgt)
+    labels = temple_labels(items)
+    key = (tuple((norm(i["text"]), round(i["y"], 2)) for i in labels), round(room["y"], 2) if room else None)
+    prev, mem["temple_key"] = mem.get("temple_key"), key
+    if key != prev or not labels:
+        n = mem["temple_unstable"] = mem.get("temple_unstable", 0) + 1
+        return wait("英雄神殿：等清單停穩") if n <= 15 else stop("英雄神殿：清單一直停不穩或讀不到神殿名")
+    mem.pop("temple_unstable", None)
+    if room:
+        if _excl_need(mem):
+            # 一般神殿「轉出設定」ON：已經出現過又沒吃的果實不會再掉。想要的已經被排除就不用刷。原生神殿展開後是 OFF，直接跳過
+            sw = exclusion_switch(items)
+            if not sw:
+                n = mem["excl_sw"] = mem.get("excl_sw", 0) + 1
+                return wait("英雄神殿：等「轉出設定」ON／OFF 的字") if n < 6 else stop("英雄神殿：讀不到「轉出設定」是 ON 還是 OFF，不知道想要的果實還會不會出現")
+            if sw == "ON":
+                c = next((i for i in items if re.fullmatch(r"\d{1,2}/96", norm(i["text"])) and i["y"] < 0.22), None)
+                n = mem["excl_open"] = mem.get("excl_open", 0) + 1
+                if not c or n > EXCL_OPEN_MAX:
+                    return stop("英雄神殿：打不開「出現一覽」，不知道想要的果實還會不會出現")
+                return tap(c, f"英雄神殿：轉出設定是 ON，打開「出現一覽」看想要的果實還會不會出現（{c['text']}；不點重置）")
+            mem["acc"]["fruit_policy"]["excl_done"] = "OFF"
+        n = mem["room_taps"] = mem.get("room_taps", 0) + 1
+        if n > TEMPLE_TAPS:
+            return stop(f"英雄神殿：點了 {TEMPLE_TAPS} 次「{tgt['room']}」都沒進去")
+        return tap(room, f"{tgt['temple']}：{tgt['room']}（第 {n} 次）")
+    hall = next((i for i in labels if norm(i["text"]) == norm(tgt["temple"])), None)
+    if hall:
+        # 剛點過：展開動畫中先多看幾張，馬上再點會收起來
+        if mem.get("hall_open") and mem.get("hall_looks", 0) < OPEN_LOOKS:
+            mem["hall_looks"] = mem.get("hall_looks", 0) + 1
+            return wait(f"英雄神殿：等「{tgt['temple']}」展開")
+        n = mem["hall_taps"] = mem.get("hall_taps", 0) + 1
+        if n > TEMPLE_TAPS:
+            return stop(f"英雄神殿：點了 {TEMPLE_TAPS} 次「{tgt['temple']}」都沒看到「{tgt['room']}」")
+        mem["hall_open"], mem["hall_looks"] = True, 0
+        mem.pop("temple_key", None)
+        return tap(hall, f"英雄神殿：展開「{tgt['temple']}」（第 {n} 次）")
+    down, up = mem.get("temple_down", 0), mem.get("temple_up", 0)
+    mem.pop("temple_key", None)
+    if down < SCROLL_DOWN_MAX:
+        mem["temple_down"] = down + 1
+        return swipe(0.5, 0.75, 0.5, 0.45, f"英雄神殿：畫面上沒有「{tgt['temple']}」，往下捲（第 {down + 1} 次）", 600)
+    if up < SCROLL_UP_MAX:
+        mem["temple_up"] = up + 1
+        return swipe(0.5, 0.45, 0.5, 0.75, f"英雄神殿：畫面上沒有「{tgt['temple']}」，往上捲（第 {up + 1} 次）", 600)
+    return stop(f"英雄神殿：清單上找不到「{tgt['temple']}」")
+
+
+def temple_excl_step(items: List[Item], mem: Dict[str, Any]) -> Action:
+    """「出現一覽」：看完整張表就按「關閉」。絕不點旁邊的「重置」。"""
+    close = next((i for i in items if _bare(i["text"]) == "關閉" and i["x"] < 0.4 and i["y"] > 0.80), None)
+    pol = mem["acc"].get("fruit_policy") or {}
+    if not _excl_need(mem):
+        n = mem["excl_close"] = mem.get("excl_close", 0) + 1
+        if n > 8:
+            return stop("出現一覽：關不掉")
+        return tap(close, "出現一覽：關閉") if close else wait("出現一覽：等「關閉」")
+    n = mem["excl_looks"] = mem.get("excl_looks", 0) + 1
+    if n > EXCL_LOOKS:
+        return stop("出現一覽：表一直讀不完整，不知道想要的果實還會不會出現")
+    pix = FR.pix_of(pol)
+    if pix is None:
+        return wait("出現一覽：等截圖")
+    table = pol.setdefault("excl", {})
+    for k, v in FR.parse_exclusion(items, pix).items():
+        old = table.get(k) or {}
+        table[k] = {g: v[g] if v[g] is not None else old.get(g) for g in v}
+    cells = [x for v in table.values() for x in v.values()]
+    if len(table) < len(FR.KINDS) or None in cells:
+        s = mem.get("excl_scroll", 0)
+        if n % 2 == 1 or s >= EXCL_SCROLLS:
+            return wait("出現一覽：再看一張")
+        mem["excl_scroll"] = s + 1
+        return swipe(0.5, 0.76, 0.5, 0.40, f"出現一覽：往下捲（第 {s + 1} 次）", 600)
+    gone = FR.exclusion_counter(items)
+    if gone is not None and sum(c is False for c in cells) != gone:
+        pol.pop("excl", None)
+        return wait(f"出現一覽：暗的格數和計數 {gone}/96 對不上，重讀")
+    pol["excl_done"] = "ON"
+    out = FR.excluded_targets(table, pol["wanted"])
+    if out:
+        return stop(f"轉出設定是 ON，想要的 {'、'.join(out)} 的特級L 已經排除、不會再出現：不刷。要先在遊戲裡吃下別的新果實（會自動重置）或自己按重置")
+    return wait("出現一覽：想要的都還會出現，等下一張按關閉")
+
+
+def temple_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Action:
+    """神殿關卡的 step。畫面名用 Temple.classify 回的。前後各看一次「果實還沒選完」的標記要記、要升級還是要清（fruit.py）。"""
+    FR.note_screen(screen, mem)
+    act = _fade_step(screen, items, mem) or _temple_step(screen, items, mem)
+    act = FR.note_action(screen, items, _finish_step(screen, items, mem, act), mem)
+    pol = mem["acc"].get("fruit_policy")
+    if pol and screen == "resume_quest" and act["kind"] == "tap" and mem.get("battled"):
+        _keep_team(mem["acc"]["target"], pol, (pol.get("st") or {}).get("team") or "")     # 接回去的那一場用哪一隊：照標記（球型、之後每場核對）
+    return act
+
+
+NAME_LOOKS, NAME_TAP_EVERY = 12, 4
+
+
+def _name_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Optional[Action]:
+    """要結束了還沒核對過暱稱（沒核對就不存回）：回主選單讓主迴圈核對（play_stage，核對標準不變）。核對過、或試完還是讀不到回 None（照舊不存回）。"""
+    if mem["acc"].get("name_ok") is not False:
+        return None
+    k = "name_looks" if screen == "home" else "name_away"
+    n = mem[k] = mem.get(k, 0) + 1
+    if n > NAME_LOOKS:
+        return None
+    if screen != "home" and n % NAME_TAP_EVERY == 1 and find(items, "主選單", y0=0.90):
+        return tap(S.home_tab(items, mem), "打完了，還沒核對暱稱：回主選單核對暱稱")
+    return wait("打完了：等主選單的暱稱核對無誤")
+
+
+def _finish_step(screen: str, items: List[Item], mem: Dict[str, Any], act: Action) -> Action:
+    """要回 done 之前：選單要停穩（過關後可能先閃一張選單，果實頁才出現），暱稱要核對過。停在其他選單頁要點「主選單」之前也先多看幾張。"""
+    pol = mem["acc"].get("fruit_policy")
+    if screen != "menu_other":
+        mem.pop("other_n", None)
+    elif pol and act["kind"] == "tap" and mem.get("cleared") and not (pol.get("st") or {}).get("completed") and not ok_button(items):
+        mem["other_n"] = mem.get("other_n", 0) + 1
+        if mem["other_n"] <= FR.MENU_OTHER_LOOKS:
+            return wait("過關後的其他選單頁：再看幾張，果實頁可能正要出現")
+    if act["kind"] != "done" or not pol:
+        return act
+    if mem.get("cleared") and not (pol.get("st") or {}).get("completed") and not FR.menu_settled(pol):
+        return wait("過關後回到選單：再看幾張，確定果實頁不會再出現")
+    return _name_step(screen, items, mem) or act
+
+
+def _fade_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Optional[Action]:
+    """認不出／空白的畫面、而且果實頁可能正要出現（過關後、按完「再度執行」之後、或已經看過果實頁）：只等不點。training 的「點畫面跳過」(0.5, 0.80)
+    是果實第 6 列、「開場動畫」(0.5, 0.55) 也在果實清單上。過關後、還沒看過果實頁時，只有亮的、有字、而且不是果實頁的字（真的動畫，
+    temple/live0101_run/egg_anim「超級稀有」）才點。等太久就停，標記留著。不歸這裡管的畫面回 None。"""
+    pol = mem["acc"].get("fruit_policy")
+    st = (pol or {}).get("st") or {}
+    words = FR.fruit_words(items)
+    near = bool(st.get("seen")) or st.get("at") == "fruit" or words
+    if not pol or screen not in ("unknown", "blank") or not (near or mem.get("cleared")):
+        for k in ("fade_unknown", "fade_blank", "bright_n"):
+            mem.pop(k, None)
+        return None
+    if not near and screen == "unknown" and any(i["y"] >= 0.03 for i in items):
+        pix = FR.pix_of(pol)
+        if pix is not None and not FR.dark(pix):
+            mem.pop("fade_unknown", None)
+            mem.pop("fade_blank", None)
+            n = mem["bright_n"] = mem.get("bright_n", 0) + 1
+            return wait("結算後的動畫：等一下") if n % 2 else tap((0.5, 0.80), "結算後的動畫（運極達成等）：點畫面跳過")
+    mem.pop("bright_n", None)
+    n = mem["fade_" + screen] = mem.get("fade_" + screen, 0) + 1
+    if n > FR.FADE_LOOKS[screen]:
+        return FR._stop("等果實頁（或選單）出現等太久，畫面一直認不出", noted=bool(st.get("at")))
+    return wait("過場：果實頁可能正要出現，只等不點")
+
+
+FACE_LOOKS = 8             # 第一位的頭像最多看幾張（頭像會閃、剛進來還在滑）
+
+
+def _keep_team(tgt: Dict[str, Any], pol: Dict[str, Any], team: str) -> None:
+    """這一場用哪一隊：記進 target（球型、出手紀錄、team_check 用）和這一輪共用的 pol["lock"]（farm_event 每場重讀關卡檔後再放回去）。"""
+    if team and not tgt.get("team"):
+        tgt["team"] = team
+    if tgt.get("team"):
+        pol.get("lock", {}).setdefault("team", tgt["team"])
+
+
+def temple_team(items: List[Item], mem: Dict[str, Any]) -> Optional[Action]:
+    """神殿用使用者當下選好的隊伍（關卡檔 team 空白）：連續兩張讀到同一隊就記下來，這一輪之後每場都要是這一隊（team_check 核對）。
+    選取模式：隊伍和第一位的頭像都要和想要的組合綁定的一樣，不然果實會給到別的角色。可以往下走回 None。"""
+    acc = mem["acc"]
+    tgt, pol, shown = acc["target"], acc.get("fruit_policy") or {}, FR.canon_team(team_name(items))
+    if not tgt.get("team"):
+        prev, mem["team_read"] = mem.get("team_read"), shown
+        if not shown or shown != prev:
+            n = mem["team_reads"] = mem.get("team_reads", 0) + 1
+            return wait("選擇隊伍：讀現在是哪一隊") if n < 8 else stop("選擇隊伍：讀不到現在是哪一隊，不出擊")
+    elif not team_matches(shown, tgt["team"]):
+        return None                # 接著的 team_check 會再看一張、停
+    pick, want = pol.get("mode") == "pick", pol.get("wanted") or {}
+    if pick and not FR.bound(want):
+        return stop(f"選擇隊伍：想要的果實還沒有綁定隊伍和第一位角色，不出擊。{FR.READ_TOP10}")
+    if pick and not team_matches(shown, want["team"]):
+        return stop(f"選擇隊伍：現在是「{shown}」，想要的果實是照{FR.who(want)} 設定的，不出擊。請換回那一隊，或重新讀取 TOP10、確認組合")
+    face = TS.face(pol["png"](), pol.get("rect") or (0, 0, 1, 1), items) if pol.get("png") else ""
+    if pick and not TS.same_face(face, want["face"]):
+        n = mem["face_bad"] = mem.get("face_bad", 0) + 1
+        return wait("選擇隊伍：核對第一位的頭像") if n < FACE_LOOKS else \
+            stop(f"選擇隊伍：「{shown}」第一位和讀 TOP10 時的 {want['leader']} 看起來不是同一隻，不出擊。請換回來，或重新讀取 TOP10、確認組合")
+    mem.pop("face_bad", None)
+    _keep_team(tgt, pol, shown)
+    pol["now"] = {"team": tgt["team"], "face": face}          # 出擊時寫進「果實還沒選完」的標記（FR.note_action）
+    return None
+
+
+def _temple_step(screen: str, items: List[Item], mem: Dict[str, Any]) -> Action:
+    acc, tgt = mem["acc"], mem["acc"]["target"]
+    pol = acc.get("fruit_policy")
+    if pol and not mem.get("battled") and (pol.get("st") or {}).get("completed"):
+        # 登入時補選上次沒選完的果實：選完了。已經達成或不可能達成就不用開打，其他的繼續打這一場（重新記這一場的果實）
+        if screen in FR.MENU:
+            got = FR.outcome(pol)
+            a = _name_step(screen, items, mem) if got["goal"] or got["blocked"] else None
+            if a:
+                return a           # 不開打就要存回：先讓主迴圈核對主選單的暱稱
+            pol["resumed"], pol["st"] = got, {}
+            if got["goal"] or got["blocked"]:
+                pol["no_battle"] = True
+                return {"kind": "done", "why": "補選完上次的果實，不用再打"}
+    if pol and not mem.get("battled") and screen in FR.MENU and (pol.get("st") or {}).get("phase") == "confirmed":
+        if not pol["st"].get("restart"):
+            return wait("補選上次的果實：已確認，再看幾張主選單")       # 停穩就算走完（FR.note_screen）
+        return stop("補選上次的果實：按完確認又跳資料處理（或遊戲重開），不知道有沒有選成，不開打")
+    if pol and FR.resume_prompt(screen, items):          # 接著就是果實頁
+        bad = FR.note_prompt(mem)
+        if bad:
+            return stop(f"英雄果實的資料處理：「果實還沒選完」記不下來（{bad}），不點")
+        b = ok_button(items)
+        n = mem["fruit_again"] = mem.get("fruit_again", 0) + 1
+        if n > 4:
+            return stop("英雄果實的資料處理：按了 OK 還是一直跳出來")
+        return tap(b, "上次的英雄果實還沒選完：OK，接著選") if b else wait("英雄果實的資料處理：等 OK")
+    if screen in ("temple_list", "temple_excl"):
+        if mem.get("defeated") and not mem.get("cleared"):
+            return {"kind": "lost", "why": "打輸了，已撤退回選單（沒吃奇蹟罐、沒接關）"}
+        if mem.get("cleared"):
+            return {"kind": "done", "why": f"{tgt['name']} 打完回到選單"}
+        return temple_list_step(items, mem, tgt) if screen == "temple_list" else temple_excl_step(items, mem)
+    if screen == "quest_grid" and not mem.get("cleared") and not mem.get("defeated"):
+        lab = next((i for i in items if norm(i["text"]) == "英雄神殿" and TEMPLE_GRID_Y[0] <= i["y"] <= TEMPLE_GRID_Y[1]), None)
+        if not lab:
+            n = mem["grid_nolabel"] = mem.get("grid_nolabel", 0) + 1
+            return wait("冒險分類：等「英雄神殿」") if n < 4 else stop("冒險分類找不到「英雄神殿」")
+        key = (round(lab["x"], 2), round(lab["y"], 2))
+        prev, mem["grid_key"] = mem.get("grid_key"), key
+        if key != prev:
+            return wait("冒險分類：等畫面停穩")
+        n = mem["hero_taps"] = mem.get("hero_taps", 0) + 1
+        if n > TEMPLE_TAPS:
+            return stop(f"冒險分類：點了 {TEMPLE_TAPS} 次英雄神殿都沒進去")
+        return tap(lab, f"冒險分類：英雄神殿（第 {n} 次）")
+    if screen == "team" and not mem.get("cleared") and not mem.get("defeated") and is_target_page(items, tgt):
+        a = temple_team(items, mem)
+        if a:
+            return a
+    return step(screen, items, mem)
+
+
+class Temple:
+    """play_stage 用的畫面模組（classify／step），神殿關卡才用；其他名稱照舊從這個模組拿。"""
+
+    @staticmethod
+    def classify(items: List[Item]) -> str:
+        base = classify(items)
+        return temple_screen(items) if base == "menu_other" else base
+
+    step = staticmethod(temple_step)
+
+
+TEMPLE = Temple()

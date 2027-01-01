@@ -227,7 +227,7 @@ def test_proc_snapshot_lists_once_per_read():
         W.bond_running(), W.bond_running()
         assert len(calls) == n + 2, "出錯的請求也要把清單丟掉"
     src = open(W.__file__, encoding="utf-8").read()
-    assert src.count("with proc_snapshot():") == 2 and "with proc_snapshot():" not in src[src.index("    def do_POST("):], "只能包讀取端點"
+    assert src.count("with proc_snapshot():") == 3 and "with proc_snapshot():" not in src[src.index("    def do_POST("):], "只能包讀取端點"
 
 
 def _log_day():
@@ -1497,16 +1497,17 @@ def test_script_patterns():
     B = W.BASE_DIR
     assert " " in B, "專案路徑有空格，才測得到"
     pats = {"bond": W.BOND_PATTERN, "event": W.EVENT_PATTERN, "training": W.TRAINING_PATTERN, "gacha": W.GACHA_PATTERN, "hero": W.HERO_PATTERN,
-            "assist": W.ASSIST_PATTERN, "farm": W.FARM_PATTERN}
+            "assist": W.ASSIST_PATTERN, "farm": W.FARM_PATTERN, "top10": W.TOP10_PATTERN}
     hit = lambda line: [k for k, pat in pats.items() if re.fullmatch(pat, line, re.S)]
     acc = "--account 1 M-gM->M-^HM-gM-5M-^FM-dM-8M-;M-eM^JM^[/A28 (010160767)"         # ps 把中文寫成 M- 碼；設定成 UTF-8 時是原字
     real = {"bond": ["farm_bond.py", "farm_bond.py --once", "farm_bond.py --no-cool", "farm_bond.py --once --no-cool"],
             "event": ["farm_event.py --device ipad --plan maou:2", f"farm_event.py --device iphone8 --plan maou:2 {acc} --semi --keep-phone-save",
-                      f"farm_event.py --device iphone8 --plan maou:2 --account {A28}",
+                      f"farm_event.py --device iphone8 --plan maou:2 --account {A28}", f"farm_event.py --fruit-mode pick --plan temple_gensei:2 --account {A28}",
                       f"farm_coop.py --plan maou:1 --host ipad --accounts iphone8={A28},iphonexs={A01} --no-main"],
             "training": ["farm_training.py", "farm_training.py --devices ipad,iphone8 --once --ss-mode stage2", "farm_training.py --max 3"],
             "gacha": ["gacha_signin.py --phones iphone8 --no-draw", "gacha_signin.py"], "hero": ["hero_check.py --recheck", "hero_check.py --only A 01"],
-            "assist": ["assist.py", "assist.py --in-battle"], "farm": ["farm_373.py 3", "farm_library.py", "farm_zen.py 10"]}
+            "assist": ["assist.py", "assist.py --in-battle"], "farm": ["farm_373.py 3", "farm_library.py", "farm_zen.py 10"],
+            "top10": [f"fruit_top10.py --device iphone8 --account {A28}"]}
     for kind, lines in real.items():
         for ln in lines:
             for head in (f"{PY} {B}/", f"{PY} -u {B}/", f"{PY} ", f"{PY} -u ", "/usr/local/bin/python3 " + B + "/", "python3 ./", "python3.14 games/monster-strike/"):

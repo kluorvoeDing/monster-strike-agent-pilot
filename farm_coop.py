@@ -1150,6 +1150,12 @@ def small_worker(dev: Any, account: str, role: str, schedule: List[str], opts: D
         if state["given"]:
             return None
         state["given"] = True
+        bad = FE.FR.pending_text(account)        # 啟動時看過一次；等帳號鎖的時候可能才被刷神殿記上
+        if bad:
+            log(f"[{dev.name}] 不登入：{bad}")
+            R.note_end(dev.name, "英雄果實還沒選完，不登入")
+            set_status(dev.name, "英雄果實還沒選完，不登入", code="stop")
+            return None
         return {"path": account, "name": NAMES[dev.name]}
 
     def release(rec: Dict[str, Any], ok: bool) -> None:
@@ -1243,6 +1249,9 @@ def main() -> None:
         if E.STAGES[sid]["source"] != "event":
             raise SystemExit(f"{E.STAGES[sid]['name']} 不是活動冒險，不能多台連線")
     accounts = parse_accounts(args[args.index("--accounts") + 1] if "--accounts" in args else "")
+    bad = next((t for t in map(FE.FR.pending_text, accounts.values()) if t), "")
+    if bad:
+        raise SystemExit(f"{bad}。沒有啟動")
     opts = {"host": host, "dry": "--dry" in args}
     if opts["dry"]:
         plan = [(plan[0][0], 1)]

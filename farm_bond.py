@@ -44,6 +44,7 @@ import tactics as TC  # noqa: E402
 import orb_ledger  # noqa: E402
 import account_runner as R  # noqa: E402   結束註記、離開紀錄（和其他小帳腳本同一套）
 from ms.core import cli as CLI  # noqa: E402
+from ms.screens import fruit as FR  # noqa: E402   英雄果實還沒選完的帳號不刷
 from bond_devices import open_device, Device, MSCTL_DIR, TEAM_NAME_Y  # noqa: E402
 from ms.battle.loop import AIM_FRESH_S, deck_slot, elim_used, pos_note, real_seen  # noqa: E402
 from ms.battle import aim_probe as AP  # noqa: E402   找不到自己的球：拉弓看箭頭
@@ -1015,9 +1016,24 @@ def guarded(fn):
     return run
 
 
+FRUIT_TOLD: set = set()       # 已經寫過日誌的「英雄果實還沒選完」帳號
+
+
+def fruit_pending(path: str) -> bool:
+    """刷神殿停在果實頁的帳號（fruit_pending_status.json）：一登入就會跳出果實頁，刷羈絆會照「依照原樣」按掉，掉到的果實就沒了，所以跳過。
+    標記檔讀不出來時每個帳號都跳過。只由刷神殿走完流程、或使用者用 ms.screens.fruit --clear 清掉。"""
+    rec = FR.pending_get(path)
+    if rec and path not in FRUIT_TOLD:
+        FRUIT_TOLD.add(path)
+        log(f"跳過 {path}：英雄果實還沒選完（{rec.get('why')}）。先用刷神殿接著選完，或自己在遊戲裡選好之後執行 python3 -m ms.screens.fruit --clear \"{path}\"")
+        if rec.get("unreadable"):          # 每個帳號都不刷：要寫進最後一行（指揮艙看得到）。一般的跳過不算停止，只寫日誌
+            R.note_end("刷羈絆", "英雄果實標記檔讀不出來，全部先不刷")
+    return bool(rec)
+
+
 def claimable(group: Any, limit: int) -> List[Dict[str, Any]]:
     """現在還可以領的帳號，照刷的順序（呼叫時要拿著 _claim_lock）。"""
-    todo = accounts_todo(group)
+    todo = [r for r in accounts_todo(group) if not fruit_pending(r["path"])]
     if limit > 0:
         # 名額固定給清單最前面的帳號（已經開始的優先），第二台從尾端拿也不會超出這幾個
         keep = [r for r in todo if r["path"] in STARTED]

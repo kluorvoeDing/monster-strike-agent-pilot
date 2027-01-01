@@ -50,6 +50,7 @@ from ms.battle.loop import (  # noqa: E402,F401   共用戰鬥 helper（2026-12-
 from ms.battle import loop as _loop  # noqa: E402   單人主迴圈本體（2026-12-07 搬出）
 from ms.battle import ss_mode as SSMODE  # noqa: E402   自動 SS 三段（off／stage1／stage2）
 from ms.core import cli as CLI  # noqa: E402
+from ms.screens import fruit as FR  # noqa: E402   英雄果實還沒選完的帳號不登入
 from ms.battle.loop import (  # noqa: E402,F401   主迴圈的常數、STOP、接回用的 eyes 檔（同一個物件；F.xxx 照舊可讀）
     EYES_DIR, LOOK_MAX_S, NO_BASIS_S, NO_TURN_S, RESHOOT_S, ROUND_TIMEOUT_S, SHOT_MS, STOP, ZOOM_S, _play_stage,
     eyes_file, last_eyes_file, same_name)
@@ -124,10 +125,24 @@ def accounts_todo(recheck: bool) -> List[Dict[str, Any]]:
     return out + lost + failed
 
 
+FRUIT_TOLD: set = set()       # 已經寫過日誌的「英雄果實還沒選完」帳號
+
+
+def fruit_pending(path: str) -> bool:
+    """刷神殿的果實還沒選完的帳號不登入（登入會把果實按掉），跳過、換下一個。標記檔讀不出來時每個帳號都跳過。"""
+    bad = FR.pending_text(path)
+    if bad and path not in FRUIT_TOLD:
+        FRUIT_TOLD.add(path)
+        log(f"跳過 {path}：{bad}")
+        if (FR.pending_get(path) or {}).get("unreadable"):
+            R.note_end("訓練冒險", "英雄果實標記檔讀不出來，全部先不打")
+    return bool(bad)
+
+
 def claim(recheck: bool) -> Optional[Dict[str, Any]]:
     with _lock:
         for r in accounts_todo(recheck):
-            if r["path"] not in CLAIMED:
+            if r["path"] not in CLAIMED and not fruit_pending(r["path"]):
                 CLAIMED.add(r["path"])
                 return r
     return None
