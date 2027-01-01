@@ -1,0 +1,57 @@
+{
+  "id": "ny_sheep",
+  "quest_name": "喜氣羊羊！初夢大擊 · 究極",
+  "engine": "unified",
+  "scenario": "farm",
+  "difficulty": "究極",
+  "nav": {
+    "source": "event",
+    "list_kw": [
+      "喜氣羊羊",
+      "初夢大擊",
+      "氣羊羊"
+    ],
+    "title_kw": "初夢大"
+  },
+  "aim": "smart",
+  "aim_slot": 3,
+  "lucifer_slots": [],
+  "shot_ms": 440,
+  "ss": true,
+  "ball_types": {
+    "A11/隊伍1": {
+      "kinds": [
+        "bounce",
+        "pierce",
+        "bounce",
+        ""
+      ],
+      "skills": [
+        [],
+        [],
+        [],
+        []
+      ]
+    }
+  },
+  "notes": "新年活動（日版 1/1 12:00～1/11）。A11 隊伍1。ended 暫定。 球型同 ny_phantom。",
+  "guide": {
+    "gimmicks": {
+      "方塊": "攻略沒寫需要對應能力",
+      "魔法陣": "攻略沒寫需要對應能力",
+      "弱點強化板": "踩越多塊，打弱點傷害越高"
+    },
+    "rules": [
+      "水屬性；小怪最多 3 關＋BOSS 3 場。",
+      "第 1 關打小頭目；第 2 關清小怪再打小頭目；第 3 關少見，打羊拿加成。",
+      "BOSS 1、2：清小怪，打弱點。BOSS 3：直接打弱點。",
+      "BOSS 上方 2 回合（之後 3）的追蹤彈約 30000 全體傷害。"
+    ],
+    "units": [
+      "S：カーミラ（貫通）、リンネ（反射）"
+    ],
+    "source": "GameWith 597281（日版，2027-01-01 更新）"
+  },
+  "ended": "2027-01-11 10:59",
+  "team": "隊伍1"
+}
